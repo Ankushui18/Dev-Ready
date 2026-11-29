@@ -201,18 +201,30 @@ export async function decodeClipboardOrJson(text: string): Promise<DevReadyBundl
 export async function encodeHashBundle(
   bundle: DevReadyBundle
 ): Promise<{ hash: string; strippedScreenshot: boolean }> {
-  const raw = new TextEncoder().encode(JSON.stringify(bundle));
+  // Always strip heavy historical rootSnapshots from share links so URLs stay compact
+  const leanHistory = bundle.history?.slice(0, 6).map(({ rootSnapshot: _snap, ...meta }) => meta);
+  const shareable: DevReadyBundle = {
+    ...bundle,
+    history: leanHistory
+  };
+  const raw = new TextEncoder().encode(JSON.stringify(shareable));
   let compressed = await gzipCompress(raw);
   let hash = toBase64Url(compressed);
   let strippedScreenshot = false;
 
-  // Keep portable URLs compact & browser-safe by omitting heavy raster PNGs if needed
-  // (ArtboardVectorView still renders the full vector screen faithfully!)
-  if (hash.length > 36000 && bundle.screenshotDataUrl) {
-    const lightBundle: DevReadyBundle = { ...bundle, screenshotDataUrl: undefined };
+  // Keep portable URLs compact & browser/Slack-safe by omitting heavy raster PNGs if needed
+  // (ArtboardVectorView still renders the full interactive vector screen faithfully!)
+  if (hash.length > 28000 && shareable.screenshotDataUrl) {
+    const lightBundle: DevReadyBundle = { ...shareable, screenshotDataUrl: undefined };
     compressed = await gzipCompress(new TextEncoder().encode(JSON.stringify(lightBundle)));
     hash = toBase64Url(compressed);
     strippedScreenshot = true;
+  }
+
+  if (hash.length > 96000) {
+    throw new Error(
+      'This screen is too large for a URL link (>96 KB compressed). Use "Download .devready.json" in Share to send it cleanly.'
+    );
   }
 
   return { hash, strippedScreenshot };

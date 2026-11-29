@@ -55,9 +55,14 @@ export function runDesignLint(bundle: DevReadyBundle): DesignLintReport {
   };
   walkBg(bundle.root, bundle.backgroundColor || '#FFFFFF');
 
+  const MAX_SCAN = 1200;
+  const MAX_ISSUES = 120;
   const layers = flattenLayers(bundle.root);
+  let scanned = 0;
   for (const l of layers) {
+    if (scanned >= MAX_SCAN || issues.length >= MAX_ISSUES) break;
     if (l.visible === false || l.id === bundle.root.id) continue;
+    scanned++;
 
     // 1. Contrast check on TEXT layers
     if (l.type === 'TEXT' && l.text && l.text.trim().length > 0) {

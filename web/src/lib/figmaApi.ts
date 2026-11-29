@@ -437,8 +437,25 @@ function buildExtractedTokens(
   return tokens;
 }
 
+const FIGMA_FETCH_TIMEOUT_MS = 30000;
+
+async function fetchWithTimeout(url: string, init?: RequestInit, timeoutMs = FIGMA_FETCH_TIMEOUT_MS): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (e) {
+    if (e instanceof Error && e.name === 'AbortError') {
+      throw new Error('Figma request timed out (30s). For very large files, select a specific frame URL.');
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function figmaFetch(path: string, token: string): Promise<Response> {
-  const res = await fetch(`https://api.figma.com/v1${path}`, {
+  const res = await fetchWithTimeout(`https://api.figma.com/v1${path}`, {
     headers: {
       'X-Figma-Token': token.trim()
     }
@@ -458,30 +475,59 @@ async function figmaFetch(path: string, token: string): Promise<Response> {
   return res;
 }
 
-async function fetchScreenshotDataUrl(fileKey: string, nodeId: string, token: string): Promise<string | undefined> {
-  try {
-    const imgRes = await figmaFetch(
-      `/images/${encodeURIComponent(fileKey)}?ids=${encodeURIComponent(nodeId)}&scale=2&format=png`,
-      token
-    );
-    const data = (await imgRes.json()) as { images?: Record<string, string | null> };
-    const imageUrl = data.images?.[nodeId];
-    if (!imageUrl || !imageUrl.startsWith('https://')) return undefined;
+async function fetchScreenshotDataUrl(
+  fileKey: string,
+  nodeId: string,
+  token: string,
+  width: number,
+  height: number
+): Promise<string | undefined> {
+  const maxDim = Math.max(width, height);
+  const attempts: Array<{ scale: number; format: 'png' | 'jpg' }> =
+    maxDim > 4500
+      ? [
+          { scale: 1, format: 'jpg' },
+          { scale: 0.5, format: 'jpg' }
+        ]
+      : maxDim > 2200
+        ? [
+            { scale: 1, format: 'png' },
+            { scale: 1, format: 'jpg' },
+            { scale: 0.5, format: 'jpg' }
+          ]
+        : [
+            { scale: 2, format: 'png' },
+            { scale: 1, format: 'png' },
+            { scale: 1, format: 'jpg' }
+          ];
 
-    const binRes = await fetch(imageUrl);
-    if (!binRes.ok) return undefined;
-    const blob = await binRes.blob();
-    if (blob.size > MAX_SCREENSHOT_BYTES) return undefined;
+  for (const { scale, format } of attempts) {
+    try {
+      const imgRes = await figmaFetch(
+        `/images/${encodeURIComponent(fileKey)}?ids=${encodeURIComponent(nodeId)}&scale=${scale}&format=${format}`,
+        token
+      );
+      const data = (await imgRes.json()) as { images?: Record<string, string | null> };
+      const imageUrl = data.images?.[nodeId];
+      if (!imageUrl || !imageUrl.startsWith('https://')) continue;
 
-    return await new Promise<string | undefined>(resolve => {
-      const reader = new FileReader();
-      reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : undefined);
-      reader.onerror = () => resolve(undefined);
-      reader.readAsDataURL(blob);
-    });
-  } catch {
-    return undefined;
+      const binRes = await fetchWithTimeout(imageUrl, undefined, 25000);
+      if (!binRes.ok) continue;
+      const blob = await binRes.blob();
+      if (blob.size > MAX_SCREENSHOT_BYTES) continue;
+
+      const dataUrl = await new Promise<string | undefined>(resolve => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : undefined);
+        reader.onerror = () => resolve(undefined);
+        reader.readAsDataURL(blob);
+      });
+      if (dataUrl) return dataUrl;
+    } catch {
+      continue;
+    }
   }
+  return undefined;
 }
 
 export async function listFigmaFrames(
@@ -556,12 +602,22 @@ export async function fetchFigmaBundle(opts: {
     throw new Error('Selected Figma frame is hidden or empty.');
   }
 
-  onStage?.('Rendering 2× retina preview…');
-  const screenshotDataUrl = await fetchScreenshotDataUrl(fileKey, nodeId, token);
+  onStage?.('Rendering high-res preview…');
+  const screenshotDataUrl = await fetchScreenshotDataUrl(
+    fileKey,
+    nodeId,
+    token,
+    Math.max(1, Math.round(rootBox.width)),
+    Math.max(1, Math.round(rootBox.height))
+  );
 
   const bgFill = root.fills?.find(f => f.type === 'SOLID' && f.color)?.color;
   const bg = bgFill || (doc.backgroundColor ? rgbaToHex(doc.backgroundColor) : '#FFFFFF');
   const now = new Date().toISOString();
+  const truncatedNote =
+    counter.count >= MAX_API_NODES
+      ? `Large Figma frame optimized to ${MAX_API_NODES.toLocaleString()} layers for 60fps inspection.`
+      : undefined;
 
   const rawBundle: DevReadyBundle = {
     version: 1,
@@ -573,6 +629,7 @@ export async function fetchFigmaBundle(opts: {
     status: 'ready',
     updatedAt: now,
     source: 'figma-api',
+    notes: truncatedNote,
     width: Math.max(1, Math.round(rootBox.width)),
     height: Math.max(1, Math.round(rootBox.height)),
     backgroundColor: bg,

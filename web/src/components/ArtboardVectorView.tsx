@@ -32,12 +32,13 @@ function scaledRadius(radius: number | [number, number, number, number] | undefi
   return radius.map(r => (r >= 900 ? '9999px' : `${r * scale}px`)).join(' ');
 }
 
+const MAX_RENDER_NODES = 1800;
+
 /**
  * Native DOM vector renderer scaled directly at `scale` (zoom).
- * Avoids CSS `transform: scale(4)` GPU bitmap upscaling so text, borders,
- * shadows, and SVG icons remain 100% razor-sharp at 400%+ zoom.
+ * Memoized + node-capped so huge Figma frames stay 60fps even while hovering/panning.
  */
-export const ArtboardVectorView: React.FC<ArtboardVectorViewProps> = ({
+const ArtboardVectorViewInner: React.FC<ArtboardVectorViewProps> = ({
   bundle,
   scale,
   activeMode
@@ -77,133 +78,140 @@ export const ArtboardVectorView: React.FC<ArtboardVectorViewProps> = ({
     return color;
   };
 
-  const resolveFill = (node: InspectLayer): string | undefined => {
-    const f = node.fills?.[0];
-    if (!f) return undefined;
-    if (f.type === 'LINEAR_GRADIENT' && f.gradient) return f.gradient;
-    const resolved = resolveColor(f.color, f.token);
-    if (f.type === 'SOLID' && resolved) {
-      return withOpacity(resolved, f.opacity);
-    }
-    return undefined;
-  };
+  const renderedTree = useMemo(() => {
+    const budget = { count: 0 };
 
-  const resolveShadow = (node: InspectLayer): string | undefined => {
-    const shadows = (node.effects || []).filter(e => e.type === 'DROP_SHADOW' || e.type === 'INNER_SHADOW');
-    if (!shadows.length) return undefined;
-    return shadows
-      .map(
-        sh =>
-          `${sh.type === 'INNER_SHADOW' ? 'inset ' : ''}${(sh.x || 0) * s}px ${(sh.y || 0) * s}px ${sh.blur * s}px ${(sh.spread || 0) * s}px ${sh.color || 'rgba(0,0,0,0.18)'}`
-      )
-      .join(', ');
-  };
-
-  const renderNode = (node: InspectLayer, parentX: number, parentY: number): React.ReactNode => {
-    if (node.visible === false) return null;
-    const fill = resolveFill(node);
-    const stroke = node.strokes?.[0];
-    const strokeColor = stroke ? resolveColor(stroke.color, stroke.token) || stroke.color : undefined;
-
-    const style: React.CSSProperties = {
-      position: 'absolute',
-      left: (node.x - parentX) * s,
-      top: (node.y - parentY) * s,
-      width: node.width * s,
-      height: node.height * s,
-      boxSizing: 'border-box',
-      borderRadius: scaledRadius(node.radius, s),
-      opacity: node.opacity,
-      boxShadow: resolveShadow(node),
-      overflow: node.clipsContent ? 'hidden' : undefined
+    const resolveFill = (node: InspectLayer): string | undefined => {
+      const f = node.fills?.[0];
+      if (!f) return undefined;
+      if (f.type === 'LINEAR_GRADIENT' && f.gradient) return f.gradient;
+      const resolved = resolveColor(f.color, f.token);
+      if (f.type === 'SOLID' && resolved) {
+        return withOpacity(resolved, f.opacity);
+      }
+      return undefined;
     };
 
-    if (stroke && strokeColor) {
-      style.border = `${Math.max(1, stroke.width * s)}px ${stroke.dash ? 'dashed' : 'solid'} ${strokeColor}`;
-    }
+    const resolveShadow = (node: InspectLayer): string | undefined => {
+      const shadows = (node.effects || []).filter(e => e.type === 'DROP_SHADOW' || e.type === 'INNER_SHADOW');
+      if (!shadows.length) return undefined;
+      return shadows
+        .map(
+          sh =>
+            `${sh.type === 'INNER_SHADOW' ? 'inset ' : ''}${(sh.x || 0) * s}px ${(sh.y || 0) * s}px ${sh.blur * s}px ${(sh.spread || 0) * s}px ${sh.color || 'rgba(0,0,0,0.18)'}`
+        )
+        .join(', ');
+    };
 
-    if (node.rotation && Math.abs(node.rotation) > 0.01) {
-      style.transform = `rotate(${node.rotation}deg)`;
-      style.transformOrigin = 'center center';
-    }
+    const renderNode = (node: InspectLayer, parentX: number, parentY: number): React.ReactNode => {
+      if (node.visible === false || budget.count >= MAX_RENDER_NODES) return null;
+      budget.count++;
+      const fill = resolveFill(node);
+      const stroke = node.strokes?.[0];
+      const strokeColor = stroke ? resolveColor(stroke.color, stroke.token) || stroke.color : undefined;
 
-    const layerBlur = (node.effects || []).find(e => e.type === 'LAYER_BLUR');
-    if (layerBlur && layerBlur.blur > 0) {
-      style.filter = `blur(${layerBlur.blur * s}px)`;
-    }
-    const bgBlur = (node.effects || []).find(e => e.type === 'BACKGROUND_BLUR');
-    if (bgBlur && bgBlur.blur > 0) {
-      const blurPx = `blur(${bgBlur.blur * s}px)`;
-      style.backdropFilter = blurPx;
-      style.WebkitBackdropFilter = blurPx;
-    }
+      const style: React.CSSProperties = {
+        position: 'absolute',
+        left: (node.x - parentX) * s,
+        top: (node.y - parentY) * s,
+        width: node.width * s,
+        height: node.height * s,
+        boxSizing: 'border-box',
+        borderRadius: scaledRadius(node.radius, s),
+        opacity: node.opacity,
+        boxShadow: resolveShadow(node),
+        overflow: node.clipsContent ? 'hidden' : undefined
+      };
 
-    if (node.type === 'TEXT') {
-      style.color = fill || '#111827';
-      style.whiteSpace = 'pre-wrap';
-      style.wordBreak = 'break-word';
-      if (node.typography) {
-        const t = node.typography;
-        style.fontFamily = `'${t.fontFamily}', Inter, system-ui, sans-serif`;
-        style.fontSize = t.fontSize * s;
-        style.fontWeight = t.fontWeight;
-        style.lineHeight = `${t.lineHeight * s}px`;
-        if (t.letterSpacing) {
-          style.letterSpacing = `${t.letterSpacing * s}px`;
-        }
-        if (t.textTransform === 'UPPERCASE') style.textTransform = 'uppercase';
-        else if (t.textTransform === 'LOWERCASE') style.textTransform = 'lowercase';
-        else if (t.textTransform === 'CAPITALIZE') style.textTransform = 'capitalize';
+      if (stroke && strokeColor) {
+        style.border = `${Math.max(1, stroke.width * s)}px ${stroke.dash ? 'dashed' : 'solid'} ${strokeColor}`;
+      }
 
-        const textStr = node.text || '';
-        const isSingleLine = !textStr.includes('\n') && node.height <= t.lineHeight * 1.65;
-        if (isSingleLine) {
-          style.display = 'flex';
-          style.alignItems = 'center';
-          if (t.textAlign === 'CENTER') {
-            style.justifyContent = 'center';
-            style.textAlign = 'center';
-          } else if (t.textAlign === 'RIGHT') {
-            style.justifyContent = 'flex-end';
-            style.textAlign = 'right';
+      if (node.rotation && Math.abs(node.rotation) > 0.01) {
+        style.transform = `rotate(${node.rotation}deg)`;
+        style.transformOrigin = 'center center';
+      }
+
+      const layerBlur = (node.effects || []).find(e => e.type === 'LAYER_BLUR');
+      if (layerBlur && layerBlur.blur > 0) {
+        style.filter = `blur(${layerBlur.blur * s}px)`;
+      }
+      const bgBlur = (node.effects || []).find(e => e.type === 'BACKGROUND_BLUR');
+      if (bgBlur && bgBlur.blur > 0) {
+        const blurPx = `blur(${bgBlur.blur * s}px)`;
+        style.backdropFilter = blurPx;
+        style.WebkitBackdropFilter = blurPx;
+      }
+
+      if (node.type === 'TEXT') {
+        style.color = fill || '#111827';
+        style.whiteSpace = 'pre-wrap';
+        style.wordBreak = 'break-word';
+        if (node.typography) {
+          const t = node.typography;
+          style.fontFamily = `'${t.fontFamily}', Inter, system-ui, sans-serif`;
+          style.fontSize = t.fontSize * s;
+          style.fontWeight = t.fontWeight;
+          style.lineHeight = `${t.lineHeight * s}px`;
+          if (t.letterSpacing) {
+            style.letterSpacing = `${t.letterSpacing * s}px`;
           }
+          if (t.textTransform === 'UPPERCASE') style.textTransform = 'uppercase';
+          else if (t.textTransform === 'LOWERCASE') style.textTransform = 'lowercase';
+          else if (t.textTransform === 'CAPITALIZE') style.textTransform = 'capitalize';
+
+          const textStr = node.text || '';
+          const isSingleLine = !textStr.includes('\n') && node.height <= t.lineHeight * 1.65;
+          if (isSingleLine) {
+            style.display = 'flex';
+            style.alignItems = 'center';
+            if (t.textAlign === 'CENTER') {
+              style.justifyContent = 'center';
+              style.textAlign = 'center';
+            } else if (t.textAlign === 'RIGHT') {
+              style.justifyContent = 'flex-end';
+              style.textAlign = 'right';
+            }
+          } else {
+            if (t.textAlign === 'CENTER') style.textAlign = 'center';
+            else if (t.textAlign === 'RIGHT') style.textAlign = 'right';
+          }
+        }
+        return (
+          <div key={node.id} style={style}>
+            {node.text || ''}
+          </div>
+        );
+      }
+
+      if (fill) {
+        if (fill.startsWith('linear-gradient')) {
+          style.background = fill;
         } else {
-          if (t.textAlign === 'CENTER') style.textAlign = 'center';
-          else if (t.textAlign === 'RIGHT') style.textAlign = 'right';
+          style.backgroundColor = fill;
         }
       }
+
+      if (node.svg) {
+        return (
+          <div
+            key={node.id}
+            className="vector-svg-host"
+            style={{ ...style, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+            dangerouslySetInnerHTML={{ __html: node.svg }}
+          />
+        );
+      }
+
       return (
         <div key={node.id} style={style}>
-          {node.text || ''}
+          {node.children?.map(child => renderNode(child, node.x, node.y))}
         </div>
       );
-    }
+    };
 
-    if (fill) {
-      if (fill.startsWith('linear-gradient')) {
-        style.background = fill;
-      } else {
-        style.backgroundColor = fill;
-      }
-    }
-
-    if (node.svg) {
-      return (
-        <div
-          key={node.id}
-          className="vector-svg-host"
-          style={{ ...style, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-          dangerouslySetInnerHTML={{ __html: node.svg }}
-        />
-      );
-    }
-
-    return (
-      <div key={node.id} style={style}>
-        {node.children?.map(child => renderNode(child, node.x, node.y))}
-      </div>
-    );
-  };
+    return renderNode(bundle.root, bundle.root.x, bundle.root.y);
+  }, [bundle.root, s, tokenByName, tokenByDefaultVal]);
 
   const rootBg =
     bundle.backgroundColor === 'transparent'
@@ -230,7 +238,7 @@ export const ArtboardVectorView: React.FC<ArtboardVectorViewProps> = ({
             transformOrigin: 'top left'
           }}
         >
-          {renderNode(bundle.root, bundle.root.x, bundle.root.y)}
+          {renderedTree}
         </div>
       </div>
     );
@@ -245,7 +253,9 @@ export const ArtboardVectorView: React.FC<ArtboardVectorViewProps> = ({
         backgroundColor: rootBg
       }}
     >
-      {renderNode(bundle.root, bundle.root.x, bundle.root.y)}
+      {renderedTree}
     </div>
   );
 };
+
+export const ArtboardVectorView = React.memo(ArtboardVectorViewInner);

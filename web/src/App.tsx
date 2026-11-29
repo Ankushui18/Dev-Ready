@@ -317,6 +317,7 @@ export const App: React.FC = () => {
           timestamp: existing.updatedAt,
           rootSnapshot: existing.root
         };
+        // Keep heavy rootSnapshots only on the latest 4 history entries so IndexedDB stays fast on large files
         const mergedHistory = [
           {
             id: `h-cur-${Date.now()}`,
@@ -327,7 +328,9 @@ export const App: React.FC = () => {
           },
           prevEntry,
           ...(existing.history || [])
-        ].slice(0, 12);
+        ]
+          .slice(0, 12)
+          .map((item, idx) => (idx < 4 ? item : { ...item, rootSnapshot: undefined }));
         nextBundle = { ...bundle, history: bundle.history?.length ? bundle.history : mergedHistory };
         return prev.map(s => (s.id === bundle.id ? nextBundle : s));
       }
