@@ -56,6 +56,42 @@ export function collectFontSpecs(root: InspectLayer): Map<string, Set<number>> {
   return map;
 }
 
+function fontHref(families: Array<{ family: string; weights: number[] }>): string {
+  const parts = families
+    .slice(0, 10)
+    .map(({ family, weights }) => {
+      const sorted = [...new Set(weights.length ? weights : [400])].sort((a, b) => a - b);
+      const encoded = encodeURIComponent(family).replace(/%20/g, '+');
+      return `family=${encoded}:wght@${sorted.join(';')}`;
+    });
+  if (parts.length === 0) return '';
+  return `https://fonts.googleapis.com/css2?${parts.join('&')}&display=swap`;
+}
+
+/**
+ * Builds the deduped Google Fonts css2 URL for a layer tree without touching the DOM.
+ * Needed by sandboxed iframes / exported HTML files, which live in their own document
+ * and therefore cannot inherit the <link> this app injects into its own <head>.
+ */
+export function buildGoogleFontsHref(
+  root: InspectLayer,
+  extraFamilies: Array<{ family: string; weights?: number[] }> = []
+): string {
+  const specs = collectFontSpecs(root);
+  const families: Array<{ family: string; weights: number[] }> = [];
+  const seen = new Set<string>();
+  for (const [family, weights] of specs.entries()) {
+    seen.add(family.toLowerCase());
+    families.push({ family, weights: [...weights] });
+  }
+  for (const extra of extraFamilies) {
+    if (seen.has(extra.family.toLowerCase())) continue;
+    seen.add(extra.family.toLowerCase());
+    families.push({ family: extra.family, weights: extra.weights || [400, 500, 600, 700] });
+  }
+  return fontHref(families);
+}
+
 /**
  * Dynamically injects a single deduped Google Fonts <link> for fonts used in
  * imported Figma screens so vector previews render with real typography.
@@ -63,22 +99,23 @@ export function collectFontSpecs(root: InspectLayer): Map<string, Set<number>> {
 export function ensureGoogleFontsLoaded(root: InspectLayer): string[] {
   if (typeof document === 'undefined') return [];
   const specs = collectFontSpecs(root);
-  const toLoad: string[] = [];
+  const fresh: Array<{ family: string; weights: number[] }> = [];
 
   for (const [family, weights] of specs.entries()) {
     const norm = family.toLowerCase();
     if (loadedFamilies.has(norm)) continue;
     loadedFamilies.add(norm);
-    const sorted = [...weights].sort((a, b) => a - b);
-    const encoded = encodeURIComponent(family).replace(/%20/g, '+');
-    toLoad.push(`family=${encoded}:wght@${sorted.join(';')}`);
+    fresh.push({ family, weights: [...weights] });
   }
 
-  if (toLoad.length === 0) return [];
+  if (fresh.length === 0) return [];
+
+  const href = fontHref(fresh);
+  if (!href) return [];
 
   const link = document.createElement('link');
   link.rel = 'stylesheet';
-  link.href = `https://fonts.googleapis.com/css2?${toLoad.slice(0, 8).join('&')}&display=swap`;
+  link.href = href;
   link.setAttribute('data-devready-gfonts', '1');
   document.head.appendChild(link);
   return [...specs.keys()];

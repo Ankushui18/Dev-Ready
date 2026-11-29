@@ -2,9 +2,11 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronUp, Code2, Columns2, Copy, Download, Eye, RotateCcw, ShieldCheck, X } from 'lucide-react';
 import type { CodeConnectEntry, CodeTarget, DevReadyBundle, InspectLayer, UnitMode } from '../types';
 import { generateCode } from '../lib/codegen';
+import { buildGoogleFontsHref } from '../lib/googleFonts';
 import {
   buildLiveLayerHtmlCss,
   buildSandboxedPreviewDoc,
+  suggestPreviewSurface,
   type PreviewInteractiveState,
   type PreviewStageSurface
 } from '../lib/livePreview';
@@ -47,10 +49,22 @@ export const ComponentPlaygroundModal: React.FC<ComponentPlaygroundModalProps> =
   const [codeCollapsed, setCodeCollapsed] = useState<boolean>(false);
   const [state, setState] = useState<PreviewInteractiveState>('default');
   const [mode, setMode] = useState<string>(initialMode || bundle.tokenModes?.[0] || '');
-  const [surface, setSurface] = useState<PreviewStageSurface>('dark');
+  const [surface, setSurfaceRaw] = useState<PreviewStageSurface>(() => suggestPreviewSurface(layer));
   const [zoomPreset, setZoomPreset] = useState<ZoomPreset>('fit');
   const [stageBox, setStageBox] = useState<{ width: number; height: number }>({ width: 960, height: 480 });
   const [copied, setCopied] = useState(false);
+  const surfaceTouched = useRef(false);
+
+  const setSurface = (next: PreviewStageSurface) => {
+    surfaceTouched.current = true;
+    setSurfaceRaw(next);
+  };
+
+  // Re-derive the contrast-safe stage whenever the developer points the playground at another
+  // layer — but never override an explicit manual choice.
+  useEffect(() => {
+    if (!surfaceTouched.current) setSurfaceRaw(suggestPreviewSurface(layer));
+  }, [layer]);
 
   // Measure the live preview grid so "Fit" always displays the entire screen without clipping top/bottom
   useEffect(() => {
@@ -99,16 +113,20 @@ export const ComponentPlaygroundModal: React.FC<ComponentPlaygroundModalProps> =
     }
   }, [initialLive, isDirty]);
 
+  const isWholeScreen = layer.id === bundle.root.id;
+
   // Build isolated single-layer bundle for the Design reference side
   const isolatedBundle = useMemo<DevReadyBundle>(
     () => ({
       ...bundle,
       width: Math.max(1, Math.round(layer.width)),
       height: Math.max(1, Math.round(layer.height)),
-      backgroundColor: 'transparent',
+      // Inspecting the artboard itself must keep the screen's real background, otherwise the
+      // Design pane goes transparent while Live stays opaque (two visibly different halves).
+      backgroundColor: isWholeScreen ? bundle.backgroundColor : 'transparent',
       root: layer
     }),
-    [bundle, layer]
+    [bundle, layer, isWholeScreen]
   );
 
   const targetSnippet = useMemo(() => {
@@ -117,6 +135,13 @@ export const ComponentPlaygroundModal: React.FC<ComponentPlaygroundModalProps> =
     }
     return generateCode(layer, codeTarget, unit);
   }, [connectedEntry, layer, codeTarget, unit]);
+
+  // A srcdoc iframe is an opaque-origin document: it cannot inherit the studio's own <link>,
+  // so every family used by this layer (plus the Inter body default) has to be re-declared.
+  const fontsHref = useMemo(
+    () => buildGoogleFontsHref(layer, [{ family: 'Inter', weights: [400, 500, 600, 700] }]),
+    [layer]
+  );
 
   const srcDoc = useMemo(
     () =>
@@ -127,9 +152,10 @@ export const ComponentPlaygroundModal: React.FC<ComponentPlaygroundModalProps> =
         surface,
         scale: effectiveScale,
         width: layer.width,
-        height: layer.height
+        height: layer.height,
+        fontsHref
       }),
-    [liveHtml, liveCss, state, surface, effectiveScale, layer.width, layer.height]
+    [liveHtml, liveCss, state, surface, effectiveScale, layer.width, layer.height, fontsHref]
   );
 
   const handleReset = () => {
