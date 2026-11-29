@@ -74,20 +74,16 @@ The values below are the same ones, for doing it by hand.
 
 **By hand:** click ⚙️ next to **About** on the repository page.
 
-**Description** (this is what Google shows under the GitHub result — keep the exact
-phrase *Figma Dev Mode* in it):
-> Free Figma Dev Mode alternative plugin: Dev Mode-style inspect, design handoff, design tokens, WCAG accessibility checks and design-to-code in 12 targets (React, Vue, Svelte, SwiftUI, Compose, Flutter). Ready for dev gate. Non-commercial use.
+**Description**:
+> Independent design-to-code inspection & handoff workspace: spec inspect, design tokens (W3C DTCG), WCAG accessibility checks, Live Preview, and codegen in 12 targets (React, Vue, Svelte, SwiftUI, Compose, Flutter).
 
-**Website:** `https://ankushui18.github.io/Dev-Ready/` (the GitHub Pages landing page).
-Replace it with the Figma Community URL once the listing is live, or keep both by
-linking the Community page from the landing page.
+**Website:** `https://devready-studio.vercel.app/`
 
 **Topics** (GitHub search, topic pages and related-repo suggestions all use these):
 ```
-figma  figma-plugin  figma-dev-mode  dev-mode  figma-inspect  design-handoff
-design-to-code  figma-to-code  design-tokens  figma-variables  codegen  react
+design-handoff  design-to-code  design-tokens  dtcg  codegen  react
 tailwindcss  vue  svelte  swiftui  jetpack-compose  flutter  accessibility
-non-commercial
+pwa  mcp  wcag  ui-inspector  developer-tools  non-commercial
 ```
 Re-apply them here (or re-run the script) if you ever reset the repo settings.
 See [SEO.md](SEO.md) for why each field matters.

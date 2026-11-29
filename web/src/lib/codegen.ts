@@ -727,7 +727,7 @@ export function buildStandaloneHtml(bundle: DevReadyBundle): string {
 <body>
   <header>
     <div><strong>DevReady Portable</strong> · ${escapeHtml(bundle.name)} (${bundle.width}×${bundle.height})</div>
-    <div style="color:#10b981">Offline Dev Mode · Zero Server</div>
+    <div style="color:#10b981">Offline Inspect · Zero Server</div>
   </header>
   <main>
     <div class="stage">

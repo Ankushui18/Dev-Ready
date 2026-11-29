@@ -11,7 +11,7 @@ How to install in Figma Desktop (30 seconds):
 2. Open Figma Desktop -> Plugins -> Development -> Import plugin from manifest...
 3. Select the "manifest.json" file inside this folder.
 4. Select any Frame or Component on your Figma canvas, run "DevReady Web Bridge",
-   and click "Open in Web Dev Mode" to inspect full-screen on https://devready-studio.vercel.app.
+   and click "Open in DevReady Studio" to inspect full-screen on https://devready-studio.vercel.app.
 `;
 
 export function buildBridgePluginZip(): Blob {

@@ -406,7 +406,7 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
     if (lockedCompareLayer && lockedCompareLayer.id !== selectedLayer.id) {
       return computeMeasurements(selectedLayer, lockedCompareLayer);
     }
-    // Authentic Figma Dev Mode rule: when the full root artboard is selected,
+    // Inspect rule: when the full root artboard is selected,
     // do NOT spam redlines to inner cards on plain hover (only on explicit Alt/Option hold).
     if (isRootSelected) {
       if (altDown && hoveredLayer && hoveredLayer.id !== selectedLayer.id) {
@@ -424,7 +424,7 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
     return [];
   }, [viewMode, tool, measureFromLayer, lockedCompareLayer, canvasDeselected, isRootSelected, selectedLayer, hoveredLayer, parentMap, altDown]);
 
-  // Authentic Figma Dev Mode Auto-Layout Padding & Gap:
+  // Inspect Auto-Layout Padding & Gap:
   // When empty canvas is clicked (canvasDeselected) or root is selected, keep the canvas completely calm.
   const autoLayoutTarget = useMemo(() => {
     if (viewMode !== 'inspect') return null;
@@ -1534,7 +1534,7 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
                 />
               )}
 
-              {/* Auto Layout Padding Overlays — authentic Figma Dev Mode BLUE hatch + blue pills */}
+              {/* Auto Layout Padding Overlays — Inspect BLUE hatch + blue pills */}
               {paddingOverlays.map(p => {
                 const isEmphasized = highlightPadSide === p.side;
                 const dimmed = highlightPadSide && !isEmphasized;
@@ -1579,7 +1579,7 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
                 );
               })}
 
-              {/* Auto Layout Sibling Gap Overlays — authentic Figma Dev Mode PINK hatch + pink pills */}
+              {/* Auto Layout Sibling Gap Overlays — Inspect PINK hatch + pink pills */}
               {(!highlightPadSide || highlightPadSide === 'gap') &&
                 gapOverlays.map(g => {
                   const isEmphasized = highlightPadSide === 'gap';
@@ -1856,7 +1856,7 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
             </div>
           )}
 
-          {/* Authentic Figma Dev Mode Selected Size Pill (hidden cleanly when empty canvas is clicked) */}
+          {/* Inspect Selected Size Pill (hidden cleanly when empty canvas is clicked) */}
           {viewMode === 'inspect' && !canvasDeselected && (
             <div
               className={`selected-size-pill mono ${selectedLayer.componentName ? 'is-comp' : ''} ${
@@ -1887,7 +1887,7 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
             </div>
           )}
 
-          {/* Figma Dev Mode Pinned Canvas Annotations (1x crisp native pixels!) */}
+          {/* Inspect Pinned Canvas Annotations (1x crisp native pixels!) */}
           {resolvedAnnotations.map(({ ann, target }, idx) => {
             const meta = ANN_META[ann.category];
             const isSel = target.id === selectedLayer.id;
@@ -2087,7 +2087,7 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
 
         <div className="dock-sep" />
 
-        <div className="dev-badge-dock" title="Dev Mode active — hover to measure, right-click to copy, ⌘/Ctrl+click deep-select">
+        <div className="dev-badge-dock" title="Inspect mode active — hover to measure, right-click to copy, ⌘/Ctrl+click deep-select">
           <Code2 size={14} />
         </div>
       </div>

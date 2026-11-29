@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DevReady Inspect — Free Figma Dev Mode Alternative</title>
-<meta name="description" content="DevReady Inspect is a free Figma Dev Mode alternative for design handoff: inspect specs, export design tokens, check accessibility and generate React, Vue, Svelte, SwiftUI, Compose and Flutter code.">
-<meta name="keywords" content="free Figma Dev Mode, Figma Dev Mode alternative, Figma inspect plugin, Figma design handoff, Figma to code, design-to-code, Figma design tokens, Ready for dev plugin, Figma codegen">
+<title>DevReady — Design-to-Code Inspection &amp; Handoff Workspace</title>
+<meta name="description" content="DevReady is an independent design-to-code inspection and handoff workspace: inspect specs, export W3C design tokens, check accessibility, and generate React, Vue, Svelte, SwiftUI, Compose and Flutter code.">
+<meta name="keywords" content="design handoff, design-to-code, spec inspector, W3C design tokens, codegen, React Tailwind generator, accessibility audit, Ready for dev">
 <meta name="robots" content="index, follow, max-image-preview:large">
 <meta name="author" content="Ankushui18">
 <meta name="theme-color" content="#0d99ff">
@@ -14,17 +14,17 @@
 
 <!-- Open Graph / social cards -->
 <meta property="og:type" content="website">
-<meta property="og:site_name" content="DevReady Inspect">
-<meta property="og:title" content="DevReady Inspect — Free Figma Dev Mode Alternative">
-<meta property="og:description" content="A free Figma Dev Mode-style Inspect panel, design handoff gate, change tracking, accessibility checks and design-to-code in 12 targets. Free for non-commercial use.">
+<meta property="og:site_name" content="DevReady">
+<meta property="og:title" content="DevReady — Design-to-Code Inspection &amp; Handoff Workspace">
+<meta property="og:description" content="Independent design-to-code inspection workspace, handoff gate, change tracking, accessibility checks, W3C design tokens, and codegen in 12 targets.">
 <meta property="og:url" content="https://ankushui18.github.io/Dev-Ready/">
 <meta property="og:image" content="https://ankushui18.github.io/Dev-Ready/brand/social-1280x640.png">
 <meta property="og:image:width" content="1280">
 <meta property="og:image:height" content="640">
-<meta property="og:image:alt" content="DevReady Inspect — free Figma Dev Mode alternative for design handoff">
+<meta property="og:image:alt" content="DevReady — Design-to-Code Inspection and Handoff Workspace">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="DevReady Inspect — Free Figma Dev Mode Alternative">
-<meta name="twitter:description" content="Free Figma Dev Mode-style inspect, design tokens, accessibility and code generation in 12 targets.">
+<meta name="twitter:title" content="DevReady — Design-to-Code Inspection &amp; Handoff Workspace">
+<meta name="twitter:description" content="Inspect design specs, export W3C design tokens, run accessibility checks, and generate clean code in 12 targets.">
 <meta name="twitter:image" content="https://ankushui18.github.io/Dev-Ready/brand/social-1280x640.png">
 
 <!-- Structured data for Google rich results -->
@@ -32,36 +32,36 @@
 {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
-  "name": "DevReady Inspect",
-  "alternateName": ["DevReady", "Dev-Ready", "DevReady Figma plugin"],
+  "name": "DevReady",
+  "alternateName": ["DevReady Studio", "DevReady Inspect", "Dev-Ready"],
   "url": "https://ankushui18.github.io/Dev-Ready/",
   "codeRepository": "https://github.com/Ankushui18/Dev-Ready",
   "downloadUrl": "https://github.com/Ankushui18/Dev-Ready/releases",
   "applicationCategory": "DeveloperApplication",
-  "applicationSubCategory": "Figma plugin",
-  "operatingSystem": "Figma desktop app (macOS, Windows); runs in Figma Design mode, Dev Mode and Figma for VS Code",
+  "applicationSubCategory": "Design-to-code handoff tool",
+  "operatingSystem": "Web browser / Installable PWA (macOS, Windows, Linux) and local desktop plugin",
   "softwareVersion": "2.0.0",
-  "description": "A free Figma Dev Mode alternative for design handoff. Inspect panel, design tokens, WCAG 2.2 checks, change tracking and design-to-code in 12 targets, gated on Ready for dev.",
+  "description": "Independent design-to-code inspection and handoff workspace. Inspect panel, W3C design tokens, WCAG 2.2 checks, change tracking and code generation in 12 targets, gated on Ready for dev.",
   "license": "https://polyformproject.org/licenses/noncommercial/1.0.0",
   "isAccessibleForFree": true,
   "offers": {
     "@type": "Offer",
     "price": "0",
     "priceCurrency": "USD",
-    "description": "Free for non-commercial use under PolyForm Noncommercial 1.0.0. Commercial use is not permitted."
+    "description": "Available for non-commercial use under PolyForm Noncommercial 1.0.0."
   },
   "author": {
     "@type": "Person",
     "name": "Ankushui18",
     "url": "https://github.com/Ankushui18"
   },
-  "keywords": "Figma Dev Mode alternative, free Figma Dev Mode plugin, Figma inspect, design handoff, design-to-code, Figma to React, design tokens, Ready for dev",
+  "keywords": "design handoff, design-to-code, spec inspector, W3C design tokens, codegen, React Tailwind, Ready for dev",
   "featureList": [
-    "Dev Mode-style Inspect panel",
+    "Interactive spec & redline inspector",
     "Design-to-code in 12 targets",
     "Ready for dev handoff gate",
     "Optional read-only handoff preflight",
-    "Design token export",
+    "W3C design token export",
     "Heuristic accessibility checks",
     "Change tracking with before and after values",
     "Asset export and project ZIP"
@@ -80,18 +80,18 @@
   "mainEntity": [
     {
       "@type": "Question",
-      "name": "Is DevReady a free Figma Dev Mode alternative?",
+      "name": "What is DevReady?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Yes. DevReady Inspect is a free Figma plugin with a Dev Mode-style Inspect panel for sizes, spacing, typography, fills, variables, component properties and assets. It also adds a Ready for dev gate, change tracking, WCAG 2.2 accessibility checks, design token export and code generation in 12 targets. It cannot replace Dev Mode features that Figma does not expose to plugins, such as hover-to-measure on canvas, version comparison and notifications."
+        "text": "DevReady is an independent design-to-code inspection and handoff workspace for measurements, typography, fills, variables, component properties, and assets. It includes a Ready for dev gate, change tracking, WCAG 2.2 accessibility checks, W3C design token export, and code generation in 12 targets."
       }
     },
     {
       "@type": "Question",
-      "name": "Do I need a paid Figma Dev Mode seat to use it?",
+      "name": "Is DevReady affiliated with Figma, Inc.?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "No. DevReady runs on a free or Starter Figma plan, in Design mode and in Dev Mode. Where Figma's native Ready for dev status or annotations are unavailable, the plugin uses its own flag and canvas notes and labels which one it used."
+        "text": "No. DevReady is an independent open project and is not affiliated with, endorsed by, or sponsored by Figma, Inc."
       }
     },
     {
@@ -195,14 +195,14 @@
 
 <main id="top">
   <div class="hero wrap">
-    <h1>Free Figma Dev Mode alternative for <span>design handoff</span></h1>
-    <p class="lead">DevReady Inspect is a free, source-available Figma plugin that gives developers a Dev Mode-style Inspect panel — measurements, typography, colours, variables and assets — plus design-to-code in 12 targets, design token export, WCAG 2.2 checks, change tracking and a <em>Ready for dev</em> gate. No paid Figma seat, no account, no server.</p>
+    <h1>Independent <span>design-to-code</span> handoff workspace</h1>
+    <p class="lead">DevReady gives engineering teams an interactive inspection workspace — measurements, typography, colours, variables and assets — plus code generation in 12 targets, W3C design token export, WCAG 2.2 checks, change tracking and a <em>Ready for dev</em> gate. Independent project, not affiliated with Figma, Inc.</p>
     <div class="pills">
-      <span class="pill"><b>Free</b> for non-commercial use</span>
+      <span class="pill"><b>Local-first</b> &amp; Offline PWA</span>
       <span class="pill"><b>12</b> code targets</span>
-      <span class="pill">Figma Design + <b>Dev Mode</b></span>
-      <span class="pill"><b>No network requests</b> in the plugin</span>
-      <span class="pill"><b>165</b> automated Node checks</span>
+      <span class="pill"><b>W3C DTCG</b> Design Tokens</span>
+      <span class="pill"><b>AES-256</b> Encrypted Shares</span>
+      <span class="pill"><b>165</b> automated checks</span>
     </div>
     <div class="cta">
       <a class="btn primary" href="https://github.com/Ankushui18/Dev-Ready">Get it on GitHub</a>
@@ -232,20 +232,19 @@
 
   <section id="compare">
     <div class="wrap">
-      <h2>DevReady Inspect vs Figma Dev Mode</h2>
-      <p class="sub">Figma Dev Mode is a paid, seat-based feature. DevReady is a free Figma plugin for non-commercial use. It reproduces the Inspect panel, but not the parts Figma keeps to itself.</p>
+      <h2>Web Studio vs Local Plugin</h2>
+      <p class="sub">DevReady is available both as an installable Web/Desktop PWA and as a local development plugin. Independent project — not affiliated with or endorsed by Figma, Inc.</p>
       <div class="tablewrap">
         <table>
-          <thead><tr><th>Capability</th><th>Figma Dev Mode</th><th>DevReady Inspect</th></tr></thead>
+          <thead><tr><th>Capability</th><th>DevReady Studio (Web / PWA)</th><th>DevReady Inspect (Local Plugin)</th></tr></thead>
           <tbody>
             <tr><td>Inspect sizes, spacing, type, fills, assets</td><td>✅</td><td>✅</td></tr>
-            <tr><td>Code generation</td><td>✅ snippets</td><td>✅ 12 targets incl. React + TypeScript, Vue, Svelte, SwiftUI, Compose, Flutter</td></tr>
-            <tr><td>Ready for dev handoff gate</td><td>—</td><td>✅</td></tr>
-            <tr><td>Change tracking with before → after</td><td>—</td><td>✅</td></tr>
-            <tr><td>WCAG 2.2 contrast &amp; touch-target checks</td><td>—</td><td>✅</td></tr>
-            <tr><td>Design tokens: CSS, SCSS, JSON, Tailwind v4</td><td>—</td><td>✅</td></tr>
-            <tr><td>Hover-to-measure, version compare, notifications</td><td>✅</td><td>— Figma does not expose these to plugins</td></tr>
-            <tr><td>Price</td><td>Paid Dev Mode seat</td><td>Free for non-commercial use</td></tr>
+            <tr><td>Code generation (12 targets incl. React+TS, Vue, Svelte, SwiftUI, Compose, Flutter)</td><td>✅</td><td>✅</td></tr>
+            <tr><td>Ready for dev handoff gate</td><td>✅</td><td>✅</td></tr>
+            <tr><td>Change tracking with before → after</td><td>✅</td><td>✅</td></tr>
+            <tr><td>WCAG 2.2 contrast &amp; touch-target checks</td><td>✅</td><td>✅</td></tr>
+            <tr><td>W3C Design Tokens (DTCG, CSS, Tailwind, SwiftUI, Android, Compose)</td><td>✅</td><td>✅</td></tr>
+            <tr><td>Hover-to-measure redlines, Live Code Preview, Live MCP, Offline PWA</td><td>✅</td><td>—</td></tr>
           </tbody>
         </table>
       </div>
@@ -269,15 +268,15 @@
   <section id="faq" class="faq">
     <div class="wrap">
       <h2>Frequently asked questions</h2>
-      <p class="sub">Short answers for people searching for a free Figma Dev Mode plugin, a Figma inspect panel or a Figma-to-code tool.</p>
+      <p class="sub">Short answers about DevReady's architecture, code generation, and licensing.</p>
 
       <details open>
-        <summary>Is DevReady a free Figma Dev Mode alternative?</summary>
-        <p>Yes. DevReady Inspect is a free Figma plugin with a Dev Mode-style Inspect panel for sizes, spacing, typography, fills, variables, component properties and assets. It also adds a Ready for dev gate, change tracking, WCAG 2.2 accessibility checks, design token export and code generation in 12 targets. It cannot replace Dev Mode features that Figma does not expose to plugins, such as hover-to-measure on canvas, version comparison and notifications.</p>
+        <summary>What is DevReady?</summary>
+        <p>DevReady is an independent design-to-code inspection and handoff workspace for sizes, spacing, typography, fills, variables, component properties, and assets. It adds a Ready for dev gate, change tracking, WCAG 2.2 accessibility checks, W3C design token export, and code generation in 12 targets.</p>
       </details>
       <details>
-        <summary>Do I need a paid Figma Dev Mode seat to use it?</summary>
-        <p>No. DevReady runs on a free or Starter Figma plan, in Design mode and in Dev Mode. Where Figma's native Ready for dev status or annotations are unavailable, the plugin uses its own flag and canvas notes and labels which one it used.</p>
+        <summary>Is DevReady affiliated with Figma, Inc.?</summary>
+        <p>No. DevReady is an independent open project and is not affiliated with, endorsed by, or sponsored by Figma, Inc.</p>
       </details>
       <details>
         <summary>What code can DevReady generate from a Figma design?</summary>

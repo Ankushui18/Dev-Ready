@@ -926,9 +926,9 @@ export const App: React.FC = () => {
           {!showReadyFeed && viewMode === 'inspect' && showSamplePill && !figmaBanner && activeScreen.source === 'demo' && !hidePanels && (
             <div className="sample-onboarding-pill">
               <span className="sample-dot" />
-              <span>Sample Figma file · Hover any layer to measure</span>
+              <span>Sample design file · Hover any layer to measure</span>
               <button className="sample-cta" onClick={() => openImportModal('figma-url')}>
-                <span>Import your Figma file</span>
+                <span>Import your design</span>
                 <ArrowRight size={11} />
               </button>
               <button className="sample-close" onClick={() => setShowSamplePill(false)} aria-label="Dismiss">

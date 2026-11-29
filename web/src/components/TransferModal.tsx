@@ -835,7 +835,7 @@ export const TransferModal: React.FC<TransferModalProps> = ({
                 <span>1:1 Auto-Layout</span>
                 <span>Local Variables</span>
                 <span>SVG + 2× PNG</span>
-                <span>Works on Figma Free</span>
+                <span>Local Desktop Plugin</span>
               </div>
 
               <div className="fig-steps">
@@ -863,7 +863,7 @@ export const TransferModal: React.FC<TransferModalProps> = ({
                 <div className="fig-step">
                   <span className="fig-step-num">3</span>
                   <div className="fig-step-text">
-                    Select any frame in Figma and click <strong>Open in Web Dev Mode ↗</strong> to launch full-screen inspection immediately.
+                    Select any frame and click <strong>Open in DevReady Studio ↗</strong> to launch full-screen inspection immediately.
                   </div>
                 </div>
               </div>

@@ -1749,7 +1749,7 @@ button {
   color: var(--text-3);
 }
 
-/* Authentic Figma Dev Mode + Linear Status Pill above canvas artboard */
+/* Inspect + Linear Status Pill above canvas artboard */
 .artboard-status-pill {
   flex-shrink: 0;
   pointer-events: auto;
@@ -1955,7 +1955,7 @@ button {
   background: var(--comp-purple);
 }
 
-/* Figma Dev Mode Pinned Canvas Annotations */
+/* Inspect Pinned Canvas Annotations */
 .canvas-ann-pin {
   position: absolute;
   max-width: 218px;
@@ -5855,7 +5855,7 @@ button {
   }
 }
 
-/* ================= OFFICIAL FIGMA DEV MODE VISUAL PARITY (IMAGE-1 UPGRADE) ================= */
+/* ================= DEVREADY INSPECTOR VISUAL PARITY ================= */
 
 /* 2-line W Fixed / H Fixed Selected Size Pill */
 .selected-size-pill.is-detailed {
@@ -6021,7 +6021,7 @@ button {
   margin-bottom: 10px;
 }
 
-/* Authentic 3-Layer Figma Dev Mode Box Model (Pink/Blue Spacing + 4 Corner Radii + Border + Dashed Padding) */
+/* 3-Layer Inspect Box Model (Pink/Blue Spacing + 4 Corner Radii + Border + Dashed Padding) */
 .fig-box-model-v2 {
   display: flex;
   flex-direction: column;
@@ -6244,7 +6244,7 @@ button {
 
 /* ================= 5 MICRO-CRAFT UPGRADES ================= */
 
-/* 1. Selected Artboard Title Solid Blue Pill (matching Figma Dev Mode screenshot) */
+/* 1. Selected Artboard Title Solid Blue Pill (selected artboard pill) */
 .artboard-name.is-selected {
   background: #0d99ff;
   color: #ffffff;
@@ -6269,7 +6269,7 @@ button {
   min-width: 0;
 }
 
-/* 3. Authentic Figma Dev Mode Green Share Button */
+/* 3. Inspect Green Share Button */
 .btn-figma-dev-green {
   height: 26px;
   padding: 0 11px;
@@ -6289,7 +6289,7 @@ button {
   filter: brightness(1.08);
 }
 
-/* 4. Real Figma Dev Mode Syntax Highlighting + 1-Click Copyable Code Lines */
+/* 4. Inspect Syntax Highlighting + 1-Click Copyable Code Lines */
 .fig-code-line.is-copyable {
   padding: 2px 5px;
   margin: 0 -5px;

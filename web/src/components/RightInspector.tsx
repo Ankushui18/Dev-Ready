@@ -523,7 +523,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   };
 
   const renderInspectLineContent = (text: string) => {
-    // Highlight CSS "property: value;" cleanly just like Figma Dev Mode
+    // Highlight CSS "property: value;" cleanly just like Inspect
     const colonIdx = text.indexOf(':');
     if (colonIdx > 0 && !text.startsWith('className=') && !text.startsWith('.')) {
       const prop = text.slice(0, colonIdx);
@@ -864,7 +864,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
         {/* ================= INSPECT TAB (Authentic Figma UI3 Above-the-Fold Flow) ================= */}
         {tab === 'inspect' && (
           <>
-            {/* 1. Layer Identity Header + Compare Changes (exact Figma Dev Mode top) */}
+            {/* 1. Layer Identity Header + Compare Changes (Inspector top) */}
             <div className="insp-block">
               <div className="insp-node-row">
                 <span className="insp-node-name" title={layer.name}>
@@ -1036,7 +1036,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 </div>
               </div>
 
-              {/* Context-Aware Figma Dev Mode Specimen: Unified Typography Card (TEXT) vs Full 3-Layer Figma Box Model */}
+              {/* Context-Aware Inspect Specimen: Unified Typography Card (TEXT) vs Full 3-Layer Figma Box Model */}
               {layer.type === 'TEXT' && layer.typography ? (
                 <div className="fig-typo-wrap">
                   <div className="fig-typo-specimen">
@@ -1289,7 +1289,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               )}
             </div>
 
-            {/* 3. Inline Assets Strip (exact Figma Dev Mode Assets preview inside Inspect) */}
+            {/* 3. Inline Assets Strip (Inspector Assets preview inside Inspect) */}
             {(bundle.assets?.length || 0) > 0 && (
               <div className="insp-block">
                 <div className="block-head">

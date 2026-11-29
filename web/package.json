@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "DevReady Web Studio — Free full-screen Figma Dev Mode alternative on the web with hover-to-measure redlines, 12-target codegen, tokens, assets, A11y, and zero-cost E2E encrypted Figma transfer.",
+  "description": "DevReady Web Studio — Standalone design-to-code inspection workspace on the web with hover-to-measure redlines, 12-target codegen, W3C design tokens, assets, WCAG checks, and E2E encrypted handoff.",
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 5173",
     "build": "tsc -b && vite build",

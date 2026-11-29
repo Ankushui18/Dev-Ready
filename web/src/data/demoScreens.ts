@@ -863,7 +863,7 @@ export const DEMO_SCREENS: DevReadyBundle[] = [
       fills: [{ type: 'SOLID', color: '#0D0E12', token: '--color-bg-night' }],
       children: [
         { id: 'pr-heading', name: 'Section Title', type: 'TEXT', x: 210, y: 34, width: 400, height: 34, text: 'Simple, Transparent Pricing', fills: [{ type: 'SOLID', color: '#F9FAFB' }], typography: { fontFamily: 'Inter', fontWeight: 600, fontSize: 26, lineHeight: 34, textAlign: 'CENTER', letterSpacing: -0.5 } },
-        { id: 'pr-sub', name: 'Section Subtitle', type: 'TEXT', x: 190, y: 74, width: 440, height: 20, text: 'Inspect unlimited Figma frames with zero per-seat Dev Mode tax.', fills: [{ type: 'SOLID', color: '#9CA3AF' }], typography: { fontFamily: 'Inter', fontWeight: 400, fontSize: 13.5, lineHeight: 20, textAlign: 'CENTER' } },
+        { id: 'pr-sub', name: 'Section Subtitle', type: 'TEXT', x: 190, y: 74, width: 440, height: 20, text: 'Inspect design frames, export tokens, and generate clean code.', fills: [{ type: 'SOLID', color: '#9CA3AF' }], typography: { fontFamily: 'Inter', fontWeight: 400, fontSize: 13.5, lineHeight: 20, textAlign: 'CENTER' } },
         {
           id: 'pr-card-free',
           name: 'Pricing Card / Starter',
@@ -879,7 +879,7 @@ export const DEMO_SCREENS: DevReadyBundle[] = [
           children: [
             { id: 'pr-f-name', name: 'Tier Name', type: 'TEXT', x: 60, y: 148, width: 120, height: 22, text: 'Starter', fills: [{ type: 'SOLID', color: '#F9FAFB' }], typography: { fontFamily: 'Inter', fontWeight: 600, fontSize: 15, lineHeight: 22 } },
             { id: 'pr-f-price', name: 'Price', type: 'TEXT', x: 60, y: 178, width: 160, height: 40, text: '$0 / mo', fills: [{ type: 'SOLID', color: '#FFFFFF' }], typography: { fontFamily: 'Inter', fontWeight: 600, fontSize: 32, lineHeight: 40, letterSpacing: -0.8 } },
-            { id: 'pr-f-1', name: 'Feature 1', type: 'TEXT', x: 60, y: 240, width: 300, height: 20, text: '✓  Full Hover-to-Measure Dev Mode Canvas', fills: [{ type: 'SOLID', color: '#D1D5DB' }], typography: { fontFamily: 'Inter', fontWeight: 400, fontSize: 12.5, lineHeight: 20 } },
+            { id: 'pr-f-1', name: 'Feature 1', type: 'TEXT', x: 60, y: 240, width: 300, height: 20, text: '✓  Full Hover-to-Measure Inspect Canvas', fills: [{ type: 'SOLID', color: '#D1D5DB' }], typography: { fontFamily: 'Inter', fontWeight: 400, fontSize: 12.5, lineHeight: 20 } },
             { id: 'pr-f-2', name: 'Feature 2', type: 'TEXT', x: 60, y: 270, width: 300, height: 20, text: '✓  12 Codegen Targets + Token Exports', fills: [{ type: 'SOLID', color: '#D1D5DB' }], typography: { fontFamily: 'Inter', fontWeight: 400, fontSize: 12.5, lineHeight: 20 } },
             { id: 'pr-f-3', name: 'Feature 3', type: 'TEXT', x: 60, y: 300, width: 300, height: 20, text: '✓  End-to-End Encrypted Share Links', fills: [{ type: 'SOLID', color: '#D1D5DB' }], typography: { fontFamily: 'Inter', fontWeight: 400, fontSize: 12.5, lineHeight: 20 } },
             {

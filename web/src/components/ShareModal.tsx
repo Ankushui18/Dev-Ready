@@ -215,10 +215,10 @@ export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotif
               <div className="fig-access-title">Anyone with the link</div>
               <div className="fig-access-sub">
                 {meta?.backend === 'hash'
-                  ? 'Permanent portable link · Full Dev Mode & codegen · No login needed'
+                  ? 'Permanent portable link · Full inspection & codegen · No login needed'
                   : meta?.backend === 'upstash'
                     ? `Can inspect & copy code · ${meta.ttlDays}d · E2E encrypted`
-                    : 'Opens full interactive Dev Mode, redlines & codegen in any browser'}
+                    : 'Opens full interactive inspection, redlines & codegen in any browser'}
               </div>
             </div>
           </div>
