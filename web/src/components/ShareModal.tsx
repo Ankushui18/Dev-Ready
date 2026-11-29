@@ -10,6 +10,7 @@ import {
   Link2,
   Loader2,
   Lock,
+  Package,
   Trash2,
   X
 } from 'lucide-react';
@@ -22,6 +23,7 @@ import {
   type SavedShareLink
 } from '../lib/transfer';
 import { buildStandaloneHtml } from '../lib/codegen';
+import { buildDevStarterPackZip, triggerBlobDownload } from '../lib/assetExport';
 import { fmtMod } from '../lib/platform';
 
 interface ShareModalProps {
@@ -39,6 +41,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotif
     strippedScreenshot?: boolean;
   } | null>(null);
   const [loading, setLoading] = useState(false);
+  const [exportingPack, setExportingPack] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [activeLinks, setActiveLinks] = useState<SavedShareLink[]>(() => getSavedShareLinks(bundle.id));
   const [error, setError] = useState<string | null>(null);
@@ -114,6 +117,25 @@ export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotif
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '') || 'screen';
+
+  const handleExportStarterPack = async () => {
+    if (exportingPack) return;
+    setExportingPack(true);
+    try {
+      const { blob, filename, fileCount } = await buildDevStarterPackZip(bundle, {
+        codeTarget: 'react-tailwind-ts',
+        unit: 'px',
+        includePngs: true,
+        pngScale: 2
+      });
+      triggerBlobDownload(blob, filename);
+      onNotify(`Exported ${filename} (${fileCount} files)`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to package Dev Starter Pack');
+    } finally {
+      setExportingPack(false);
+    }
+  };
 
   const handleExportHtml = () => {
     const html = buildStandaloneHtml(bundle);
@@ -280,6 +302,19 @@ export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotif
         {/* Hairline Section Divider + Flat Offline Export Rows */}
         <div className="fig-modal-section">
           <div className="fig-modal-sec-label">Offline export</div>
+
+          <button className="fig-menu-row" onClick={handleExportStarterPack} disabled={exportingPack}>
+            {exportingPack ? (
+              <Loader2 size={14} className="fig-menu-ic spin" />
+            ) : (
+              <Package size={14} className="fig-menu-ic" />
+            )}
+            <div className="fig-menu-text">
+              <span className="fig-menu-title">Dev Starter Pack (.zip)</span>
+              <span className="fig-menu-sub">tokens.css · tailwind.theme.css · React TSX · assets · HANDOFF.md</span>
+            </div>
+            <Download size={13} className="fig-menu-trail" />
+          </button>
 
           <button className="fig-menu-row" onClick={handleExportHtml}>
             <FileCode2 size={14} className="fig-menu-ic" />
