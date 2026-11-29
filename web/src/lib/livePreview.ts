@@ -13,12 +13,16 @@ function escapeHtml(str: string): string {
 }
 
 function slugClass(name: string, used: Set<string>): string {
-  const base =
+  let base =
     name
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '')
       .slice(0, 28) || 'layer';
+  // CSS class selectors cannot start with an unescaped digit (e.g. "38 14" -> ".38-14" is invalid CSS!)
+  if (/^[0-9]/.test(base)) {
+    base = `l-${base}`;
+  }
   let candidate = base;
   let i = 2;
   while (used.has(candidate)) {
@@ -84,7 +88,21 @@ export function buildLiveLayerHtmlCss(
   const usedClasses = new Set<string>();
   const cssRules: string[] = [];
   let nodeCount = 0;
-  const MAX_PREVIEW_NODES = 120;
+  const MAX_PREVIEW_NODES = 350;
+
+  const parseSvgIntrinsicSize = (svg: string): { w: number; h: number } | null => {
+    const tagMatch = svg.match(/<svg\b[^>]*>/i);
+    if (!tagMatch) return null;
+    const tag = tagMatch[0];
+    const wMatch = tag.match(/\bwidth\s*=\s*["']\s*([0-9]+(?:\.[0-9]+)?)(?:px)?\s*["']/i);
+    const hMatch = tag.match(/\bheight\s*=\s*["']\s*([0-9]+(?:\.[0-9]+)?)(?:px)?\s*["']/i);
+    if (wMatch && hMatch) {
+      const w = parseFloat(wMatch[1]);
+      const h = parseFloat(hMatch[1]);
+      if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) return { w, h };
+    }
+    return null;
+  };
 
   const resolveFill = (layer: InspectLayer): string | null => {
     const f = layer.fills?.[0];
@@ -121,9 +139,11 @@ export function buildLiveLayerHtmlCss(
     } else if (parentUsesFlex) {
       decls.push('position: relative;');
       decls.push('flex-shrink: 0;');
+      decls.push(`width: ${fmtSize(node.width, unit)};`);
       if (node.type !== 'TEXT') {
-        decls.push(`width: ${fmtSize(node.width, unit)};`);
         decls.push(`height: ${fmtSize(node.height, unit)};`);
+      } else {
+        decls.push(`min-height: ${fmtSize(node.height, unit)};`);
       }
     } else {
       const relX = node.x - parent.x;
@@ -134,6 +154,8 @@ export function buildLiveLayerHtmlCss(
       decls.push(`width: ${fmtSize(node.width, unit)};`);
       if (node.type !== 'TEXT') {
         decls.push(`height: ${fmtSize(node.height, unit)};`);
+      } else {
+        decls.push(`min-height: ${fmtSize(node.height, unit)};`);
       }
     }
 
@@ -171,6 +193,8 @@ export function buildLiveLayerHtmlCss(
       }
     } else if (fill && !node.svg) {
       decls.push(fill.startsWith('linear-gradient') ? `background: ${fill};` : `background-color: ${fill};`);
+    } else if (!parent && !node.svg && bundle.backgroundColor && bundle.backgroundColor !== 'transparent') {
+      decls.push(`background-color: ${bundle.backgroundColor};`);
     }
 
     // Typography
@@ -183,11 +207,25 @@ export function buildLiveLayerHtmlCss(
       if (t.letterSpacing) decls.push(`letter-spacing: ${fmtSize(t.letterSpacing, unit)};`);
       if (t.textAlign && t.textAlign !== 'LEFT') decls.push(`text-align: ${t.textAlign.toLowerCase()};`);
       if (t.textTransform && t.textTransform !== 'NONE') decls.push(`text-transform: ${t.textTransform.toLowerCase()};`);
+      const textStr = node.text || '';
+      const isSingleLine = !textStr.includes('\n') && node.height <= (t.lineHeight || t.fontSize * 1.4) * 1.65;
+      if (isSingleLine) {
+        decls.push('display: flex;');
+        decls.push('align-items: center;');
+        decls.push('white-space: nowrap;');
+        if (t.textAlign === 'CENTER') decls.push('justify-content: center;');
+        else if (t.textAlign === 'RIGHT') decls.push('justify-content: flex-end;');
+      } else {
+        decls.push('display: block;');
+        decls.push('white-space: pre-wrap;');
+      }
+    } else if (node.type === 'TEXT') {
+      decls.push('display: block;');
     }
 
-    // Border / Stroke
+    // Border / Stroke (never draw CSS box borders around exported vector SVGs)
     const stroke = node.strokes?.[0];
-    if (stroke && stroke.width > 0) {
+    if (!node.svg && stroke && stroke.width > 0) {
       const strokeColor = stroke.token ? `var(${stroke.token.startsWith('--') ? stroke.token : `--${stroke.token}`}, ${stroke.color})` : stroke.color;
       decls.push(`border: ${fmtSize(stroke.width, unit)} ${stroke.dash?.length ? 'dashed' : 'solid'} ${strokeColor};`);
     }
@@ -202,7 +240,7 @@ export function buildLiveLayerHtmlCss(
     }
 
     // Effects
-    if (node.effects?.length) {
+    if (!node.svg && node.effects?.length) {
       const shadows = node.effects
         .filter(e => e.type === 'DROP_SHADOW' || e.type === 'INNER_SHADOW')
         .map(
@@ -220,13 +258,14 @@ export function buildLiveLayerHtmlCss(
     if (node.rotation) {
       decls.push(`transform: rotate(${Math.round(node.rotation * 10) / 10}deg);`);
     }
-    if (node.clipsContent) {
+    if (node.clipsContent && !node.svg) {
       decls.push('overflow: hidden;');
     }
     if (node.svg) {
       decls.push('display: inline-flex;');
       decls.push('align-items: center;');
       decls.push('justify-content: center;');
+      decls.push('overflow: visible;');
     }
 
     cssRules.push(`.${cls} {\n${decls.map(d => `  ${d}`).join('\n')}\n}`);
@@ -238,6 +277,17 @@ export function buildLiveLayerHtmlCss(
     }
     if (node.svg) {
       const cleanSvg = sanitizeSvg(node.svg) || '';
+      const intrinsic = parseSvgIntrinsicSize(cleanSvg);
+      if (
+        intrinsic &&
+        (intrinsic.w > node.width || intrinsic.h > node.height) &&
+        intrinsic.w - node.width <= 16 &&
+        intrinsic.h - node.height <= 16
+      ) {
+        const rw = Math.max(node.width, intrinsic.w);
+        const rh = Math.max(node.height, intrinsic.h);
+        cssRules.push(`.${cls} > svg {\n  width: ${fmtSize(rw, unit)};\n  height: ${fmtSize(rh, unit)};\n  flex-shrink: 0;\n}`);
+      }
       return `${indent}<span class="${cls}">${cleanSvg}</span>`;
     }
 
@@ -320,6 +370,7 @@ export function buildSandboxedPreviewDoc(opts: {
 <meta charset="utf-8" />
 <style>
   *, *::before, *::after { box-sizing: border-box; }
+  h1, h2, h3, h4, h5, h6, p { margin: 0; }
   html, body {
     margin: 0;
     padding: 0;
@@ -334,6 +385,7 @@ export function buildSandboxedPreviewDoc(opts: {
     -webkit-font-smoothing: antialiased;
   }
   button { font: inherit; color: inherit; cursor: pointer; background: none; border: none; }
+  .preview-root svg { display: block; overflow: visible; }
   .preview-root {
     transform: scale(${opts.scale});
     transform-origin: center center;
