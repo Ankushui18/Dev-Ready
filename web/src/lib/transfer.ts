@@ -204,6 +204,7 @@ export function validateBundle(raw: unknown): DevReadyBundle {
       obj.source === 'demo'
         ? obj.source
         : 'file',
+    pluginVersion: typeof obj.pluginVersion === 'string' ? obj.pluginVersion : undefined,
     width: typeof obj.width === 'number' && Number.isFinite(obj.width) && obj.width > 0 ? obj.width : root.width,
     height: typeof obj.height === 'number' && Number.isFinite(obj.height) && obj.height > 0 ? obj.height : root.height,
     backgroundColor: typeof obj.backgroundColor === 'string' ? obj.backgroundColor : '#FFFFFF',
@@ -233,6 +234,22 @@ export function validateBundle(raw: unknown): DevReadyBundle {
   };
 }
 
+/** Validate either a single DevReadyBundle or a multi-artboard devready-pack payload */
+export function validateBundles(raw: unknown): DevReadyBundle[] {
+  if (Array.isArray(raw)) {
+    if (raw.length === 0) throw new Error('Bundle array is empty');
+    return raw.slice(0, 24).map(item => validateBundle(item));
+  }
+  if (raw && typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>;
+    if (obj.kind === 'devready-pack' && Array.isArray(obj.screens)) {
+      if (obj.screens.length === 0) throw new Error('Artboard pack is empty');
+      return obj.screens.slice(0, 24).map(item => validateBundle(item));
+    }
+  }
+  return [validateBundle(raw)];
+}
+
 /** Encode bundle into compact clipboard / hash string: DEVREADY1:<gzip-b64url> */
 export async function encodeClipboardBundle(bundle: DevReadyBundle): Promise<string> {
   const raw = new TextEncoder().encode(JSON.stringify(bundle));
@@ -240,8 +257,8 @@ export async function encodeClipboardBundle(bundle: DevReadyBundle): Promise<str
   return CLIPBOARD_PREFIX + toBase64Url(compressed);
 }
 
-/** Decode DEVREADY1:<gzip-b64url>, a pasted DevReady share URL, OR plain JSON */
-export async function decodeClipboardOrJson(text: string): Promise<DevReadyBundle> {
+/** Decode DEVREADY1:<gzip-b64url>, a pasted DevReady share URL, OR plain JSON (1 or many artboards) */
+export async function decodeClipboardOrJsonMany(text: string): Promise<DevReadyBundle[]> {
   const trimmed = text.trim();
   if (!trimmed) throw new Error('Clipboard is empty');
 
@@ -253,11 +270,11 @@ export async function decodeClipboardOrJson(text: string): Promise<DevReadyBundl
       const hashStr = parsedUrl.hash.replace(/^#/, '');
       const hashParams = new URLSearchParams(hashStr);
       if (shareId) {
-        return await loadCloudShareLink(shareId, hashParams.get('k') || undefined);
+        return await loadCloudShareLinks(shareId, hashParams.get('k') || undefined);
       }
       const bParam = hashParams.get('b');
       if (bParam) {
-        return await decodeHashBundle(bParam);
+        return await decodeHashBundles(bParam);
       }
     } catch (e) {
       if (e instanceof Error && !/Invalid URL/i.test(e.message)) {
@@ -272,10 +289,16 @@ export async function decodeClipboardOrJson(text: string): Promise<DevReadyBundl
     const bytes = fromBase64Url(payload);
     const plain = await gzipDecompress(bytes);
     const json = JSON.parse(new TextDecoder().decode(plain));
-    return validateBundle(json);
+    return validateBundles(json);
   }
   const json = JSON.parse(trimmed);
-  return validateBundle(json);
+  return validateBundles(json);
+}
+
+/** Decode DEVREADY1:<gzip-b64url>, a pasted DevReady share URL, OR plain JSON (first screen) */
+export async function decodeClipboardOrJson(text: string): Promise<DevReadyBundle> {
+  const list = await decodeClipboardOrJsonMany(text);
+  return list[0];
 }
 
 /** Encode a portable self-contained URL #b=<b64url> bundle (works forever without server storage) */
@@ -311,12 +334,18 @@ export async function encodeHashBundle(
   return { hash, strippedScreenshot };
 }
 
-/** Decode direct URL #b=<b64url> lightweight transfer */
-export async function decodeHashBundle(hashParam: string): Promise<DevReadyBundle> {
+/** Decode direct URL #b=<b64url> lightweight transfer (1 or many artboards) */
+export async function decodeHashBundles(hashParam: string): Promise<DevReadyBundle[]> {
   const bytes = fromBase64Url(hashParam);
   const plain = await gzipDecompress(bytes);
   const json = JSON.parse(new TextDecoder().decode(plain));
-  return validateBundle(json);
+  return validateBundles(json);
+}
+
+/** Decode direct URL #b=<b64url> lightweight transfer */
+export async function decodeHashBundle(hashParam: string): Promise<DevReadyBundle> {
+  const list = await decodeHashBundles(hashParam);
+  return list[0];
 }
 
 /**
@@ -560,8 +589,8 @@ export async function revokeCloudShareLink(id: string, revokeToken: string): Pro
   removeSavedShareLink(id);
 }
 
-/** Load and decrypt a cloud handoff link (?s=<id> + optional #k=<key>) */
-export async function loadCloudShareLink(id: string, keyB64?: string): Promise<DevReadyBundle> {
+/** Load and decrypt a cloud handoff link (?s=<id> + optional #k=<key>) supporting 1 or many artboards */
+export async function loadCloudShareLinks(id: string, keyB64?: string): Promise<DevReadyBundle[]> {
   const res = await fetch(`/api/handoff?id=${encodeURIComponent(id)}`);
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
@@ -594,6 +623,14 @@ export async function loadCloudShareLink(id: string, keyB64?: string): Promise<D
 
   const plain = await gzipDecompress(compressed);
   const parsed = JSON.parse(new TextDecoder().decode(plain));
-  const bundle = validateBundle(parsed);
-  return { ...bundle, source: 'cloud-link' };
+  return validateBundles(parsed).map(b => ({
+    ...b,
+    source: b.source === 'figma-plugin' ? 'figma-plugin' : 'cloud-link'
+  }));
+}
+
+/** Load and decrypt a cloud handoff link (?s=<id> + optional #k=<key>) */
+export async function loadCloudShareLink(id: string, keyB64?: string): Promise<DevReadyBundle> {
+  const list = await loadCloudShareLinks(id, keyB64);
+  return list[0];
 }

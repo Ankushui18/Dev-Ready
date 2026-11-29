@@ -32,7 +32,11 @@ import {
   togglePinScreen,
   touchRecentScreen
 } from './lib/storage';
-import { decodeClipboardOrJson, decodeHashBundle, loadCloudShareLink } from './lib/transfer';
+import {
+  decodeClipboardOrJsonMany,
+  decodeHashBundles,
+  loadCloudShareLinks
+} from './lib/transfer';
 import { fetchFigmaBundle, parseFigmaUrl } from './lib/figmaApi';
 import { consumeFigmaOAuthCallbackFromUrl, getFigmaSession } from './lib/figmaAuth';
 import {
@@ -158,7 +162,7 @@ export const App: React.FC = () => {
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [toast, setToast] = useState<{ msg: string; onUndo?: () => void } | null>(null);
   const [loadingCloud, setLoadingCloud] = useState<boolean>(() => hasIncomingUrlBundle());
-  const [relayedNotice, setRelayedNotice] = useState<{ bundle: DevReadyBundle; shareId?: string } | null>(null);
+  const [relayedNotice, setRelayedNotice] = useState<{ bundles: DevReadyBundle[]; shareId?: string } | null>(null);
   const [activeShareId, setActiveShareId] = useState<string | null>(null);
   const [teamSync, setTeamSync] = useState<TeamSyncState | null>(null);
   const [teamAuthor, setTeamAuthor] = useState<string>(() => getSavedAuthorName());
@@ -213,8 +217,13 @@ export const App: React.FC = () => {
   useEffect(() => {
     registerFileLaunchHandler(async (text, filename) => {
       try {
-        const bundle = await decodeClipboardOrJson(text);
-        await upsertScreen(bundle, `Opened "${bundle.name}" (${filename})`);
+        const bundles = await decodeClipboardOrJsonMany(text);
+        await upsertScreens(
+          bundles,
+          bundles.length > 1
+            ? `Opened ${bundles.length} artboards (${filename})`
+            : `Opened "${bundles[0].name}" (${filename})`
+        );
       } catch {
         notify(`Could not open ${filename} as a DevReady bundle`);
       }
@@ -378,63 +387,75 @@ export const App: React.FC = () => {
     rightWidth
   ]);
 
-  const upsertScreen = useCallback(async (bundle: DevReadyBundle, announce?: string) => {
-    let nextBundle = bundle;
+  const upsertScreens = useCallback(async (incoming: DevReadyBundle[], announce?: string) => {
+    if (!incoming.length) return;
+    const savedList: DevReadyBundle[] = [];
     setScreens(prev => {
-      const existing =
-        prev.find(s => s.id === bundle.id) ||
-        (bundle.source !== 'demo'
-          ? prev.find(
-              s =>
-                s.source !== 'demo' &&
-                s.fileName === bundle.fileName &&
-                s.pageName === bundle.pageName &&
-                s.root.id === bundle.root.id
-            )
-          : undefined);
-      if (existing) {
-        // Archive previous root as a comparable snapshot automatically on re-import
-        const prevEntry = {
-          id: `h-snap-${Date.now()}`,
-          summary: `Previous snapshot before re-import`,
-          status: existing.status,
-          timestamp: existing.updatedAt,
-          rootSnapshot: existing.root
-        };
-        // Keep heavy rootSnapshots only on the latest 4 history entries so IndexedDB stays fast on large files
-        const mergedHistory = [
-          {
-            id: `h-cur-${Date.now()}`,
-            summary: `Updated "${bundle.name}" from ${bundle.source}`,
-            status: bundle.status,
-            timestamp: bundle.updatedAt,
-            rootSnapshot: bundle.root
-          },
-          prevEntry,
-          ...(existing.history || [])
-        ]
-          .slice(0, 12)
-          .map((item, idx) => (idx < 4 ? item : { ...item, rootSnapshot: undefined }));
-        nextBundle = {
-          ...bundle,
-          id: existing.id,
-          history: bundle.history?.length ? bundle.history : mergedHistory
-        };
-        return prev.map(s => (s.id === existing.id ? nextBundle : s));
+      let nextList = [...prev];
+      const inserted: DevReadyBundle[] = [];
+      for (const bundle of incoming) {
+        const existingIdx = nextList.findIndex(
+          s =>
+            s.id === bundle.id ||
+            (bundle.source !== 'demo' &&
+              s.source !== 'demo' &&
+              s.fileName === bundle.fileName &&
+              s.pageName === bundle.pageName &&
+              s.root.id === bundle.root.id)
+        );
+        if (existingIdx >= 0) {
+          const existing = nextList[existingIdx];
+          const prevEntry = {
+            id: `h-snap-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+            summary: `Previous snapshot before re-import`,
+            status: existing.status,
+            timestamp: existing.updatedAt,
+            rootSnapshot: existing.root
+          };
+          const mergedHistory = [
+            {
+              id: `h-cur-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+              summary: `Updated "${bundle.name}" from ${bundle.source}`,
+              status: bundle.status,
+              timestamp: bundle.updatedAt,
+              rootSnapshot: bundle.root
+            },
+            prevEntry,
+            ...(existing.history || [])
+          ]
+            .slice(0, 12)
+            .map((item, idx) => (idx < 4 ? item : { ...item, rootSnapshot: undefined }));
+          const mergedBundle: DevReadyBundle = {
+            ...bundle,
+            id: existing.id,
+            history: bundle.history?.length ? bundle.history : mergedHistory
+          };
+          nextList[existingIdx] = mergedBundle;
+          savedList.push(mergedBundle);
+        } else {
+          inserted.push(bundle);
+          savedList.push(bundle);
+        }
       }
-      return [bundle, ...prev];
+      return inserted.length > 0 ? [...inserted, ...nextList] : nextList;
     });
-    await saveScreen(nextBundle);
-    setRecentsMap(touchRecentScreen(nextBundle.id));
-    setActiveScreenId(nextBundle.id);
-    setSelectedLayerId(nextBundle.root.id);
+    const toPersist = savedList.length > 0 ? savedList : incoming;
+    await Promise.all(toPersist.map(item => saveScreen(item)));
+    const primary = toPersist[0];
+    setRecentsMap(touchRecentScreen(primary.id));
+    setActiveScreenId(primary.id);
+    setSelectedLayerId(primary.root.id);
     setHoveredLayerId(null);
     setActiveView('editor');
     setHasVisitedEditor(true);
     setShowReadyFeed(false);
-    if (nextBundle.source !== 'demo') setShowSamplePill(false);
+    if (toPersist.some(b => b.source !== 'demo')) setShowSamplePill(false);
     if (announce) notify(announce);
   }, [notify]);
+
+  const upsertScreen = useCallback(async (bundle: DevReadyBundle, announce?: string) => {
+    await upsertScreens([bundle], announce);
+  }, [upsertScreens]);
 
   // Listen for incoming plugin/link handoffs relayed from a newly opened duplicate browser tab
   useEffect(() => {
@@ -448,9 +469,18 @@ export const App: React.FC = () => {
     const onMessage = (ev: MessageEvent) => {
       const msg = ev.data;
       if (!msg || typeof msg !== 'object') return;
-      if (msg.type === 'handoff-bundle' && msg.senderId !== tabIdRef.current && !isRelayingRef.current && msg.bundle) {
+      const incomingList: DevReadyBundle[] = Array.isArray(msg.bundles)
+        ? (msg.bundles as DevReadyBundle[])
+        : msg.bundle
+          ? [msg.bundle as DevReadyBundle]
+          : [];
+      if (msg.type === 'handoff-bundle' && msg.senderId !== tabIdRef.current && !isRelayingRef.current && incomingList.length > 0) {
         if (msg.shareId) setActiveShareId(msg.shareId);
-        upsertScreen(msg.bundle as DevReadyBundle, `Updated "${msg.bundle.name}" in this tab`).catch(() => {});
+        const label =
+          incomingList.length > 1
+            ? `Synced ${incomingList.length} artboards in this tab`
+            : `Updated "${incomingList[0].name}" in this tab`;
+        upsertScreens(incomingList, label).catch(() => {});
         try {
           channel?.postMessage({ type: 'handoff-ack', targetSenderId: msg.senderId });
           window.focus();
@@ -464,10 +494,10 @@ export const App: React.FC = () => {
       channel?.removeEventListener('message', onMessage);
       channel?.close();
     };
-  }, [upsertScreen]);
+  }, [upsertScreens]);
 
   const tryRelayToExistingTab = useCallback(
-    async (bundle: DevReadyBundle, shareId?: string): Promise<boolean> => {
+    async (bundles: DevReadyBundle[], shareId?: string): Promise<boolean> => {
       if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return false;
       return new Promise<boolean>(resolve => {
         let ch: BroadcastChannel | null = null;
@@ -498,7 +528,8 @@ export const App: React.FC = () => {
         ch.postMessage({
           type: 'handoff-bundle',
           senderId: tabIdRef.current,
-          bundle,
+          bundle: bundles[0],
+          bundles,
           shareId
         });
       });
@@ -558,12 +589,13 @@ export const App: React.FC = () => {
         setShowSamplePill(false);
       }
 
-      const handleIncomingBundle = async (loaded: DevReadyBundle, incomingShareId?: string) => {
-        const relayed = await tryRelayToExistingTab(loaded, incomingShareId);
+      const handleIncomingBundles = async (loadedList: DevReadyBundle[], incomingShareId?: string) => {
+        if (!loadedList.length) return;
+        const relayed = await tryRelayToExistingTab(loadedList, incomingShareId);
         if (!alive) return;
         if (relayed) {
           window.history.replaceState(null, '', '/');
-          setRelayedNotice({ bundle: loaded, shareId: incomingShareId });
+          setRelayedNotice({ bundles: loadedList, shareId: incomingShareId });
           try {
             window.close();
           } catch {
@@ -573,11 +605,15 @@ export const App: React.FC = () => {
         }
         isRelayingRef.current = false;
         if (incomingShareId) setActiveShareId(incomingShareId);
-        const outdatedPluginHint =
-          loaded.source === 'figma-plugin' && loaded.pluginVersion !== '2.2.0'
-            ? `Loaded "${loaded.name}" — re-download Bridge Plugin v2.2 (.zip) in Import for UPPERCASE textCase & unified vector icons`
-            : `Loaded "${loaded.name}"`;
-        await upsertScreen(loaded, outdatedPluginHint);
+        const first = loadedList[0];
+        const isLatestPlugin = first.pluginVersion === '2.2.0' || first.pluginVersion === '2.3.0';
+        const announceMsg =
+          loadedList.length > 1
+            ? `Synced ${loadedList.length} artboards from Figma`
+            : first.source === 'figma-plugin' && !isLatestPlugin
+              ? `Loaded "${first.name}" — re-download Bridge Plugin v2.3 (.zip) in Import for multi-artboard sync & UPPERCASE textCase`
+              : `Loaded "${first.name}"`;
+        await upsertScreens(loadedList, announceMsg);
         // Clean the query/hash payload from the address bar so refreshes never duplicate or re-import
         if (window.location.search || window.location.hash) {
           window.history.replaceState(null, '', '/inspect');
@@ -588,9 +624,9 @@ export const App: React.FC = () => {
         setLoadingCloud(true);
         setShowSamplePill(false);
         try {
-          const loaded = await loadCloudShareLink(shareId, key);
+          const loadedList = await loadCloudShareLinks(shareId, key);
           if (!alive) return;
-          await handleIncomingBundle(loaded, shareId);
+          await handleIncomingBundles(loadedList, shareId);
         } catch (err) {
           isRelayingRef.current = false;
           if (alive) notify(err instanceof Error ? err.message : 'Failed to load shared screen');
@@ -601,9 +637,9 @@ export const App: React.FC = () => {
         setShowSamplePill(false);
         setLoadingCloud(true);
         try {
-          const loaded = await decodeHashBundle(inlineBundle);
+          const loadedList = await decodeHashBundles(inlineBundle);
           if (!alive) return;
-          await handleIncomingBundle(loaded);
+          await handleIncomingBundles(loadedList);
         } catch {
           isRelayingRef.current = false;
           if (alive) notify('Invalid bundle in URL');
@@ -643,9 +679,14 @@ export const App: React.FC = () => {
       if (!text) return;
       if (text.trim().startsWith('DEVREADY1:') || text.trim().startsWith('{')) {
         try {
-          const bundle = await decodeClipboardOrJson(text);
+          const bundles = await decodeClipboardOrJsonMany(text);
           setFigmaBanner(false);
-          await upsertScreen(bundle, `Transferred "${bundle.name}" from Figma`);
+          await upsertScreens(
+            bundles,
+            bundles.length > 1
+              ? `Transferred ${bundles.length} artboards from Figma`
+              : `Transferred "${bundles[0].name}" from Figma`
+          );
         } catch {
           // ignore
         }
@@ -653,7 +694,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [upsertScreen]);
+  }, [upsertScreens]);
 
   const handleSelectScreen = (id: string) => {
     const target = screens.find(s => s.id === id);
@@ -711,10 +752,7 @@ export const App: React.FC = () => {
 
   const handleImportBatch = async (bundles: DevReadyBundle[]) => {
     if (bundles.length === 0) return;
-    for (let i = bundles.length - 1; i >= 0; i--) {
-      await upsertScreen(bundles[i]);
-    }
-    notify(`Imported ${bundles.length} frames from Figma`);
+    await upsertScreens(bundles, `Imported ${bundles.length} frames from Figma`);
   };
 
   const handleQuickImportUrl = async (rawUrl: string) => {
@@ -728,8 +766,11 @@ export const App: React.FC = () => {
     if (/[#&]b=|[?&]s=/.test(trimmed)) {
       setQuickImporting(true);
       try {
-        const bundle = await decodeClipboardOrJson(trimmed);
-        await upsertScreen(bundle, `Opened "${bundle.name}"`);
+        const bundles = await decodeClipboardOrJsonMany(trimmed);
+        await upsertScreens(
+          bundles,
+          bundles.length > 1 ? `Opened ${bundles.length} artboards` : `Opened "${bundles[0].name}"`
+        );
       } catch (e) {
         notify(e instanceof Error ? e.message : 'Could not load share link');
       } finally {
@@ -994,9 +1035,14 @@ export const App: React.FC = () => {
   const handleQuickPasteBanner = async () => {
     try {
       const txt = await navigator.clipboard.readText();
-      const bundle = await decodeClipboardOrJson(txt);
+      const bundles = await decodeClipboardOrJsonMany(txt);
       setFigmaBanner(false);
-      await upsertScreen(bundle, `Transferred "${bundle.name}" from Figma`);
+      await upsertScreens(
+        bundles,
+        bundles.length > 1
+          ? `Transferred ${bundles.length} artboards from Figma`
+          : `Transferred "${bundles[0].name}" from Figma`
+      );
     } catch {
       setShowImport(true);
     }
@@ -1009,8 +1055,11 @@ export const App: React.FC = () => {
     if (!file) return;
     try {
       const txt = await file.text();
-      const bundle = await decodeClipboardOrJson(txt);
-      await upsertScreen(bundle, `Imported "${bundle.name}"`);
+      const bundles = await decodeClipboardOrJsonMany(txt);
+      await upsertScreens(
+        bundles,
+        bundles.length > 1 ? `Imported ${bundles.length} artboards` : `Imported "${bundles[0].name}"`
+      );
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Not a valid .devready.json file');
     }
@@ -1286,7 +1335,11 @@ export const App: React.FC = () => {
       {relayedNotice && (
         <div className="global-drop-overlay" role="status" aria-live="polite">
           <div className="drop-card relay-card">
-            <strong>Sent &ldquo;{relayedNotice.bundle.name}&rdquo; to your open DevReady Studio tab</strong>
+            <strong>
+              {relayedNotice.bundles.length > 1
+                ? `Sent ${relayedNotice.bundles.length} artboards to your open DevReady Studio tab`
+                : `Sent “${relayedNotice.bundles[0].name}” to your open DevReady Studio tab`}
+            </strong>
             <span className="relay-sub">
               You can close this tab and switch back to your existing DevReady Studio tab.
             </span>
@@ -1294,11 +1347,16 @@ export const App: React.FC = () => {
               type="button"
               className="btn-figma-blue"
               onClick={async () => {
-                const { bundle, shareId } = relayedNotice;
+                const { bundles, shareId } = relayedNotice;
                 isRelayingRef.current = false;
                 setRelayedNotice(null);
                 if (shareId) setActiveShareId(shareId);
-                await upsertScreen(bundle, `Opened "${bundle.name}"`);
+                await upsertScreens(
+                  bundles,
+                  bundles.length > 1
+                    ? `Opened ${bundles.length} artboards`
+                    : `Opened "${bundles[0].name}"`
+                );
                 window.history.replaceState(null, '', '/inspect');
               }}
             >
