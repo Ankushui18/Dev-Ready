@@ -82,6 +82,7 @@ try {
       path.join(WEB_DIR, 'src/lib/tokenPack.ts'),
       path.join(WEB_DIR, 'src/components/ComponentPlaygroundModal.tsx'),
       path.join(WEB_DIR, 'src/components/TrustSecurityModal.tsx'),
+      path.join(WEB_DIR, 'src/components/WorkspaceHome.tsx'),
       path.join(WEB_DIR, 'src/components/RightInspector.tsx'),
       path.join(WEB_DIR, 'src/components/ShareModal.tsx'),
       path.join(WEB_DIR, 'src/components/TransferModal.tsx')
@@ -125,6 +126,7 @@ try {
   const tokenPackMod = await loadBuilt('lib/tokenPack.js');
   const { ComponentPlaygroundModal } = await loadBuilt('components/ComponentPlaygroundModal.js');
   const { TrustSecurityModal } = await loadBuilt('components/TrustSecurityModal.js');
+  const { WorkspaceHome } = await loadBuilt('components/WorkspaceHome.js');
 
   const runtimeMod = await loadApi('_lib/runtime.js');
   const { default: healthHandler } = await loadApi('health.js');
@@ -862,6 +864,37 @@ try {
       assert.ok(builtSw.includes('/index.html') && builtSw.includes('/assets/'), 'dist/sw.js missing precached assets');
       assert.ok(builtSw.includes("startsWith('/api/')"), 'dist/sw.js must skip caching /api/ routes');
     }
+
+    // Verify real imported files do NOT mix built-in sample files into WorkspaceHome Recents
+    const realImported = { ...structuredClone(screen), id: 'real-plugin-1', name: 'Approve New Device', source: 'figma-plugin' };
+    const wsWithRealHtml = renderToStaticMarkup(
+      React.createElement(WorkspaceHome, {
+        screens: [realImported, ...demoMod.DEMO_SCREENS],
+        recentsMap: {},
+        pinnedIds: [],
+        lastActiveScreen: realImported,
+        hasVisitedEditor: true,
+        theme: 'dark',
+        onOpenScreen: noop,
+        onShareScreen: noop,
+        onTogglePin: noop,
+        onDuplicateScreen: noop,
+        onRenameScreen: noop,
+        onStatusChange: noop,
+        onDeleteScreen: noop,
+        onOpenImport: noop,
+        onQuickImportUrl: noop,
+        onNotify: noop,
+        onToggleTheme: noop,
+        onOpenCmdK: noop,
+        onOpenShortcuts: noop
+      })
+    );
+    assert.ok(wsWithRealHtml.includes('Approve New Device'), 'Real imported screen must render in Recents');
+    assert.ok(
+      !wsWithRealHtml.includes('Revenue Overview — Desktop') && !wsWithRealHtml.includes('Mobile Checkout — iOS'),
+      'Sample files must stay out of Recents once the user has real imported designs'
+    );
   });
 
   const failed = results.filter(r => !r.ok);
