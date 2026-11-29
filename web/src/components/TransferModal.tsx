@@ -20,7 +20,7 @@ import {
   X
 } from 'lucide-react';
 import type { DevReadyBundle } from '../types';
-import { decodeClipboardOrJson } from '../lib/transfer';
+import { decodeClipboardOrJsonMany } from '../lib/transfer';
 import {
   fetchFigmaBundle,
   listFigmaFrames,
@@ -174,8 +174,12 @@ export const TransferModal: React.FC<TransferModalProps> = ({
     setError(null);
     setBusy(true);
     try {
-      const bundle = await decodeClipboardOrJson(raw);
-      onImport(bundle);
+      const bundles = await decodeClipboardOrJsonMany(raw);
+      if (bundles.length > 1 && onImportBatch) {
+        onImportBatch(bundles);
+      } else {
+        for (const b of bundles) onImport(b);
+      }
       onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not import Figma bundle');

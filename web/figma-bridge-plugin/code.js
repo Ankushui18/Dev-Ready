@@ -436,7 +436,8 @@ function isPureIconContainer(node, box) {
 }
 
 async function extractLayerTree(node, rootOrigin, state, varMap, skipSvgExport) {
-  if (!node || node.visible === false || state.count >= MAX_NODES) return null;
+  var nodeCap = (state && state.maxNodes) || MAX_NODES;
+  if (!node || node.visible === false || state.count >= nodeCap) return null;
   state.count++;
 
   var mappedType = mapType(node.type);
@@ -580,29 +581,132 @@ async function exportSmartScreenshot(node, box) {
   return undefined;
 }
 
+function isExportableArtboard(node) {
+  if (!node || node.visible === false) return false;
+  var t = node.type;
+  if (
+    t !== 'FRAME' &&
+    t !== 'COMPONENT' &&
+    t !== 'COMPONENT_SET' &&
+    t !== 'INSTANCE' &&
+    t !== 'SECTION'
+  ) {
+    return false;
+  }
+  var w = typeof node.width === 'number' ? node.width : 0;
+  var h = typeof node.height === 'number' ? node.height : 0;
+  return w >= 32 && h >= 32;
+}
+
+function expandSectionOrKeep(node) {
+  if (!node || node.visible === false) return [];
+  if (node.type === 'SECTION' && Array.isArray(node.children)) {
+    var inner = [];
+    for (var i = 0; i < node.children.length; i++) {
+      if (isExportableArtboard(node.children[i]) && node.children[i].type !== 'SECTION') {
+        inner.push(node.children[i]);
+      }
+    }
+    if (inner.length > 0) return inner;
+  }
+  return [node];
+}
+
+function sortNodesReadingOrder(nodes) {
+  return nodes.slice().sort(function (a, b) {
+    var ay = typeof a.y === 'number' ? a.y : 0;
+    var by = typeof b.y === 'number' ? b.y : 0;
+    var ax = typeof a.x === 'number' ? a.x : 0;
+    var bx = typeof b.x === 'number' ? b.x : 0;
+    if (Math.abs(ay - by) > 120) return ay - by;
+    return ax - bx;
+  });
+}
+
+function collectPageArtboards() {
+  var page = figma.currentPage;
+  if (!page || !Array.isArray(page.children)) return [];
+  var list = [];
+  for (var i = 0; i < page.children.length; i++) {
+    var ch = page.children[i];
+    if (!isExportableArtboard(ch)) continue;
+    var expanded = expandSectionOrKeep(ch);
+    for (var j = 0; j < expanded.length; j++) {
+      list.push(expanded[j]);
+    }
+  }
+  return sortNodesReadingOrder(list).slice(0, 12);
+}
+
+function resolveExtractionTargets(scope) {
+  var pageArtboards = collectPageArtboards();
+  if (scope === 'page') {
+    return { mode: 'page', targets: pageArtboards, pageArtboards: pageArtboards };
+  }
+  var rawSel =
+    figma.currentPage && Array.isArray(figma.currentPage.selection)
+      ? figma.currentPage.selection.filter(function (n) { return n && n.visible !== false; })
+      : [];
+  if (rawSel.length === 0) {
+    if (pageArtboards.length > 0) {
+      return { mode: 'page', targets: pageArtboards, pageArtboards: pageArtboards };
+    }
+    return { mode: 'empty', targets: [], pageArtboards: [] };
+  }
+  var expanded = [];
+  for (var i = 0; i < rawSel.length; i++) {
+    var items = expandSectionOrKeep(rawSel[i]);
+    for (var j = 0; j < items.length; j++) {
+      expanded.push(items[j]);
+    }
+  }
+  var deduped = [];
+  var seen = new Set();
+  for (var k = 0; k < expanded.length; k++) {
+    if (!seen.has(expanded[k].id)) {
+      seen.add(expanded[k].id);
+      deduped.push(expanded[k]);
+    }
+  }
+  var ordered = deduped.length > 1 ? sortNodesReadingOrder(deduped).slice(0, 12) : deduped;
+  return {
+    mode: ordered.length > 1 ? 'multi' : 'single',
+    targets: ordered,
+    pageArtboards: pageArtboards
+  };
+}
+
+function summarizeNode(n) {
+  return {
+    id: n.id,
+    name: n.name || n.type,
+    type: n.type,
+    width: round(n.width || 0),
+    height: round(n.height || 0)
+  };
+}
+
 function sendSelectionInfo() {
   try {
-    var sel = figma.currentPage && figma.currentPage.selection ? figma.currentPage.selection[0] : null;
-    if (!sel) {
-      figma.ui.postMessage({ type: 'selection', node: null });
-      return;
-    }
+    var resolved = resolveExtractionTargets('selection');
+    var first = resolved.targets[0] || null;
     figma.ui.postMessage({
       type: 'selection',
-      node: {
-        id: sel.id,
-        name: sel.name,
-        type: sel.type,
-        width: round(sel.width || 0),
-        height: round(sel.height || 0)
-      }
+      mode: resolved.mode,
+      node: first ? summarizeNode(first) : null,
+      nodes: resolved.targets.map(summarizeNode),
+      pageName: (figma.currentPage && figma.currentPage.name) || 'Page 1',
+      pageArtboardCount: resolved.pageArtboards.length
     });
   } catch (_) {
-    figma.ui.postMessage({ type: 'selection', node: null });
+    figma.ui.postMessage({ type: 'selection', mode: 'empty', node: null, nodes: [], pageArtboardCount: 0 });
   }
 }
 
 figma.on('selectionchange', sendSelectionInfo);
+try {
+  figma.on('currentpagechange', sendSelectionInfo);
+} catch (_) {}
 
 figma.ui.onmessage = async function (msg) {
   if (!msg || typeof msg !== 'object') return;
@@ -636,85 +740,102 @@ figma.ui.onmessage = async function (msg) {
   }
 
   if (msg.type === 'extract') {
-    var sel = figma.currentPage && figma.currentPage.selection ? figma.currentPage.selection[0] : null;
-    if (!sel) {
-      figma.ui.postMessage({ type: 'error', message: 'Select a frame or component in Figma first.' });
+    var resolved = resolveExtractionTargets(msg.scope === 'page' ? 'page' : 'selection');
+    var targets = resolved.targets;
+    if (!targets.length) {
+      figma.ui.postMessage({ type: 'error', message: 'Select a frame or add an artboard on this Figma page first.' });
       return;
     }
     try {
-      var rootBox = sel.absoluteBoundingBox || {
-        x: 0,
-        y: 0,
-        width: sel.width || 375,
-        height: sel.height || 667
-      };
       var vars = await extractLocalVariables();
-      var state = { count: 0, colors: new Set(), assets: [], annotations: [] };
-      var root = await extractLayerTree(sel, { x: rootBox.x, y: rootBox.y }, state, vars.varMap);
-      if (!root) {
-        figma.ui.postMessage({ type: 'error', message: 'Selected layer is hidden or empty.' });
-        return;
-      }
-
-      var screenshotDataUrl;
-      if (msg.includeScreenshot !== false) {
-        screenshotDataUrl = await exportSmartScreenshot(sel, rootBox);
-      }
-
-      var bgColor = (root.fills && root.fills[0] && root.fills[0].color) || '#FFFFFF';
-
-      var existingHex = new Set(
-        vars.tokens
-          .filter(function (t) { return t.category === 'color'; })
-          .map(function (t) { return String(t.value).toUpperCase(); })
-      );
-      var fallbackColors = Array.from(state.colors)
-        .filter(function (hex) { return !existingHex.has(hex.toUpperCase()); })
-        .slice(0, vars.tokens.length ? 12 : 24)
-        .map(function (hex, idx) {
-          return {
-            name: '--color-' + (idx + 1),
-            category: 'color',
-            value: hex
-          };
-        });
-
-      var tokens = vars.tokens.concat(fallbackColors);
-
       var fileKeySafe = '';
       try {
         fileKeySafe = figma.fileKey || '';
       } catch (_) {}
       var fileSlug = slugToken(fileKeySafe || (figma.root && figma.root.name) || 'file').slice(0, 24);
-      var nodeSlug = String(sel.id || 'node').replace(/[^a-zA-Z0-9]/g, '-');
-      var stableId = 'figma-' + fileSlug + '-' + nodeSlug;
+      var fileName = (figma.root && figma.root.name) || 'Figma File';
+      var pageName = (figma.currentPage && figma.currentPage.name) || 'Page 1';
+      var nowIso = new Date().toISOString();
+      var perArtboardCap = targets.length === 1 ? MAX_NODES : targets.length <= 4 ? 260 : 180;
+      var captureScreenshots =
+        msg.includeScreenshot !== false && msg.mode !== 'cloud' && targets.length <= 2;
 
-      var bundle = {
-        version: 1,
-        id: stableId,
-        name: sel.name || 'Figma Frame',
-        fileName: (figma.root && figma.root.name) || 'Figma File',
-        pageName: (figma.currentPage && figma.currentPage.name) || 'Page 1',
-        status: 'ready',
-        updatedAt: new Date().toISOString(),
-        source: 'figma-plugin',
-        pluginVersion: '2.2.0',
-        width: Math.max(1, round(rootBox.width)),
-        height: Math.max(1, round(rootBox.height)),
-        backgroundColor: bgColor,
-        screenshotDataUrl: screenshotDataUrl,
-        root: root,
-        tokens: tokens,
-        tokenModes: vars.variableModes.length > 1 ? vars.variableModes : undefined,
-        annotations: state.annotations.length ? state.annotations : undefined,
-        assets: state.assets
-      };
+      var bundles = [];
+      var totalLayers = 0;
+
+      for (var ti = 0; ti < targets.length; ti++) {
+        var sel = targets[ti];
+        var rootBox = sel.absoluteBoundingBox || {
+          x: 0,
+          y: 0,
+          width: sel.width || 375,
+          height: sel.height || 667
+        };
+        var state = { count: 0, maxNodes: perArtboardCap, colors: new Set(), assets: [], annotations: [] };
+        var root = await extractLayerTree(sel, { x: rootBox.x, y: rootBox.y }, state, vars.varMap);
+        if (!root) continue;
+        totalLayers += state.count;
+
+        var screenshotDataUrl;
+        if (captureScreenshots) {
+          screenshotDataUrl = await exportSmartScreenshot(sel, rootBox);
+        }
+
+        var bgColor = (root.fills && root.fills[0] && root.fills[0].color) || '#FFFFFF';
+
+        var existingHex = new Set(
+          vars.tokens
+            .filter(function (t) { return t.category === 'color'; })
+            .map(function (t) { return String(t.value).toUpperCase(); })
+        );
+        var fallbackColors = Array.from(state.colors)
+          .filter(function (hex) { return !existingHex.has(hex.toUpperCase()); })
+          .slice(0, vars.tokens.length ? 12 : 24)
+          .map(function (hex, idx) {
+            return {
+              name: '--color-' + (idx + 1),
+              category: 'color',
+              value: hex
+            };
+          });
+
+        var tokens = vars.tokens.concat(fallbackColors);
+        var nodeSlug = String(sel.id || 'node').replace(/[^a-zA-Z0-9]/g, '-');
+        var stableId = 'figma-' + fileSlug + '-' + nodeSlug;
+
+        bundles.push({
+          version: 1,
+          id: stableId,
+          name: sel.name || 'Figma Frame',
+          fileName: fileName,
+          pageName: pageName,
+          status: 'ready',
+          updatedAt: nowIso,
+          source: 'figma-plugin',
+          pluginVersion: '2.3.0',
+          width: Math.max(1, round(rootBox.width)),
+          height: Math.max(1, round(rootBox.height)),
+          backgroundColor: bgColor,
+          screenshotDataUrl: screenshotDataUrl,
+          root: root,
+          tokens: tokens,
+          tokenModes: vars.variableModes.length > 1 ? vars.variableModes : undefined,
+          annotations: state.annotations.length ? state.annotations : undefined,
+          assets: state.assets
+        });
+      }
+
+      if (!bundles.length) {
+        figma.ui.postMessage({ type: 'error', message: 'Selected layers are hidden or empty.' });
+        return;
+      }
 
       figma.ui.postMessage({
         type: 'extracted',
         mode: msg.mode,
-        bundle: bundle,
-        layerCount: state.count
+        bundle: bundles[0],
+        bundles: bundles,
+        layerCount: totalLayers
       });
     } catch (e) {
       figma.ui.postMessage({

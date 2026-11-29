@@ -44,12 +44,12 @@
   <div class="head">
     <div class="logo" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
     <h1>DevReady Web Bridge</h1>
-    <span class="badge">v2.2 · Live Sync</span>
+    <span class="badge">v2.3 · Live Sync</span>
   </div>
 
   <div class="card">
     <div id="selName" class="sel-name">No frame selected</div>
-    <div id="selMeta" class="sel-meta">Select any frame or component on the Figma canvas</div>
+    <div id="selMeta" class="sel-meta">Select any frame or artboard on the Figma canvas</div>
   </div>
 
   <div class="card">
@@ -60,6 +60,7 @@
       <span>Include PNG screenshot (for JSON / Clipboard)</span>
     </label>
     <button id="btnOpenWeb" class="btn btn-primary" disabled>Open in DevReady Studio ↗</button>
+    <button id="btnSyncPage" class="btn btn-secondary" style="display:none" disabled>Sync All Artboards on Page ↗</button>
     <div class="row">
       <button id="btnCopy" class="btn btn-secondary" disabled>Copy for Web</button>
       <button id="btnDownload" class="btn btn-secondary" disabled>Download .json</button>
@@ -69,21 +70,30 @@
   <div id="status" class="status"></div>
 
   <p class="foot">
-    <strong>Zero-config sync:</strong> Click <strong>Open in DevReady Studio ↗</strong> to launch directly in your browser. Use <strong>Download .json</strong> or <strong>Copy for Web</strong> for full-resolution screenshots &amp; offline handoff.
+    <strong>Multi-artboard sync:</strong> Select 1 artboard, drag-select multiple artboards, or leave none selected to sync all artboards on the page into DevReady Studio.
   </p>
 
 <script>
 const $ = id => document.getElementById(id);
-let hasSelection = false;
+let hasTargets = false;
+let pageArtboardCount = 0;
+let selectionMode = 'empty';
+let targetCount = 0;
 let busy = false;
 let pendingCopyText = '';
 let pendingOpenUrl = '';
 
 function updateButtons() {
-  const disabled = !hasSelection || busy;
+  const disabled = !hasTargets || busy;
   $('btnOpenWeb').disabled = disabled;
   $('btnCopy').disabled = disabled;
   $('btnDownload').disabled = disabled;
+  const showPageBtn = selectionMode === 'single' && pageArtboardCount > 1;
+  $('btnSyncPage').style.display = showPageBtn ? 'flex' : 'none';
+  $('btnSyncPage').disabled = busy || pageArtboardCount < 1;
+  if (showPageBtn) {
+    $('btnSyncPage').textContent = 'Sync All ' + pageArtboardCount + ' Artboards on Page ↗';
+  }
 }
 
 function setStatus(kind, text, opts) {
@@ -173,8 +183,8 @@ $('webUrl').addEventListener('change', () => {
   parent.postMessage({ pluginMessage: { type: 'save-url', webUrl: $('webUrl').value } }, '*');
 });
 
-function startExtract(mode, statusText) {
-  if (!hasSelection || busy) return;
+function startExtract(mode, statusText, scope) {
+  if ((scope !== 'page' && !hasTargets) || busy) return;
   busy = true;
   updateButtons();
   setStatus('info', statusText);
@@ -182,14 +192,28 @@ function startExtract(mode, statusText) {
     pluginMessage: {
       type: 'extract',
       mode: mode,
+      scope: scope || 'selection',
       includeScreenshot: $('chkShot').checked
     }
   }, '*');
 }
 
-$('btnOpenWeb').onclick = () => startExtract('cloud', 'Extracting frame layers, tokens & preview…');
-$('btnCopy').onclick = () => startExtract('clipboard', 'Packing clipboard bundle…');
-$('btnDownload').onclick = () => startExtract('file', 'Exporting .devready.json bundle…');
+$('btnOpenWeb').onclick = () =>
+  startExtract(
+    'cloud',
+    targetCount > 1
+      ? 'Extracting ' + targetCount + ' artboards, layers & tokens…'
+      : 'Extracting frame layers, tokens & preview…',
+    'selection'
+  );
+$('btnSyncPage').onclick = () =>
+  startExtract(
+    'cloud',
+    'Extracting all ' + pageArtboardCount + ' artboards on page…',
+    'page'
+  );
+$('btnCopy').onclick = () => startExtract('clipboard', 'Packing clipboard bundle…', 'selection');
+$('btnDownload').onclick = () => startExtract('file', 'Exporting .devready.json bundle…', 'selection');
 
 window.onmessage = async (event) => {
   const msg = event.data && event.data.pluginMessage;
@@ -201,15 +225,32 @@ window.onmessage = async (event) => {
     }
 
     if (msg.type === 'selection') {
-      hasSelection = Boolean(msg.node);
-      updateButtons();
-      if (msg.node) {
-        $('selName').textContent = msg.node.name;
-        $('selMeta').textContent = msg.node.type + ' · ' + msg.node.width + ' × ' + msg.node.height + 'px';
+      const nodes = Array.isArray(msg.nodes) ? msg.nodes : (msg.node ? [msg.node] : []);
+      selectionMode = msg.mode || (nodes.length > 1 ? 'multi' : nodes.length === 1 ? 'single' : 'empty');
+      pageArtboardCount = Number(msg.pageArtboardCount || 0);
+      targetCount = nodes.length;
+      hasTargets = nodes.length > 0;
+      if (selectionMode === 'single' && nodes[0]) {
+        $('selName').textContent = nodes[0].name;
+        $('selMeta').textContent = nodes[0].type + ' · ' + nodes[0].width + ' × ' + nodes[0].height + 'px';
+        $('btnOpenWeb').textContent = 'Open in DevReady Studio ↗';
+      } else if (selectionMode === 'multi' && nodes.length > 1) {
+        $('selName').textContent = nodes.length + ' artboards selected';
+        $('selMeta').textContent = nodes.slice(0, 4).map(n => n.name).join(' · ') + (nodes.length > 4 ? ' +' + (nodes.length - 4) + ' more' : '');
+        $('btnOpenWeb').textContent = 'Open ' + nodes.length + ' Artboards in DevReady Studio ↗';
+      } else if (selectionMode === 'page' && nodes.length > 0) {
+        $('selName').textContent = nodes.length + (nodes.length === 1 ? ' artboard' : ' artboards') + ' on "' + (msg.pageName || 'Page') + '"';
+        $('selMeta').textContent = nodes.slice(0, 4).map(n => n.name).join(' · ') + (nodes.length > 4 ? ' +' + (nodes.length - 4) + ' more' : '');
+        $('btnOpenWeb').textContent =
+          nodes.length > 1
+            ? 'Open All ' + nodes.length + ' Artboards in DevReady Studio ↗'
+            : 'Open in DevReady Studio ↗';
       } else {
-        $('selName').textContent = 'No frame selected';
-        $('selMeta').textContent = 'Select any frame or component on the Figma canvas';
+        $('selName').textContent = 'No artboards found';
+        $('selMeta').textContent = 'Select a frame or add an artboard on this Figma page';
+        $('btnOpenWeb').textContent = 'Open in DevReady Studio ↗';
       }
+      updateButtons();
     }
 
     if (msg.type === 'error') {
@@ -220,21 +261,35 @@ window.onmessage = async (event) => {
 
     if (msg.type === 'extracted') {
       const baseUrl = ($('webUrl').value.trim() || 'https://devready-studio.vercel.app').replace(/\/+$/, '');
-      const bundle = msg.bundle;
+      const bundles = Array.isArray(msg.bundles) && msg.bundles.length ? msg.bundles : (msg.bundle ? [msg.bundle] : []);
+      if (!bundles.length) {
+        busy = false;
+        updateButtons();
+        setStatus('err', 'No artboards could be extracted.');
+        return;
+      }
+      const isPack = bundles.length > 1;
+      const payload = isPack ? { version: 1, kind: 'devready-pack', screens: bundles } : bundles[0];
+      const countLabel = isPack
+        ? bundles.length + ' artboards (' + msg.layerCount + ' layers)'
+        : msg.layerCount + ' layers';
 
       // 1. Download .devready.json (instant — no gzip needed!)
       if (msg.mode === 'file') {
-        const jsonStr = JSON.stringify(bundle, null, 2);
+        const jsonStr = JSON.stringify(payload, null, 2);
         const blob = new Blob([jsonStr], { type: 'application/json' });
         const blobUrl = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = blobUrl;
-        a.download = (bundle.name || 'frame').toLowerCase().replace(/[^a-z0-9]+/g, '-') + '.devready.json';
+        const baseFile = isPack
+          ? (bundles[0].fileName || bundles[0].pageName || 'artboards')
+          : (bundles[0].name || 'frame');
+        a.download = baseFile.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '.devready.json';
         document.body.appendChild(a);
         a.click();
         a.remove();
         setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
-        setStatus('ok', 'Downloaded .devready.json (' + msg.layerCount + ' layers). Drop it onto DevReady Studio!', {
+        setStatus('ok', 'Downloaded .devready.json for ' + countLabel + '. Drop it onto DevReady Studio!', {
           openUrl: baseUrl
         });
         busy = false;
@@ -242,7 +297,7 @@ window.onmessage = async (event) => {
         return;
       }
 
-      const raw = new TextEncoder().encode(JSON.stringify(bundle));
+      const raw = new TextEncoder().encode(JSON.stringify(payload));
       const compressed = await gzip(raw);
 
       // 2. Copy for Web (100% offline clipboard transfer + fresh-click button fallback)
@@ -250,14 +305,14 @@ window.onmessage = async (event) => {
         const encoded = 'DEVREADY1:' + toBase64Url(compressed);
         const copied = syncCopyText(encoded);
         if (copied) {
-          setStatus('ok', 'Copied ' + msg.layerCount + ' layers! Opening Web Studio — press Ctrl+V / Cmd+V.', {
+          setStatus('ok', 'Copied ' + countLabel + '! Opening Web Studio — press Ctrl+V / Cmd+V.', {
             openUrl: baseUrl + '/?from=figma',
             copyText: encoded,
             copyLabel: 'Copy Again'
           });
           parent.postMessage({ pluginMessage: { type: 'open-url', url: baseUrl + '/?from=figma' } }, '*');
         } else {
-          setStatus('info', 'Ready (' + msg.layerCount + ' layers)! Click "Copy Bundle" below, then paste in Web Studio.', {
+          setStatus('info', 'Ready (' + countLabel + ')! Click "Copy Bundle" below, then paste in Web Studio.', {
             copyText: encoded,
             copyLabel: 'Copy Bundle',
             openUrl: baseUrl + '/?from=figma'
@@ -268,26 +323,54 @@ window.onmessage = async (event) => {
         return;
       }
 
-      // 3. Open in Web Dev Mode ↗
+      // 3. Open in DevReady Studio ↗
       if (msg.mode === 'cloud') {
-        // First try cloud endpoint; use it ONLY if backed by durable Redis (upstash)
+        // Build lean vector-only payload for portable URL hash (never embed heavy PNGs in URL hash so
+        // Windows ShellExecute & macOS openExternal never truncate or silently drop the URL!)
+        const stripShots = (dropAssets) => {
+          const cleanList = bundles.map(b =>
+            Object.assign({}, b, {
+              screenshotDataUrl: undefined,
+              assets: dropAssets ? [] : b.assets
+            })
+          );
+          return cleanList.length > 1
+            ? { version: 1, kind: 'devready-pack', screens: cleanList }
+            : cleanList[0];
+        };
+
+        const leanCompressed = await gzip(new TextEncoder().encode(JSON.stringify(stripShots(false))));
+        let hashB64 = toBase64Url(leanCompressed);
+        if (hashB64.length > 22000) {
+          const ultraCompressed = await gzip(new TextEncoder().encode(JSON.stringify(stripShots(true))));
+          hashB64 = toBase64Url(ultraCompressed);
+        }
+
         let openedUrl = '';
+        let memoryFallbackUrl = '';
+
+        // Try cloud endpoint first; use immediately if backed by durable Upstash Redis,
+        // and keep short URL as fallback if the multi-artboard #b= hash exceeds OS URL length limits
         try {
           let envelope;
           let keyFrag = '';
+          const uploadBytes = leanCompressed.length <= compressed.length ? leanCompressed : compressed;
+          const packLabel = isPack
+            ? bundles.length + ' artboards (' + bundles[0].name + ')'
+            : bundles[0].name;
           if (window.crypto && crypto.subtle) {
             const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt']);
             const iv = crypto.getRandomValues(new Uint8Array(12));
-            const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, compressed));
+            const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, uploadBytes));
             const rawKey = new Uint8Array(await crypto.subtle.exportKey('raw', key));
             keyFrag = '#k=' + toBase64Url(rawKey);
-            envelope = { v: 1, enc: true, name: bundle.name, iv: toBase64Url(iv), ct: toBase64Url(ct) };
+            envelope = { v: 1, enc: true, name: packLabel, iv: toBase64Url(iv), ct: toBase64Url(ct) };
           } else {
-            envelope = { v: 1, enc: false, name: bundle.name, data: toBase64Url(compressed) };
+            envelope = { v: 1, enc: false, name: packLabel, data: toBase64Url(uploadBytes) };
           }
 
           const ctrl = new AbortController();
-          const timer = setTimeout(() => ctrl.abort(), 8000);
+          const timer = setTimeout(() => ctrl.abort(), 7000);
           const res = await fetch(baseUrl + '/api/handoff', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -297,39 +380,41 @@ window.onmessage = async (event) => {
           clearTimeout(timer);
           if (res.ok) {
             const data = await res.json();
-            if (data && data.id && data.backend === 'upstash') {
-              openedUrl = baseUrl + '/?s=' + encodeURIComponent(data.id) + keyFrag;
+            if (data && data.id) {
+              const shortUrl = baseUrl + '/?s=' + encodeURIComponent(data.id) + keyFrag;
+              if (data.backend === 'upstash') {
+                openedUrl = shortUrl;
+              } else {
+                memoryFallbackUrl = shortUrl;
+              }
             }
           }
         } catch (_) {
           // Fall through seamlessly to self-contained portable URL!
         }
 
-        // Portable direct URL (#b=...) — zero cold-start 404s, works 100% reliably on Vercel Hobby!
-        if (!openedUrl) {
-          let hashB64 = toBase64Url(compressed);
-          if (hashB64.length > 36000 && bundle.screenshotDataUrl) {
-            const lightBundle = Object.assign({}, bundle, { screenshotDataUrl: undefined });
-            const lightCompressed = await gzip(new TextEncoder().encode(JSON.stringify(lightBundle)));
-            hashB64 = toBase64Url(lightCompressed);
-          }
-          if (hashB64.length <= 48000) {
-            openedUrl = baseUrl + '/#b=' + hashB64;
-          }
+        // Portable direct URL (#b=...) — zero cold-start 404s, safe cross-OS URL length!
+        if (!openedUrl && hashB64.length <= 28000) {
+          openedUrl = baseUrl + '/#b=' + hashB64;
+        }
+        // Short cloud URL fallback for very large multi-artboard packs (>28KB compressed)
+        if (!openedUrl && memoryFallbackUrl) {
+          openedUrl = memoryFallbackUrl;
         }
 
         if (openedUrl) {
           parent.postMessage({ pluginMessage: { type: 'open-url', url: openedUrl } }, '*');
-          setStatus('ok', 'Opened ' + msg.layerCount + ' layers in DevReady Studio!', {
+          setStatus('ok', 'Opened ' + countLabel + ' in DevReady Studio!', {
             openUrl: openedUrl,
             copyText: openedUrl,
             copyLabel: 'Copy Link'
           });
         } else {
-          // Extremely large frame (>48KB compressed vector JSON): fall back to clipboard transfer
-          const encoded = 'DEVREADY1:' + toBase64Url(compressed);
+          // Ultra-large pack fallback: pack clipboard AND still open DevReady Studio so the user is never stranded!
+          const encoded = 'DEVREADY1:' + toBase64Url(leanCompressed);
           syncCopyText(encoded);
-          setStatus('info', 'Large frame (' + msg.layerCount + ' layers) packed for clipboard. Click Copy Bundle & paste in Web Studio.', {
+          parent.postMessage({ pluginMessage: { type: 'open-url', url: baseUrl + '/?from=figma' } }, '*');
+          setStatus('info', 'Large pack (' + countLabel + ') copied! Press Cmd/Ctrl+V in DevReady Studio.', {
             copyText: encoded,
             copyLabel: 'Copy Bundle',
             openUrl: baseUrl + '/?from=figma'

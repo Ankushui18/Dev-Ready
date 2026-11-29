@@ -976,8 +976,26 @@ try {
       bridgeCode.includes('node.textCase') &&
         bridgeCode.includes('getRangeTextCase') &&
         bridgeCode.includes('isPureIconContainer') &&
-        bridgeCode.includes("pluginVersion: '2.2.0'")
+        bridgeCode.includes('collectPageArtboards') &&
+        bridgeCode.includes('resolveExtractionTargets') &&
+        bridgeCode.includes("pluginVersion: '2.3.0'")
     );
+
+    // Multi-artboard devready-pack decode (4 artboards synced together from Figma)
+    const packScreens = [1, 2, 3, 4].map(n => ({
+      ...fidelityBundle,
+      id: `figma-pup-screen-${n}`,
+      name: `Artboard ${n}`,
+      fileName: 'Pup Collar App',
+      pluginVersion: '2.3.0',
+      root: { ...fidelityBundle.root, id: `root-${n}` }
+    }));
+    const packPayload = JSON.stringify({ version: 1, kind: 'devready-pack', screens: packScreens });
+    const decodedPack = await transferMod.decodeClipboardOrJsonMany(packPayload);
+    assert.equal(decodedPack.length, 4, 'Expected devready-pack to decode all 4 artboards');
+    assert.equal(decodedPack[0].name, 'Artboard 1');
+    assert.equal(decodedPack[3].name, 'Artboard 4');
+    assert.equal(decodedPack[0].pluginVersion, '2.3.0');
   });
 
   const failed = results.filter(r => !r.ok);
