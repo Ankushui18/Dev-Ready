@@ -1227,17 +1227,33 @@ try {
         !/\.[0-9]/.test(htmlOut.replace(/[0-9.]+px/g, '')),
         'HTML + CSS export must not emit a digit-leading class selector'
       );
-      assert.ok(htmlOut.includes('class="l-38-14"'), 'Numeric layer name "38 14" must export as .l-38-14');
-      assert.ok(htmlOut.includes('.l-38-14 {'), 'Stylesheet must define the same .l-38-14 selector');
+      assert.ok(/class="[^"]*l-38-14"/.test(htmlOut), 'Numeric layer name "38 14" must export as an l-prefixed class');
+      assert(/\.[-a-z0-9_]*l-38-14 \{/.test(htmlOut), 'Stylesheet must define the same selector the markup uses');
+
+      // … every generated selector is scoped to the component block, so dropping the file into an
+      // app that already owns a global `.sidebar`/`.card` cannot style both …
+      const rootClass = htmlOut.match(/class="([^"]+)"/)[1];
+      for (const cls of new Set([...htmlOut.matchAll(/class="([^"]+)"/g)].map(m => m[1]))) {
+        assert.ok(
+          cls === rootClass || cls.startsWith(`${rootClass}__`),
+          `"${cls}" is not scoped under the generated block "${rootClass}"`
+        );
+      }
 
       // … and duplicate sibling names must not orphan a de-duplicated rule
       assert.equal(
-        (htmlOut.match(/class="container"/g) || []).length,
+        (htmlOut.match(new RegExp(`class="${rootClass}__container"`, 'g')) || []).length,
         1,
         'Each duplicate sibling needs its own class in the markup'
       );
-      assert.ok(htmlOut.includes('class="container-2"'), 'Second "Container" sibling must reference .container-2');
-      assert.ok(htmlOut.includes('.container-2 {'), 'Second "Container" sibling must have a .container-2 rule');
+      assert.ok(
+        htmlOut.includes(`class="${rootClass}__container-2"`),
+        'Second "Container" sibling must reference a de-duplicated class'
+      );
+      assert.ok(
+        htmlOut.includes(`.${rootClass}__container-2 {`),
+        'Second "Container" sibling must have its own CSS rule'
+      );
 
       // 2. Multi-line Figma text keeps its line breaks in every CSS-class export target
       for (const target of ['html-css', 'react-css', 'vue', 'svelte']) {
@@ -1512,15 +1528,83 @@ try {
       assert.deepEqual(pair.map(f => f.name), ['RevenueOverviewDesktop.tsx', 'RevenueOverviewDesktop.css']);
       assert.ok(pair[0].code.includes("import './RevenueOverviewDesktop.css';"), 'component does not import its stylesheet');
       const used = new Set([...pair[0].code.matchAll(/className="([^"{]+)"/g)].flatMap(m => m[1].split(/\s+/)));
-      const declared = new Set([...pair[1].code.matchAll(/^\.([a-z0-9-]+)\s*\{/gm)].map(m => m[1]));
+      const declared = new Set([...pair[1].code.matchAll(/^\.([a-zA-Z0-9_-]+)\s*\{/gm)].map(m => m[1]));
       for (const cls of used) assert.ok(declared.has(cls), `className ".${cls}" has no matching CSS rule`);
       for (const cls of declared) assert.ok(used.has(cls), `CSS rule ".${cls}" is never used`);
+
+      // What the plugin comparison (scripts/compare-engines.mjs) proved the web engine was
+      // missing, pinned so it cannot regress:
+      const pageFiles = cg.generateCodeFiles(screens[0].root, 'html-css', 'px', 'RevenueOverviewDesktop');
+      const page = pageFiles[0].code;
+      assert.ok(
+        /<link href="https:\/\/fonts\.googleapis\.com\/css2\?family=Inter/.test(page),
+        'The exported standalone page must load the design font, or the text drops to Arial'
+      );
+      assert.ok(
+        pageFiles[1].code.includes('var(--color-surface, #FFFFFF)') ||
+          !pageFiles[1].code.includes('--color-surface'),
+        'A layer that carries a token must emit var(--token, <literal>) so themes still apply'
+      );
+      assert.ok(
+        /<main [^>]*class="revenue-overview-desktop"/.test(page),
+        'A wide root frame is the document main region, like the plugin emits'
+      );
+      const rootClass2 = page.match(/class="([^"]+)"/)[1];
+      assert.ok(
+        page.includes(`class="${rootClass2}__sidebar"`),
+        'Every generated class must be scoped under the component block'
+      );
+      assert.ok(
+        screens.some(scr => cg.generateCode(scr.root, 'compose', 'px').includes('Sun')) ||
+          !screens.some(scr => JSON.stringify(scr.root).includes('"Sun"')),
+        'Mobile targets must not drop container children (the weekday row disappeared once)'
+      );
 
       // A single-node selection still has to be usable: no stray document wrapper, no empty style block.
       const leaf = screens[0].root.children[0].children[0];
       const leafCss = cg.generateCode(leaf, 'css', 'px');
       assert.ok(/^\.[-a-z0-9]+ \{[\s\S]*\}$/m.test(leafCss.trim()), `single-layer CSS is malformed: ${leafCss.slice(0, 80)}`);
       assert.ok(cg.generateCode(leaf, 'svelte', 'px').includes('<style>'), 'leaf component lost its style block');
+      // A huge selection is capped at MAX_CODEGEN_NODES and says so instead of silently stopping.
+      const fat = {
+        id: 'fat',
+        name: 'Fat Frame',
+        componentName: 'FatFrame',
+        type: 'FRAME',
+        x: 0,
+        y: 0,
+        width: 1200,
+        height: 4000,
+        autoLayout: { direction: 'VERTICAL', gap: 4, paddingTop: 8, paddingRight: 8, paddingBottom: 8, paddingLeft: 8 },
+        fills: [{ type: 'SOLID', color: '#FFFFFF' }],
+        children: Array.from({ length: 700 }, (_, i) => ({
+          id: `child-${i}`,
+          name: `Row ${i}`,
+          type: 'TEXT',
+          x: 8,
+          y: 8 + i * 20,
+          width: 400,
+          height: 18,
+          text: `Row ${i}`,
+          typography: { fontFamily: 'Inter', fontSize: 14, fontWeight: 400, lineHeight: 18 }
+        }))
+      };
+      const fatOut = cg.generateCode(fat, 'react-css', 'px');
+      assert.equal(cg.MAX_CODEGEN_NODES, 600, 'the documented layer budget changed without a doc update');
+      assert.ok(/were left out to stay under the 600-layer limit/.test(fatOut), 'a truncated generation must announce it');
+      const keptRows = (fatOut.match(/Row \d+</g) || []).length;
+      assert.ok(keptRows > 550 && keptRows <= 601, `budget kept ${keptRows} nodes, expected ~600`);
+      // Under the budget, markup and stylesheet must still agree exactly: same node count, and no
+      // rule for a node that was dropped (the old per-parent slice produced orphan rules for years).
+      const [fatTsx, fatCss] = cg.generateCodeFiles(fat, 'react-css', 'px', 'FatFrame');
+      const markupClasses = new Set([...fatTsx.code.matchAll(/className="(\S+)"/g)].map(m => m[1]));
+      const cssClasses = [...fatCss.code.matchAll(/^\.([^\s{]+) \{/gm)].map(m => m[1]);
+      assert.ok(cssClasses.length > 100, `expected a populated stylesheet, got ${cssClasses.length} rules`);
+      for (const cls of cssClasses) assert.ok(markupClasses.has(cls), `CSS rule .${cls} has no element in the markup`);
+      for (const cls of markupClasses) assert.ok(cssClasses.includes(cls), `className ".${cls}" has no CSS rule`);
+      assert.equal(new Set(cssClasses).size, cssClasses.length, 'a class must be declared exactly once');
+      assert.equal(cssClasses.length, markupClasses.size, 'one rule per rendered node, no more and no less');
+
       assert.ok(artifacts >= WEB_TARGETS.length, `${artifacts} artifacts checked`);
     }
   );

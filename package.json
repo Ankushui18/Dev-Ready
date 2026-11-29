@@ -17,7 +17,8 @@
     "check": "node devready-plugin/check-sandbox.js",
     "check:layout": "node scripts/check-layout.js",
     "verify": "npm run check:layout && npm run check && npm run lint && npm test",
-    "zip": "node scripts/zip.js"
+    "zip": "node scripts/zip.js",
+    "compare": "node scripts/compare-engines.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

@@ -1,6 +1,6 @@
 import type { AssetEntry, CodeTarget, DevReadyBundle, InspectLayer, UnitMode } from '../types';
 import { buildAiPrompt, buildMcpJson } from './aiContext';
-import { buildStandaloneHtml, exportTokens, generateCode, generateCodeFiles, makeZip } from './codegen';
+import { buildStandaloneHtml, exportTokens, generateCode, generateCodeFiles, makeZip, MAX_CODEGEN_NODES } from './codegen';
 
 export type PngScale = 1 | 2 | 3;
 
@@ -415,8 +415,12 @@ export function buildHandoffMarkdown(
   sections.push(
     [
       `- Frames without auto-layout keep their exact geometry via \`position: absolute\` + \`left/top\` inside a \`position: relative\` root — swap them to flex/grid when you want responsiveness.`,
+      '- Every selector is scoped under the component block (`.revenue-overview__sidebar`), so a generated stylesheet cannot restyle the host app by accident.',
+      '- Colours that came from a design variable are emitted as `var(--token, #HEX)`: they follow the host app\'s theme when it defines the token and still render the design\'s own value when it does not.',
+      `- A selection larger than ${MAX_CODEGEN_NODES} layers is capped and the output says how many were left out — nothing is dropped silently.`,
       '- Every generated rule includes `box-sizing: border-box`, so `padding` never resizes a fixed layer.',
       '- Vector layers are inlined as sanitized `<svg>` markup sized to the layer box (`width="100%" height="100%"`); the standalone `.svg` files in `assets/` stay available for `<img>` usage.',
+      '- `preview/index.html` loads the design\'s webfont; component targets (React/Vue/Svelte) only note which `<link>` to add, because an `@import` in a component stylesheet blocks first paint.',
       `- Text levels are semantic: one \`<h1>\`/\`<h2>\` per screen, \`<h3>\` for section titles, \`<p>\` for prose, \`<span>\` for labels and numeric values.`,
       `- Tailwind output uses arbitrary values (\`text-[11px]\`, \`gap-[9px]\`) where the design falls between scale steps, to keep Figma metrics exact; replace them with theme steps if your system requires it.`,
       `- Mobile targets (SwiftUI / Compose / Flutter / React Native) get the layer tree with numeric sizes; inline \`<svg>\` is not available in React Native, so \`react-native-svg\` plus the exported asset is referenced instead.`
