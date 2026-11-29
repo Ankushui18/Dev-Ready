@@ -7852,6 +7852,42 @@ button:focus-visible,
   color: var(--text-3);
 }
 
+/* Milestone 2: Built UI Pixel-Diff QA Nudge Controls */
+.cmp-qa-pill {
+  flex-wrap: wrap;
+  max-width: calc(100vw - 560px);
+}
+.cmp-nudge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.cmp-nudge label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-3);
+}
+.cmp-nudge input {
+  width: 42px;
+  height: 22px;
+  padding: 0 4px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text-1);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  text-align: center;
+  outline: none;
+}
+.cmp-nudge input:focus {
+  border-color: var(--blue);
+}
+
+
 
 
 

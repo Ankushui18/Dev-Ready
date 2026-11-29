@@ -12,6 +12,7 @@ import {
   Eye,
   FileCode2,
   Hand,
+  ImagePlus,
   MessageSquarePlus,
   MessageSquareText,
   MousePointer2,
@@ -54,7 +55,7 @@ import { PopoverSelect } from './PopoverSelect';
 
 export type PadSide = 'top' | 'right' | 'bottom' | 'left' | 'gap' | null;
 type PreviewBackdrop = 'canvas' | 'dark' | 'light' | 'checker';
-type CompareStyle = 'split' | 'overlay';
+type CompareStyle = 'split' | 'overlay' | 'difference';
 type CanvasTool = 'select' | 'measure' | 'annotate' | 'hand';
 type VisionMode = 'normal' | 'protanopia' | 'deuteranopia' | 'tritanopia' | 'grayscale';
 
@@ -155,6 +156,9 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
   const [splitPct, setSplitPct] = useState(50);
   const [draggingSplit, setDraggingSplit] = useState(false);
   const [diffOpacity, setDiffOpacity] = useState(0.55);
+  const [qaShotUrl, setQaShotUrl] = useState<string | null>(null);
+  const [qaOffset, setQaOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const qaFileInputRef = useRef<HTMLInputElement>(null);
   const [previewBackdrop, setPreviewBackdrop] = useState<PreviewBackdrop>('canvas');
   const [deviceFrame, setDeviceFrame] = useState(false);
   const [breakpointWidth, setBreakpointWidth] = useState<number | null>(null);
@@ -203,7 +207,56 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
     setSelectedMeasureId(null);
     setCtxMenu(null);
     setAnnDraft(null);
+    setQaOffset({ x: 0, y: 0 });
+    setQaShotUrl(prev => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
   }, [bundle.id, isMobileFrame]);
+
+  useEffect(() => {
+    return () => {
+      if (qaShotUrl) URL.revokeObjectURL(qaShotUrl);
+    };
+  }, [qaShotUrl]);
+
+  const loadQaImageFile = (file: File) => {
+    if (!file.type.startsWith('image/')) {
+      onNotify('Please select a PNG, JPG, or WebP screenshot');
+      return;
+    }
+    const nextUrl = URL.createObjectURL(file);
+    setQaShotUrl(prev => {
+      if (prev) URL.revokeObjectURL(prev);
+      return nextUrl;
+    });
+    setQaOffset({ x: 0, y: 0 });
+    onNotify('Loaded Built UI screenshot — use Split, Overlay, or Diff to inspect pixels');
+  };
+
+  // Paste Built UI screenshot directly via Cmd/Ctrl+V while in Compare mode
+  useEffect(() => {
+    if (viewMode !== 'diff') return;
+    const onPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of Array.from(items)) {
+        if (item.type.startsWith('image/')) {
+          const file = item.getAsFile();
+          if (file) {
+            e.preventDefault();
+            e.stopPropagation();
+            loadQaImageFile(file);
+            return;
+          }
+        }
+      }
+    };
+    window.addEventListener('paste', onPaste, true);
+    return () => window.removeEventListener('paste', onPaste, true);
+  }, [viewMode]);
 
   useEffect(() => {
     const el = viewportRef.current;
@@ -1017,9 +1070,20 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
         </div>
       )}
 
-      {/* Compare Mode Floating Controls (Split Curtain or Overlay) */}
+      {/* Compare Mode Floating Controls (Split Curtain, Onion-Skin Overlay, or Pixel Difference + Built UI QA) */}
       {viewMode === 'diff' && (
-        <div className="canvas-mode-pill" onClick={e => e.stopPropagation()}>
+        <div className="canvas-mode-pill cmp-qa-pill" onClick={e => e.stopPropagation()}>
+          <input
+            ref={qaFileInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            style={{ display: 'none' }}
+            onChange={e => {
+              const file = e.target.files?.[0];
+              if (file) loadQaImageFile(file);
+              e.target.value = '';
+            }}
+          />
           <SplitSquareHorizontal size={12} />
           <div className="seg-inline">
             <button
@@ -1034,13 +1098,20 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
             >
               Overlay
             </button>
+            <button
+              className={compareStyle === 'difference' ? 'active' : ''}
+              onClick={() => setCompareStyle('difference')}
+              title="Pixel Difference blend mode — matching pixels turn black, 1px errors glow"
+            >
+              Diff
+            </button>
           </div>
           {compareStyle === 'split' ? (
             <span className="cmp-caption">
-              {hasRealScreenshot ? 'Figma PNG ↔ Code' : 'Blueprint ↔ Render'} ·{' '}
+              {qaShotUrl ? 'Built UI ↔ Figma' : hasRealScreenshot ? 'Figma PNG ↔ Code' : 'Blueprint ↔ Render'} ·{' '}
               <span className="mono">{Math.round(splitPct)}%</span>
             </span>
-          ) : (
+          ) : compareStyle === 'overlay' ? (
             <div className="cmp-slider-wrap">
               <input
                 type="range"
@@ -1052,6 +1123,55 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
               />
               <span className="mono">{Math.round(diffOpacity * 100)}%</span>
             </div>
+          ) : (
+            <span className="cmp-caption">Black = exact match</span>
+          )}
+          <div className="cmp-sep" />
+          <button
+            type="button"
+            className={`cmp-toggle ${qaShotUrl ? 'active' : ''}`}
+            onClick={() => qaFileInputRef.current?.click()}
+            title="Upload or paste (Ctrl/Cmd+V) a screenshot of your coded UI to pixel-check against Figma"
+          >
+            <ImagePlus size={12} />
+            <span>{qaShotUrl ? 'Replace UI' : '+ Built UI'}</span>
+          </button>
+          {qaShotUrl && (
+            <>
+              <div className="cmp-nudge" title="Nudge Built UI screenshot X / Y offset (px)">
+                <label>
+                  <span>X</span>
+                  <input
+                    type="number"
+                    value={qaOffset.x}
+                    onChange={e => setQaOffset(o => ({ ...o, x: Number(e.target.value) || 0 }))}
+                  />
+                </label>
+                <label>
+                  <span>Y</span>
+                  <input
+                    type="number"
+                    value={qaOffset.y}
+                    onChange={e => setQaOffset(o => ({ ...o, y: Number(e.target.value) || 0 }))}
+                  />
+                </label>
+              </div>
+              <button
+                type="button"
+                className="quiet-icon-btn"
+                onClick={() => {
+                  setQaShotUrl(prev => {
+                    if (prev) URL.revokeObjectURL(prev);
+                    return null;
+                  });
+                  setQaOffset({ x: 0, y: 0 });
+                }}
+                title="Remove Built UI screenshot"
+                aria-label="Remove Built UI screenshot"
+              >
+                <X size={11} />
+              </button>
+            </>
           )}
         </div>
       )}
@@ -1150,9 +1270,23 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
           onClick={handleBoardClick}
           onDoubleClick={handleBoardDoubleClick}
           onContextMenu={handleBoardContextMenu}
+          onDragOver={e => {
+            if (viewMode === 'diff') {
+              e.preventDefault();
+            }
+          }}
+          onDrop={e => {
+            if (viewMode !== 'diff') return;
+            const file = Array.from(e.dataTransfer.files || []).find(f => f.type.startsWith('image/'));
+            if (file) {
+              e.preventDefault();
+              e.stopPropagation();
+              loadQaImageFile(file);
+            }
+          }}
         >
-          {/* Base Render Layer — crisp vector DOM at native zoom (or pixelated PNG at ≥250%) */}
-          {viewMode === 'inspect' && bundle.screenshotDataUrl ? (
+          {/* Base Render Layer — crisp vector DOM at native zoom (or Figma PNG when inspecting / comparing Built UI) */}
+          {(viewMode === 'inspect' || (viewMode === 'diff' && Boolean(qaShotUrl))) && bundle.screenshotDataUrl ? (
             <img
               src={bundle.screenshotDataUrl}
               alt={bundle.name}
@@ -1167,7 +1301,7 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
             />
           )}
 
-          {/* Compare Mode: Split Curtain or Onion-Skin Overlay */}
+          {/* Compare Mode: Split Curtain, Onion-Skin Overlay, or Pixel Difference */}
           {viewMode === 'diff' && (
             <>
               <div
@@ -1175,10 +1309,24 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
                 style={
                   compareStyle === 'split'
                     ? { clipPath: `inset(0 ${100 - splitPct}% 0 0)` }
-                    : { opacity: diffOpacity }
+                    : compareStyle === 'difference'
+                      ? { mixBlendMode: 'difference', opacity: 1 }
+                      : { opacity: diffOpacity }
                 }
               >
-                {hasRealScreenshot ? (
+                {qaShotUrl ? (
+                  <img
+                    src={qaShotUrl}
+                    alt="Built UI QA Screenshot"
+                    className={`artboard-render-img ${zoom >= 2.5 ? 'is-pixelated' : ''}`}
+                    style={
+                      qaOffset.x || qaOffset.y
+                        ? { transform: `translate(${qaOffset.x * zoom}px, ${qaOffset.y * zoom}px)` }
+                        : undefined
+                    }
+                    draggable={false}
+                  />
+                ) : hasRealScreenshot ? (
                   <img
                     src={bundle.screenshotDataUrl}
                     alt="Figma Screenshot"
