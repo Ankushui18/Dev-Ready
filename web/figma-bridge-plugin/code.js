@@ -189,7 +189,10 @@ function extractTypography(node) {
     node.fontName && typeof node.fontName === 'object'
       ? node.fontName
       : { family: 'Inter', style: 'Regular' };
-  var weight = parseFontWeight(fontName.style);
+  var weight =
+    typeof node.fontWeight === 'number' && node.fontWeight >= 100
+      ? node.fontWeight
+      : parseFontWeight(fontName.style);
   var lineHeight = Math.round(fontSize * 1.4);
   if (node.lineHeight && typeof node.lineHeight === 'object') {
     if (node.lineHeight.unit === 'PIXELS') {
@@ -206,12 +209,21 @@ function extractTypography(node) {
       letterSpacing = round((fontSize * node.letterSpacing.value) / 100);
     }
   }
+  var textTransform;
+  if (node.textCase === 'UPPER' || node.textCase === 'SMALL_CAPS' || node.textCase === 'SMALL_CAPS_FORCED') {
+    textTransform = 'UPPERCASE';
+  } else if (node.textCase === 'LOWER') {
+    textTransform = 'LOWERCASE';
+  } else if (node.textCase === 'TITLE') {
+    textTransform = 'CAPITALIZE';
+  }
   return {
     fontFamily: fontName.family || 'Inter',
     fontWeight: weight,
     fontSize: fontSize,
     lineHeight: lineHeight,
     letterSpacing: letterSpacing,
+    textTransform: textTransform,
     textAlign:
       node.textAlignHorizontal === 'CENTER'
         ? 'CENTER'
@@ -338,16 +350,65 @@ async function extractLocalVariables() {
   };
 }
 
-async function extractLayerTree(node, rootOrigin, state, varMap) {
+function isPureIconContainer(node, box) {
+  if (!node || !Array.isArray(node.children) || !node.children.length) return false;
+  if (box.width > 72 || box.height > 72 || box.width <= 0 || box.height <= 0) return false;
+  if (
+    node.type !== 'FRAME' &&
+    node.type !== 'GROUP' &&
+    node.type !== 'INSTANCE' &&
+    node.type !== 'COMPONENT'
+  ) {
+    return false;
+  }
+  // If container itself has a visible fill or stroke (e.g. circular button wrapper), keep it as a container and export its inner icon instead
+  if (Array.isArray(node.fills) && node.fills.some(function (f) { return f && f.visible !== false; })) {
+    return false;
+  }
+  if (Array.isArray(node.strokes) && node.strokes.some(function (s) { return s && s.visible !== false; })) {
+    return false;
+  }
+  var hasVector = false;
+  var stack = node.children.slice();
+  var guard = 0;
+  while (stack.length && guard < 60) {
+    guard++;
+    var cur = stack.pop();
+    if (!cur || cur.visible === false) continue;
+    if (cur.type === 'TEXT') return false;
+    if (
+      cur.type === 'VECTOR' ||
+      cur.type === 'LINE' ||
+      cur.type === 'BOOLEAN_OPERATION' ||
+      cur.type === 'STAR' ||
+      cur.type === 'POLYGON'
+    ) {
+      hasVector = true;
+    }
+    if (Array.isArray(cur.children)) {
+      for (var i = 0; i < cur.children.length; i++) stack.push(cur.children[i]);
+    }
+  }
+  return hasVector;
+}
+
+async function extractLayerTree(node, rootOrigin, state, varMap, skipSvgExport) {
   if (!node || node.visible === false || state.count >= MAX_NODES) return null;
   state.count++;
 
-  var box = node.absoluteBoundingBox || {
+  var mappedType = mapType(node.type);
+  var rawBox = node.absoluteBoundingBox || {
     x: rootOrigin.x,
     y: rootOrigin.y,
     width: node.width || 0,
     height: node.height || 0
   };
+  var renderBox = node.absoluteRenderBounds;
+  var box =
+    mappedType === 'VECTOR' && renderBox && renderBox.width > 0 && renderBox.height > 0
+      ? renderBox
+      : rawBox;
+
   var fills = extractFills(node, varMap);
   if (fills) {
     for (var fi = 0; fi < fills.length; fi++) {
@@ -389,8 +450,14 @@ async function extractLayerTree(node, rootOrigin, state, varMap) {
   }
 
   var svg;
-  var mappedType = mapType(node.type);
-  if (mappedType === 'VECTOR' && box.width <= 96 && box.height <= 96 && state.assets.length < 24) {
+  var iconContainer = !skipSvgExport && isPureIconContainer(node, rawBox);
+  if (
+    !skipSvgExport &&
+    (iconContainer || mappedType === 'VECTOR') &&
+    box.width <= 96 &&
+    box.height <= 96 &&
+    state.assets.length < 32
+  ) {
     try {
       var bytes = await node.exportAsync({ format: 'SVG' });
       if (bytes && bytes.length <= 40000) {
@@ -431,7 +498,13 @@ async function extractLayerTree(node, rootOrigin, state, varMap) {
   if (Array.isArray(node.children) && node.children.length && mappedType !== 'VECTOR') {
     var kids = [];
     for (var ki = 0; ki < node.children.length; ki++) {
-      var child = await extractLayerTree(node.children[ki], rootOrigin, state, varMap);
+      var child = await extractLayerTree(
+        node.children[ki],
+        rootOrigin,
+        state,
+        varMap,
+        Boolean(skipSvgExport || (iconContainer && svg))
+      );
       if (child) kids.push(child);
     }
     if (kids.length) out.children = kids;

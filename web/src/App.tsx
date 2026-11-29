@@ -158,10 +158,13 @@ export const App: React.FC = () => {
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [toast, setToast] = useState<{ msg: string; onUndo?: () => void } | null>(null);
   const [loadingCloud, setLoadingCloud] = useState<boolean>(() => hasIncomingUrlBundle());
+  const [relayedNotice, setRelayedNotice] = useState<{ bundle: DevReadyBundle; shareId?: string } | null>(null);
   const [activeShareId, setActiveShareId] = useState<string | null>(null);
   const [teamSync, setTeamSync] = useState<TeamSyncState | null>(null);
   const [teamAuthor, setTeamAuthor] = useState<string>(() => getSavedAuthorName());
   const vpRef = useRef({ w: 1280, h: 800 });
+  const tabIdRef = useRef<string>(`tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
+  const isRelayingRef = useRef<boolean>(hasIncomingUrlBundle());
 
   const activeScreen = useMemo(
     () => screens.find(s => s.id === activeScreenId) || screens[0],
@@ -378,7 +381,17 @@ export const App: React.FC = () => {
   const upsertScreen = useCallback(async (bundle: DevReadyBundle, announce?: string) => {
     let nextBundle = bundle;
     setScreens(prev => {
-      const existing = prev.find(s => s.id === bundle.id);
+      const existing =
+        prev.find(s => s.id === bundle.id) ||
+        (bundle.source !== 'demo'
+          ? prev.find(
+              s =>
+                s.source !== 'demo' &&
+                s.fileName === bundle.fileName &&
+                s.pageName === bundle.pageName &&
+                s.root.id === bundle.root.id
+            )
+          : undefined);
       if (existing) {
         // Archive previous root as a comparable snapshot automatically on re-import
         const prevEntry = {
@@ -402,8 +415,12 @@ export const App: React.FC = () => {
         ]
           .slice(0, 12)
           .map((item, idx) => (idx < 4 ? item : { ...item, rootSnapshot: undefined }));
-        nextBundle = { ...bundle, history: bundle.history?.length ? bundle.history : mergedHistory };
-        return prev.map(s => (s.id === bundle.id ? nextBundle : s));
+        nextBundle = {
+          ...bundle,
+          id: existing.id,
+          history: bundle.history?.length ? bundle.history : mergedHistory
+        };
+        return prev.map(s => (s.id === existing.id ? nextBundle : s));
       }
       return [bundle, ...prev];
     });
@@ -419,11 +436,82 @@ export const App: React.FC = () => {
     if (announce) notify(announce);
   }, [notify]);
 
+  // Listen for incoming plugin/link handoffs relayed from a newly opened duplicate browser tab
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return;
+    let channel: BroadcastChannel | null = null;
+    try {
+      channel = new BroadcastChannel('devready-studio-handoff');
+    } catch {
+      return;
+    }
+    const onMessage = (ev: MessageEvent) => {
+      const msg = ev.data;
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'handoff-bundle' && msg.senderId !== tabIdRef.current && !isRelayingRef.current && msg.bundle) {
+        if (msg.shareId) setActiveShareId(msg.shareId);
+        upsertScreen(msg.bundle as DevReadyBundle, `Updated "${msg.bundle.name}" in this tab`).catch(() => {});
+        try {
+          channel?.postMessage({ type: 'handoff-ack', targetSenderId: msg.senderId });
+          window.focus();
+        } catch {
+          // ignore
+        }
+      }
+    };
+    channel.addEventListener('message', onMessage);
+    return () => {
+      channel?.removeEventListener('message', onMessage);
+      channel?.close();
+    };
+  }, [upsertScreen]);
+
+  const tryRelayToExistingTab = useCallback(
+    async (bundle: DevReadyBundle, shareId?: string): Promise<boolean> => {
+      if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return false;
+      return new Promise<boolean>(resolve => {
+        let ch: BroadcastChannel | null = null;
+        try {
+          ch = new BroadcastChannel('devready-studio-handoff');
+        } catch {
+          resolve(false);
+          return;
+        }
+        let settled = false;
+        const finish = (ok: boolean) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          try {
+            ch?.close();
+          } catch {
+            // ignore
+          }
+          resolve(ok);
+        };
+        const timer = window.setTimeout(() => finish(false), 320);
+        ch.addEventListener('message', (ev: MessageEvent) => {
+          if (ev.data && ev.data.type === 'handoff-ack' && ev.data.targetSenderId === tabIdRef.current) {
+            finish(true);
+          }
+        });
+        ch.postMessage({
+          type: 'handoff-bundle',
+          senderId: tabIdRef.current,
+          bundle,
+          shareId
+        });
+      });
+    },
+    []
+  );
+
   useEffect(() => {
     let alive = true;
     (async () => {
       const saved = await loadSavedScreens();
       if (!alive) return;
+      let mergedScreens = DEMO_SCREENS;
       if (saved.length > 0) {
         const merged = saved.map(sc => {
           const demoMatch = DEMO_SCREENS.find(d => d.id === sc.id);
@@ -440,6 +528,7 @@ export const App: React.FC = () => {
         for (const demo of DEMO_SCREENS) {
           if (!merged.some(s => s.id === demo.id)) merged.push(demo);
         }
+        mergedScreens = merged;
         setScreens(merged);
       }
 
@@ -469,15 +558,37 @@ export const App: React.FC = () => {
         setShowSamplePill(false);
       }
 
+      const handleIncomingBundle = async (loaded: DevReadyBundle, incomingShareId?: string) => {
+        const relayed = await tryRelayToExistingTab(loaded, incomingShareId);
+        if (!alive) return;
+        if (relayed) {
+          window.history.replaceState(null, '', '/');
+          setRelayedNotice({ bundle: loaded, shareId: incomingShareId });
+          try {
+            window.close();
+          } catch {
+            // Browser prevented auto-close; relayedNotice card gives a clean fallback
+          }
+          return;
+        }
+        isRelayingRef.current = false;
+        if (incomingShareId) setActiveShareId(incomingShareId);
+        await upsertScreen(loaded, `Loaded "${loaded.name}"`);
+        // Clean the query/hash payload from the address bar so refreshes never duplicate or re-import
+        if (window.location.search || window.location.hash) {
+          window.history.replaceState(null, '', '/inspect');
+        }
+      };
+
       if (shareId) {
-        setActiveShareId(shareId);
         setLoadingCloud(true);
         setShowSamplePill(false);
         try {
           const loaded = await loadCloudShareLink(shareId, key);
           if (!alive) return;
-          await upsertScreen(loaded, `Loaded "${loaded.name}"`);
+          await handleIncomingBundle(loaded, shareId);
         } catch (err) {
+          isRelayingRef.current = false;
           if (alive) notify(err instanceof Error ? err.message : 'Failed to load shared screen');
         } finally {
           if (alive) setLoadingCloud(false);
@@ -488,18 +599,38 @@ export const App: React.FC = () => {
         try {
           const loaded = await decodeHashBundle(inlineBundle);
           if (!alive) return;
-          await upsertScreen(loaded, `Imported "${loaded.name}"`);
+          await handleIncomingBundle(loaded);
         } catch {
+          isRelayingRef.current = false;
           if (alive) notify('Invalid bundle in URL');
         } finally {
           if (alive) setLoadingCloud(false);
+        }
+      } else {
+        isRelayingRef.current = false;
+        // When reloading /inspect directly, restore the most recently opened real screen instead of a demo screen
+        if (url.pathname === '/inspect') {
+          const realSaved = mergedScreens.filter(s => s.source !== 'demo');
+          if (realSaved.length > 0) {
+            const recentMap = loadRecentsMap();
+            const best = [...realSaved].sort(
+              (a, b) =>
+                (recentMap[b.id] || new Date(b.updatedAt).getTime()) -
+                (recentMap[a.id] || new Date(a.updatedAt).getTime())
+            )[0];
+            if (best) {
+              setActiveScreenId(best.id);
+              setSelectedLayerId(best.root.id);
+              setShowSamplePill(false);
+            }
+          }
         }
       }
     })();
     return () => {
       alive = false;
     };
-  }, [upsertScreen, notify]);
+  }, [upsertScreen, notify, tryRelayToExistingTab]);
 
   useEffect(() => {
     const onPaste = async (e: ClipboardEvent) => {
@@ -933,7 +1064,7 @@ export const App: React.FC = () => {
             }
           }}
         />
-      ) : loadingCloud ? null : (
+      ) : loadingCloud || relayedNotice ? null : (
         <>
           <InspectCanvas
             bundle={activeScreen}
@@ -1144,6 +1275,31 @@ export const App: React.FC = () => {
         <div className="global-drop-overlay">
           <div className="drop-card">
             <strong>Decrypting shared design…</strong>
+          </div>
+        </div>
+      )}
+
+      {relayedNotice && (
+        <div className="global-drop-overlay" role="status" aria-live="polite">
+          <div className="drop-card relay-card">
+            <strong>Sent &ldquo;{relayedNotice.bundle.name}&rdquo; to your open DevReady Studio tab</strong>
+            <span className="relay-sub">
+              You can close this tab and switch back to your existing DevReady Studio tab.
+            </span>
+            <button
+              type="button"
+              className="btn-figma-blue"
+              onClick={async () => {
+                const { bundle, shareId } = relayedNotice;
+                isRelayingRef.current = false;
+                setRelayedNotice(null);
+                if (shareId) setActiveShareId(shareId);
+                await upsertScreen(bundle, `Opened "${bundle.name}"`);
+                window.history.replaceState(null, '', '/inspect');
+              }}
+            >
+              Open in this tab instead
+            </button>
           </div>
         </div>
       )}

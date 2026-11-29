@@ -83,6 +83,7 @@ try {
       path.join(WEB_DIR, 'src/components/ComponentPlaygroundModal.tsx'),
       path.join(WEB_DIR, 'src/components/TrustSecurityModal.tsx'),
       path.join(WEB_DIR, 'src/components/WorkspaceHome.tsx'),
+      path.join(WEB_DIR, 'src/components/ArtboardVectorView.tsx'),
       path.join(WEB_DIR, 'src/components/RightInspector.tsx'),
       path.join(WEB_DIR, 'src/components/ShareModal.tsx'),
       path.join(WEB_DIR, 'src/components/TransferModal.tsx')
@@ -127,6 +128,7 @@ try {
   const { ComponentPlaygroundModal } = await loadBuilt('components/ComponentPlaygroundModal.js');
   const { TrustSecurityModal } = await loadBuilt('components/TrustSecurityModal.js');
   const { WorkspaceHome } = await loadBuilt('components/WorkspaceHome.js');
+  const { ArtboardVectorView } = await loadBuilt('components/ArtboardVectorView.js');
 
   const runtimeMod = await loadApi('_lib/runtime.js');
   const { default: healthHandler } = await loadApi('health.js');
@@ -895,6 +897,67 @@ try {
       !wsWithRealHtml.includes('Revenue Overview — Desktop') && !wsWithRealHtml.includes('Mobile Checkout — iOS'),
       'Sample files must stay out of Recents once the user has real imported designs'
     );
+
+    // Visual Fidelity checks: SVG vector icons must NEVER get wrapper borders/fills; UPPERCASE & single-line nowrap work
+    const fidelityBundle = {
+      ...structuredClone(screen),
+      id: 'fidelity-check',
+      width: 375,
+      height: 200,
+      root: {
+        id: 'root',
+        name: 'Frame',
+        type: 'FRAME',
+        x: 0,
+        y: 0,
+        width: 375,
+        height: 200,
+        children: [
+          {
+            id: 'shield-icon',
+            name: 'Shield',
+            type: 'VECTOR',
+            x: 16,
+            y: 16,
+            width: 24,
+            height: 24,
+            strokes: [{ color: '#1F6B52', width: 2 }],
+            fills: [{ type: 'SOLID', color: '#E8F5EE' }],
+            svg: '<svg viewBox="0 0 24 24"><path d="M12 2L4 6v6c0 5 3.5 9 8 10 4.5-1 8-5 8-10V6l-8-4z" stroke="#1F6B52" fill="none"/></svg>'
+          },
+          {
+            id: 'eyebrow-upper',
+            name: 'Eyebrow',
+            type: 'TEXT',
+            x: 20,
+            y: 60,
+            width: 240,
+            height: 18,
+            text: 'Extra security · new phone',
+            typography: {
+              fontFamily: 'Inter',
+              fontWeight: 600,
+              fontSize: 12,
+              lineHeight: 16,
+              textAlign: 'CENTER',
+              textTransform: 'UPPERCASE'
+            }
+          }
+        ]
+      }
+    };
+    const artHtml = renderToStaticMarkup(
+      React.createElement(ArtboardVectorView, { bundle: fidelityBundle, scale: 1 })
+    );
+    const svgHostMatch = artHtml.match(/class="vector-svg-host"[^>]*style="([^"]+)"/);
+    assert.ok(svgHostMatch, 'Expected .vector-svg-host to render');
+    assert.ok(!svgHostMatch[1].includes('border:'), 'SVG vector host must NOT render a CSS border box around icon SVGs');
+    assert.ok(!svgHostMatch[1].includes('background'), 'SVG vector host must NOT render a CSS background fill box');
+    assert.ok(artHtml.includes('text-transform:uppercase'), 'UPPERCASE textTransform must render as CSS uppercase');
+    assert.ok(artHtml.includes('white-space:nowrap'), 'Single-line text must use nowrap to avoid spurious wrapping');
+
+    const bridgeCode = fs.readFileSync(path.join(WEB_DIR, 'figma-bridge-plugin/code.js'), 'utf8');
+    assert.ok(bridgeCode.includes('node.textCase') && bridgeCode.includes('isPureIconContainer'));
   });
 
   const failed = results.filter(r => !r.ok);
