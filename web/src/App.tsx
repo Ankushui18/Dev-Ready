@@ -1,5 +1,15 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, ClipboardPaste, Layers, PanelLeftOpen, SlidersHorizontal, Upload, X } from 'lucide-react';
+import {
+  ArrowRight,
+  ClipboardPaste,
+  Layers,
+  PanelLeftOpen,
+  RefreshCw,
+  SlidersHorizontal,
+  Upload,
+  WifiOff,
+  X
+} from 'lucide-react';
 import type {
   CanvasMeasurement,
   CanvasViewMode,
@@ -38,6 +48,7 @@ import {
 } from './lib/teamSync';
 import { buildAiPrompt, buildMcpJson } from './lib/aiContext';
 import { fmtMod } from './lib/platform';
+import { registerFileLaunchHandler, usePwaState } from './lib/pwa';
 import { InspectCanvas, type PadSide } from './components/InspectCanvas';
 import { LeftSidebar } from './components/LeftSidebar';
 import { RightInspector } from './components/RightInspector';
@@ -88,6 +99,12 @@ export const App: React.FC = () => {
   const [recentsMap, setRecentsMap] = useState<Record<string, number>>(() => loadRecentsMap());
   const [pinnedIds, setPinnedIds] = useState<string[]>(() => loadPinnedIds());
   const [screens, setScreens] = useState<DevReadyBundle[]>(DEMO_SCREENS);
+  const pwa = usePwaState();
+  const [offlineBannerDismissed, setOfflineBannerDismissed] = useState(false);
+
+  useEffect(() => {
+    if (pwa.isOnline) setOfflineBannerDismissed(false);
+  }, [pwa.isOnline]);
   const [activeScreenId, setActiveScreenId] = useState<string>(DEMO_SCREENS[0].id);
   const [selectedLayerId, setSelectedLayerId] = useState<string>(
     DEMO_SCREENS[0].root.children?.[2]?.children?.[0]?.id || DEMO_SCREENS[0].root.id
@@ -161,6 +178,17 @@ export const App: React.FC = () => {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
+
+  useEffect(() => {
+    registerFileLaunchHandler(async (text, filename) => {
+      try {
+        const bundle = await decodeClipboardOrJson(text);
+        await upsertScreen(bundle, `Opened "${bundle.name}" (${filename})`);
+      } catch {
+        notify(`Could not open ${filename} as a DevReady bundle`);
+      }
+    });
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const triggerSmoothView = useCallback((nextZoom: number, nextPan: { x: number; y: number }) => {
     setAnimateTransform(true);
@@ -850,6 +878,16 @@ export const App: React.FC = () => {
           onToggleTheme={() => setTheme(t => (t === 'dark' ? 'light' : 'dark'))}
           onOpenCmdK={() => setShowCmdK(true)}
           onOpenShortcuts={() => setShowShortcuts(true)}
+          isOnline={pwa.isOnline}
+          isInstalled={pwa.isInstalled}
+          canInstall={pwa.canInstall}
+          swStatus={pwa.swStatus}
+          onInstallApp={async () => {
+            const outcome = await pwa.promptInstall();
+            if (outcome === 'accepted') {
+              notify('DevReady Studio installed as a desktop app');
+            }
+          }}
         />
       ) : (
         <>
@@ -1160,6 +1198,31 @@ export const App: React.FC = () => {
         )}
         {showShortcuts && <ShortcutsModal onClose={() => setShowShortcuts(false)} />}
       </Suspense>
+
+      {!pwa.isOnline && !offlineBannerDismissed && (
+        <div className="pwa-status-pill pwa-offline" role="status" aria-live="polite" data-offline-banner="true">
+          <WifiOff size={12} />
+          <span>Offline mode · Local workspaces, redlines, Live Preview &amp; exports work offline</span>
+          <button
+            type="button"
+            className="pwa-pill-close"
+            onClick={() => setOfflineBannerDismissed(true)}
+            aria-label="Dismiss offline notice"
+          >
+            <X size={11} />
+          </button>
+        </div>
+      )}
+
+      {pwa.isOnline && pwa.swStatus === 'update-available' && (
+        <div className="pwa-status-pill pwa-update" role="status" aria-live="polite">
+          <RefreshCw size={12} />
+          <span>Update ready for DevReady Studio</span>
+          <button type="button" className="pwa-pill-action" onClick={pwa.applyUpdate}>
+            Reload
+          </button>
+        </div>
+      )}
 
       {toast && (
         <div className="studio-toast" role="status" aria-live="polite">
