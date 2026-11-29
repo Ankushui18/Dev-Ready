@@ -18,9 +18,9 @@ REPO="${REPO:-Ankushui18/Dev-Ready}"
 BRANCH="${PAGES_BRANCH:-main}"
 SITE="https://ankushui18.github.io/Dev-Ready/"
 
-DESCRIPTION="Free Figma Dev Mode alternative plugin: Dev Mode-style inspect, design handoff, design tokens, WCAG accessibility checks and design-to-code in 12 targets (React, Vue, Svelte, SwiftUI, Compose, Flutter). Ready for dev gate. Non-commercial use."
+DESCRIPTION="Independent design-to-code inspection & handoff workspace: redlines, 12-target codegen, Live Preview, W3C design tokens, WCAG checks, MCP server, and offline PWA."
 
-TOPICS='{"names":["figma","figma-plugin","figma-dev-mode","dev-mode","figma-inspect","design-handoff","design-to-code","figma-to-code","design-tokens","figma-variables","codegen","react","tailwindcss","vue","svelte","swiftui","jetpack-compose","flutter","accessibility","non-commercial"]}'
+TOPICS='{"names":["design-handoff","design-to-code","design-tokens","dtcg","codegen","react","tailwindcss","vue","svelte","swiftui","jetpack-compose","flutter","accessibility","pwa","mcp","wcag","ui-inspector","developer-tools","non-commercial"]}'
 
 command -v gh >/dev/null || { echo "Install the GitHub CLI: https://cli.github.com" >&2; exit 1; }
 gh auth status >/dev/null 2>&1 || { echo "Run 'gh auth login' first." >&2; exit 1; }

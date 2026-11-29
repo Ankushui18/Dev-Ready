@@ -1,6 +1,8 @@
 # DevReady Web Studio
 
-A standalone, **zero-cost full-screen Figma Dev Mode on the web** — isolated in `web/` so the main Figma plugin (`devready-plugin/`) stays 100% untouched.
+A standalone, **open design-to-code inspection workspace on the web** — isolated in `web/` so the local desktop plugin (`devready-plugin/`) stays 100% untouched.
+
+> **Disclaimer:** DevReady Studio is an independent open project and is not affiliated with, endorsed by, or sponsored by Figma, Inc.
 
 ## What You Get
 - **Full-Screen Interactive Inspect Canvas**: Zoom, pan (`Space+Drag`), click any layer to inspect, **Hover-to-Measure redline distances** between any two layers, Auto Layout padding overlays, and wireframe outlines (`Shift+O`).
@@ -46,4 +48,4 @@ Open `http://localhost:5173`. Both the Web Studio and local `/api/handoff` encry
 Without touching `devready-plugin/`:
 1. In Figma Desktop: **Plugins → Development → Import plugin from manifest…**
 2. Select `web/figma-bridge-plugin/manifest.json`.
-3. Paste your deployed Vercel URL (or `http://localhost:5173`), select any frame, and click **Open in Web Dev Mode ↗**.
+3. Paste your deployed Vercel URL (or `http://localhost:5173`), select any frame, and click **Open in DevReady Studio ↗**.

@@ -22,7 +22,7 @@ DevReady isn't published yet. This is the path from local plugin to Community li
 **Name:** DevReady: Inspect & Code
 
 **Tagline** (keep it short):
-> Free Figma Dev Mode alternative: inspect, change tracking and clean code, unlocked when a design is ready for dev.
+> Design handoff, spec inspection, change tracking, W3C tokens, and clean code in 12 targets.
 
 **Category:** Software development (secondary: Design tools)
 

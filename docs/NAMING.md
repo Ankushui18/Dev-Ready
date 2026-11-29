@@ -1,12 +1,13 @@
 # Naming
 
-The product is a **free Figma plugin**: a Dev Mode-style inspector plus a
-"ready for dev" handoff gate. Today it carries two names:
+DevReady is an independent **design-to-code inspection and handoff workspace**
+(Web Studio PWA + local desktop plugin). Today it carries these names:
 
 | Where | Name |
 |---|---|
 | GitHub repository | `Dev-Ready` |
-| Plugin inside Figma | `DevReady Inspect` |
+| Web / Desktop PWA | `DevReady Studio` |
+| Local development plugin | `DevReady Inspect` |
 
 ## The actual problem with the current name
 

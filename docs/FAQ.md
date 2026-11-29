@@ -2,17 +2,13 @@
 
 Short answers to the questions people actually ask after opening this repo.
 
-### Is this Figma Dev Mode?
+### Is DevReady affiliated with Figma, Inc.?
 
-No. It is a **plugin that gives you a Dev Mode-style Inspect panel** plus code
-generation, and it runs in Design mode, Dev Mode and Figma for VS Code. Figma's own
-Dev Mode is a paid seat; DevReady is free for **non-commercial** use and source-available
-(PolyForm Noncommercial 1.0.0) — not OSI open source. See [LICENSING.md](LICENSING.md).
-
-What plugins genuinely cannot do, and Dev Mode can: hover-to-measure on the canvas,
-version history comparison, notifications when a design changes, and VS Code's
-built-in integration. DevReady uses native measurements and native annotations where
-Figma allows, and its own fallbacks where it doesn't.
+No. DevReady is an independent design-to-code inspection and handoff workspace
+(available as the **DevReady Studio** web/desktop PWA and the **DevReady Inspect**
+local development plugin). It is not affiliated with, endorsed by, or sponsored by
+Figma, Inc. It is source-available under PolyForm Noncommercial 1.0.0 — see
+[LICENSING.md](LICENSING.md).
 
 ### Can I use DevReady at work or on a commercial project?
 

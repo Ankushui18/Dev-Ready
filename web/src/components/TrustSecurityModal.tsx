@@ -33,8 +33,8 @@ export const TrustSecurityModal: React.FC<TrustSecurityModalProps> = ({ onClose 
     },
     {
       icon: Globe,
-      title: 'Zero Figma Community Approval Needed',
-      body: 'Works independently of Figma Community plugin approval via direct browser Figma URL import, .devready.json files, or the optional local Figma Desktop development plugin.'
+      title: 'Independent Local-First Architecture',
+      body: 'Runs independently in your browser or as an offline desktop PWA via direct URL import, .devready.json files, or the optional local desktop bridge plugin.'
     }
   ];
 
@@ -82,7 +82,9 @@ export const TrustSecurityModal: React.FC<TrustSecurityModalProps> = ({ onClose 
           </div>
 
           <div className="trust-foot">
-            <span>Headers enforced: CSP · HSTS · X-Frame-Options: DENY · Rate-Limited APIs</span>
+            <span>
+              Headers: CSP · HSTS · XFO: DENY · Independent tool, not affiliated with or endorsed by Figma, Inc.
+            </span>
             <button type="button" className="fig-btn-primary" onClick={onClose}>
               Done
             </button>

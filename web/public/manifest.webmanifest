@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "DevReady Studio — Figma Dev Mode on the Web",
+  "name": "DevReady Studio — Design-to-Code Inspection Workspace",
   "short_name": "DevReady Studio",
-  "description": "Installable desktop & offline-ready Figma Dev Mode workspace with redlines, 12-target codegen, live sandbox preview, W3C design tokens, and AES-256 encrypted handoff links.",
+  "description": "Installable desktop & offline-ready design-to-code inspection workspace with redlines, 12-target codegen, live sandbox preview, W3C design tokens, and AES-256 encrypted handoff links.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

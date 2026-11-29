@@ -777,7 +777,8 @@ try {
     const tmHtml = renderToStaticMarkup(
       React.createElement(TransferModal, { initialTab: 'plugin', onClose: noop, onImport: noop })
     );
-    assert.ok(tmHtml.includes('Works on Figma Free'));
+    assert.ok(tmHtml.includes('Local Desktop Plugin'));
+    assert.ok(!/free figma|figma dev mode|figma free/i.test(tmHtml), 'TransferModal must stay trademark-safe');
 
     // Live Interactive Code Preview generation, XSS stripping & sandboxed iframe SSR
     const livePair = livePreviewMod.buildLiveLayerHtmlCss(screen.root, screen, 'px', 'Dark');
@@ -830,11 +831,15 @@ try {
     assert.ok(indexHtml.includes('og:image') && indexHtml.includes('twitter:card'));
     assert.ok(indexHtml.includes('rel="manifest"') && indexHtml.includes('/manifest.webmanifest'));
     assert.ok(indexHtml.includes('/apple-touch-icon.png'));
+    assert.ok(!/free figma|figma dev mode/i.test(indexHtml), 'index.html must not contain third-party trademark marketing phrases');
     const trustHtml = renderToStaticMarkup(React.createElement(TrustSecurityModal, { onClose: noop }));
     assert.ok(trustHtml.includes('Zero-Knowledge Share Encryption') && trustHtml.includes('AES-256-GCM'));
+    assert.ok(trustHtml.includes('not affiliated with or endorsed by Figma, Inc.'));
 
     // PWA Installable Desktop App & Offline Service Worker
-    const manifest = JSON.parse(fs.readFileSync(path.join(WEB_DIR, 'public/manifest.webmanifest'), 'utf8'));
+    const manifestRaw = fs.readFileSync(path.join(WEB_DIR, 'public/manifest.webmanifest'), 'utf8');
+    assert.ok(!/free figma|figma dev mode/i.test(manifestRaw), 'manifest.webmanifest must stay trademark-safe');
+    const manifest = JSON.parse(manifestRaw);
     assert.equal(manifest.display, 'standalone');
     assert.equal(manifest.start_url, '/');
     assert.ok(manifest.icons.some(i => i.sizes === '192x192' && i.type === 'image/png'));

@@ -50,7 +50,7 @@ export function formatRadius(radius: number | [number, number, number, number] |
 }
 
 /**
- * Computes Figma Dev Mode-style redline distance guides between two layers.
+ * Computes Inspect redline distance guides between two layers.
  * Handles:
  *  - Child inside Parent (measures all 4 inset distances to container edges)
  *  - Parent containing Child (measures child insets to parent)
@@ -309,7 +309,7 @@ export function computePaddingOverlays(layer: InspectLayer): PaddingOverlay[] {
   return list;
 }
 
-/** Computes Figma Dev Mode Auto Layout gap bands between consecutive visible children */
+/** Computes Inspect Auto Layout gap bands between consecutive visible children */
 export function computeGapOverlays(layer: InspectLayer): GapOverlay[] {
   const al = layer.autoLayout;
   if (!al || !al.gap || al.gap <= 0 || !layer.children || layer.children.length < 2) return [];
@@ -437,7 +437,7 @@ export function hitTestLayer(root: InspectLayer, ax: number, ay: number): Inspec
 }
 
 /**
- * Figma Dev Mode smart hit-testing:
+ * Inspect smart hit-testing:
  * - If `deep` is true (holding ⌘/Ctrl or double-click), returns deepest leaf layer.
  * - Otherwise, stops at the top-most component/instance unless the user is already
  *   inspecting a layer inside that component (drilled in).

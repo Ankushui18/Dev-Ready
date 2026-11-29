@@ -400,7 +400,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
       {tab === 'layers' ? (
         <div className="panel-body">
-          {/* Authentic Figma Dev Mode "Ready for development" mini-thumbnail cards above Layers */}
+          {/* Inspect "Ready for development" mini-thumbnail cards above Layers */}
           {screens.length > 0 && (
             <div className="rfd-side-section">
               <div className="rfd-side-head-row">

@@ -568,7 +568,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
           </div>
           <div className="ws-brand-text">
             <div className="ws-brand-name">DevReady Studio</div>
-            <div className="ws-brand-sub">Free Figma Dev Mode</div>
+            <div className="ws-brand-sub">Design-to-Code Studio</div>
           </div>
         </div>
 
