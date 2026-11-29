@@ -26,14 +26,22 @@ async function step(label, fn) {
 
 console.log(`\nDevReady Production Smoke Test -> ${baseUrl}\n`);
 
-await step('GET / (SPA & security headers)', async () => {
+await step('GET / (SPA & security headers: CSP, HSTS, X-Frame-Options)', async () => {
   const res = await fetch(`${baseUrl}/`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const html = await res.text();
   if (!html.includes('DevReady')) throw new Error('HTML missing DevReady title');
   const nosniff = res.headers.get('x-content-type-options');
+  const csp = res.headers.get('content-security-policy') || '';
+  const xfo = res.headers.get('x-frame-options');
+  const hsts = res.headers.get('strict-transport-security') || '';
   if (nosniff !== 'nosniff') throw new Error(`Expected X-Content-Type-Options: nosniff, got ${nosniff}`);
-  return 'HTTP 200, headers OK';
+  if (!csp.includes("script-src 'self'") || !csp.includes("frame-ancestors 'none'")) {
+    throw new Error(`CSP missing expected directives: ${csp}`);
+  }
+  if (xfo !== 'DENY') throw new Error(`Expected X-Frame-Options: DENY, got ${xfo}`);
+  if (!hsts.includes('max-age=')) throw new Error(`Missing HSTS header`);
+  return 'HTTP 200, CSP + HSTS + XFO OK';
 });
 
 await step('GET /api/health?metrics=1', async () => {

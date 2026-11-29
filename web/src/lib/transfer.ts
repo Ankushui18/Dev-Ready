@@ -8,14 +8,95 @@ const SAFE_SCREENSHOT_RE = /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/
 const SAFE_HTTP_URL_RE = /^https?:\/\//i;
 const UNSAFE_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
-/** Strip active script, SMIL animation, embedded HTML, external tracking, and event-handler payloads from imported SVG strings */
+const SAFE_SVG_TAGS = new Set([
+  'svg', 'g', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon',
+  'defs', 'lineargradient', 'radialgradient', 'stop', 'clippath', 'mask', 'pattern',
+  'title', 'desc', 'symbol', 'use', 'text', 'tspan', 'filter',
+  'fegaussianblur', 'feoffset', 'feblend', 'fecolormatrix', 'fecomposite', 'feflood', 'fedropshadow'
+]);
+
+const SAFE_SVG_ATTRS = new Set([
+  'viewbox', 'width', 'height', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'r', 'rx', 'ry',
+  'd', 'points', 'fill', 'fill-opacity', 'fill-rule', 'clip-rule', 'stroke', 'stroke-width',
+  'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray', 'stroke-dashoffset', 'stroke-opacity',
+  'stroke-miterlimit', 'opacity', 'transform', 'id', 'class', 'xmlns', 'preserveaspectratio',
+  'offset', 'stop-color', 'stop-opacity', 'gradientunits', 'gradienttransform', 'spreadmethod',
+  'clip-path', 'mask', 'filter', 'color-interpolation-filters', 'flood-color', 'flood-opacity',
+  'stddeviation', 'dx', 'dy', 'in', 'in2', 'mode', 'operator', 'result', 'type', 'values',
+  'font-family', 'font-size', 'font-weight', 'text-anchor', 'dominant-baseline', 'letter-spacing',
+  'href', 'xlink:href', 'vector-effect', 'shape-rendering'
+]);
+
+const SAFE_LOCAL_REF_RE = /^#[A-Za-z0-9_-]+$/;
+const UNSAFE_URL_VAL_RE = /url\(\s*["']?(?!#)/i;
+const UNSAFE_SCHEME_RE = /(?:javascript|vbscript|data):/i;
+
+function sanitizeSvgRegexFallback(svg: string): string {
+  return svg
+    .replace(/<(script|foreignObject|iframe|object|embed|style|set|animate|animateTransform|animateMotion|handler|a|image)[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(script|foreignObject|iframe|object|embed|meta|link|base|set|animate|animateTransform|animateMotion|a|image)\b[^>]*\/?>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(href|xlink:href|src)\s*=\s*(?:"[^"]*(?:javascript:|vbscript:|data:|&#|%6a|https?:\/\/)[^"]*"|'[^']*(?:javascript:|vbscript:|data:|&#|%6a|https?:\/\/)[^']*'|[^\s>]*(?:javascript:|vbscript:|data:|https?:\/\/)[^\s>]*)/gi, '');
+}
+
+/**
+ * Defense-in-depth SVG sanitizer:
+ * Uses browser DOMParser + strict tag/attribute allowlist (preventing regex parser-quirk bypasses,
+ * script/foreignObject/SMIL/event handlers, and external SSRF/tracking refs), with regex fallback in SSR/Node.
+ */
 export function sanitizeSvg(svg?: string): string | undefined {
   if (!svg || typeof svg !== 'string') return svg;
-  return svg
-    .replace(/<(script|foreignObject|iframe|object|embed|style|set|animate|animateTransform|animateMotion|handler)[\s\S]*?<\/\1>/gi, '')
-    .replace(/<(script|foreignObject|iframe|object|embed|meta|link|base|set|animate|animateTransform|animateMotion)\b[^>]*\/?>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/(href|xlink:href|src)\s*=\s*(?:"[^"]*(?:javascript:|vbscript:|data:text\/|data:image\/svg|&#|%6a|https?:\/\/)[^"]*"|'[^']*(?:javascript:|vbscript:|data:text\/|data:image\/svg|&#|%6a|https?:\/\/)[^']*'|[^\s>]*(?:javascript:|vbscript:|data:|https?:\/\/)[^\s>]*)/gi, '');
+  const preCleaned = sanitizeSvgRegexFallback(svg).trim();
+  if (!preCleaned) return '';
+
+  if (typeof DOMParser === 'undefined' || typeof XMLSerializer === 'undefined') {
+    return preCleaned;
+  }
+
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(preCleaned, 'image/svg+xml');
+    const root = doc.documentElement;
+    if (!root || root.tagName.toLowerCase() !== 'svg' || doc.querySelector('parsererror')) {
+      return '';
+    }
+
+    const walk = (el: Element) => {
+      const children = Array.from(el.children);
+      for (const child of children) {
+        const tag = child.localName.toLowerCase();
+        if (!SAFE_SVG_TAGS.has(tag)) {
+          child.remove();
+          continue;
+        }
+        walk(child);
+      }
+
+      for (const attr of Array.from(el.attributes)) {
+        const name = attr.name.toLowerCase();
+        const val = attr.value.trim();
+
+        if (name.startsWith('on') || !SAFE_SVG_ATTRS.has(name)) {
+          el.removeAttribute(attr.name);
+          continue;
+        }
+        if (name === 'href' || name === 'xlink:href') {
+          if (!SAFE_LOCAL_REF_RE.test(val)) {
+            el.removeAttribute(attr.name);
+          }
+          continue;
+        }
+        if (UNSAFE_SCHEME_RE.test(val) || UNSAFE_URL_VAL_RE.test(val)) {
+          el.removeAttribute(attr.name);
+        }
+      }
+    };
+
+    walk(root);
+    return new XMLSerializer().serializeToString(root);
+  } catch {
+    return '';
+  }
 }
 
 function sanitizeLayerTree(layer: InspectLayer, depth = 0, counter = { n: 0 }): InspectLayer {

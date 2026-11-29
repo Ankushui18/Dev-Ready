@@ -47,20 +47,37 @@ export function buildFigmaAuthHeader(token: string, authType?: 'oauth' | 'pat'):
   return { 'X-Figma-Token': clean };
 }
 
-/** Reads the active Figma session (prefers valid OAuth session, falls back to saved PAT) */
+const SESSION_ONLY_KEY = 'devready:figma-token-session-only:v1';
+
+/** Check whether the user prefers keeping their Figma token in sessionStorage only */
+export function isFigmaTokenSessionOnly(): boolean {
+  try {
+    return sessionStorage.getItem(SESSION_ONLY_KEY) === '1' || localStorage.getItem(SESSION_ONLY_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Reads the active Figma session (prefers valid OAuth session, falls back to session/local PAT) */
 export function getFigmaSession(): FigmaAuthSession | null {
   try {
-    const rawOAuth = localStorage.getItem(OAUTH_STORAGE_KEY);
+    const rawOAuth = sessionStorage.getItem(OAUTH_STORAGE_KEY) || localStorage.getItem(OAUTH_STORAGE_KEY);
     if (rawOAuth) {
       const parsed = JSON.parse(rawOAuth) as FigmaAuthSession;
       if (parsed?.token && (!parsed.expiresAt || parsed.expiresAt > Date.now())) {
         return { ...parsed, authType: 'oauth' };
       }
       // Expired OAuth session
+      sessionStorage.removeItem(OAUTH_STORAGE_KEY);
       localStorage.removeItem(OAUTH_STORAGE_KEY);
     }
 
-    const pat = (localStorage.getItem(PAT_STORAGE_KEY) || localStorage.getItem(LEGACY_PAT_KEY) || '').trim();
+    const pat = (
+      sessionStorage.getItem(PAT_STORAGE_KEY) ||
+      localStorage.getItem(PAT_STORAGE_KEY) ||
+      localStorage.getItem(LEGACY_PAT_KEY) ||
+      ''
+    ).trim();
     if (pat) {
       return { token: pat, authType: detectFigmaAuthType(pat) };
     }
@@ -75,9 +92,24 @@ export function getActiveFigmaToken(): string {
   return getFigmaSession()?.token || '';
 }
 
-export function saveFigmaPat(token: string): void {
+export function saveFigmaPat(token: string, opts?: { sessionOnly?: boolean }): void {
   try {
     const clean = token.trim();
+    const sessionOnly = opts?.sessionOnly ?? isFigmaTokenSessionOnly();
+    if (sessionOnly) {
+      sessionStorage.setItem(SESSION_ONLY_KEY, '1');
+      localStorage.setItem(SESSION_ONLY_KEY, '1');
+      // Immediately scrub any persistent localStorage copy
+      localStorage.removeItem(PAT_STORAGE_KEY);
+      localStorage.removeItem(LEGACY_PAT_KEY);
+      if (clean) sessionStorage.setItem(PAT_STORAGE_KEY, clean);
+      else sessionStorage.removeItem(PAT_STORAGE_KEY);
+      return;
+    }
+
+    sessionStorage.removeItem(SESSION_ONLY_KEY);
+    localStorage.removeItem(SESSION_ONLY_KEY);
+    sessionStorage.removeItem(PAT_STORAGE_KEY);
     if (clean) {
       localStorage.setItem(PAT_STORAGE_KEY, clean);
       localStorage.setItem(LEGACY_PAT_KEY, clean);
@@ -140,6 +172,7 @@ export async function refreshFigmaOAuthSession(): Promise<FigmaAuthSession | nul
 
 export function disconnectFigmaOAuth(): void {
   try {
+    sessionStorage.removeItem(OAUTH_STORAGE_KEY);
     localStorage.removeItem(OAUTH_STORAGE_KEY);
   } catch {
     // ignore
@@ -148,9 +181,13 @@ export function disconnectFigmaOAuth(): void {
 
 export function clearAllFigmaAuth(): void {
   try {
+    sessionStorage.removeItem(OAUTH_STORAGE_KEY);
+    sessionStorage.removeItem(PAT_STORAGE_KEY);
+    sessionStorage.removeItem(SESSION_ONLY_KEY);
     localStorage.removeItem(OAUTH_STORAGE_KEY);
     localStorage.removeItem(PAT_STORAGE_KEY);
     localStorage.removeItem(LEGACY_PAT_KEY);
+    localStorage.removeItem(SESSION_ONLY_KEY);
   } catch {
     // ignore
   }

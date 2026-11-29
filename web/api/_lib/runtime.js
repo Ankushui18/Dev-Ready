@@ -1,59 +1,66 @@
 /**
- * Shared Production Runtime for DevReady Web Studio Serverless APIs
+ * Shared Serverless Runtime for DevReady Web Studio APIs
  *
- * Provides:
- * - 5A Durable Cloud Storage (Upstash Redis REST / Vercel KV REST) with timeouts,
- *   single transient retry, TTL policies, and bounded in-memory graceful fallback.
- * - 5B Security primitives: SHA-256 hashing, timing-safe comparison, rate limiting
- *   (Upstash atomic INCR+EXPIRE or in-memory fixed window), privacy-safe IP hashing.
- * - 5C Observability: structured single-line JSON logs with automatic secret redaction,
- *   request IDs, and lightweight operational usage metrics.
+ * Milestone 5 + Security & Bot-Defense Hardening:
+ * - 5A Durable Storage: Upstash Redis / Vercel KV REST with 4.5s timeout, retry & bounded LRU fallback
+ * - 5B Security & Bot Defense:
+ *     - Anti-spoof IP extraction (trusted edge headers before rightmost XFF)
+ *     - Dual-window burst + sustained rate limiting (429 + Retry-After / X-RateLimit-*)
+ *     - Automated exploit-scanner UA blocking & cross-origin CSRF/Origin enforcement
+ *     - Route-scoped CORS (strict app origins vs plugin sandbox vs public MCP)
+ *     - SHA-256 token hashing + constant-time comparison
+ * - 5C Observability: Structured JSON logs with secret redaction, X-Request-Id & metrics
  */
 import crypto from 'node:crypto';
 
+const UPSTASH_TIMEOUT_MS = 4500;
+const MAX_MEMORY_ENTRIES = 120;
+
+const memoryKv = new Map(); // key -> { value: string, expiresAt: number }
+const memoryCounters = new Map(); // key -> { count: number, expiresAt: number }
+
 export const TTL_POLICIES = {
   HANDOFF_DEFAULT_SEC: 7 * 24 * 60 * 60, // 7 days
-  HANDOFF_MIN_SEC: 24 * 60 * 60, // 1 day
-  HANDOFF_MAX_SEC: 30 * 24 * 60 * 60, // 30 days
-  MCP_SEC: 7 * 24 * 60 * 60, // 7 days
-  SYNC_SEC: 30 * 24 * 60 * 60, // 30 days
-  METRICS_SEC: 30 * 24 * 60 * 60 // 30 days
+  HANDOFF_MIN_SEC: 24 * 60 * 60,         // 1 day
+  HANDOFF_MAX_SEC: 30 * 24 * 60 * 60,    // 30 days
+  MCP_SEC: 7 * 24 * 60 * 60,             // 7 days
+  MCP_DEFAULT_SEC: 7 * 24 * 60 * 60,     // 7 days alias
+  SYNC_SEC: 30 * 24 * 60 * 60,           // 30 days
+  SYNC_DEFAULT_SEC: 30 * 24 * 60 * 60,   // 30 days alias
+  METRICS_SEC: 90 * 24 * 60 * 60         // 90 days
 };
-
-const UPSTASH_TIMEOUT_MS = 4500;
-const MAX_MEMORY_ENTRIES = 250;
-
-const memoryKv = globalThis.__devreadyProdKv || new Map();
-globalThis.__devreadyProdKv = memoryKv;
-
-const memoryCounters = globalThis.__devreadyProdCounters || new Map();
-globalThis.__devreadyProdCounters = memoryCounters;
 
 const REDACTED_KEYS = new Set([
   'token',
-  'revoketoken',
-  'revokehash',
   'accesstoken',
   'access_token',
   'refreshtoken',
   'refresh_token',
+  'revoketoken',
+  'revokehash',
   'secret',
   'client_secret',
   'authorization',
   'cookie',
-  'ct',
-  'iv',
-  'key',
-  'password'
+  'set-cookie',
+  'password',
+  'apikey',
+  'api_key',
+  'x-figma-token'
 ]);
+
+const SCANNER_UA_RE =
+  /\b(sqlmap|nikto|nmap|masscan|zgrab|dirbuster|gobuster|ffuf|acunetix|nessus|openvas|wpscan|nuclei|havij|netsparker|appscan|burpsuite|hydra|metasploit)\b/i;
 
 export function generateRequestId() {
   return `req_${crypto.randomBytes(6).toString('hex')}`;
 }
 
-export function hashSecret(val) {
+export function sha256Hex(val) {
   return crypto.createHash('sha256').update(String(val)).digest('hex');
 }
+
+export const hashSecret = sha256Hex;
 
 export function safeEqual(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
@@ -64,14 +71,101 @@ export function safeEqual(a, b) {
   }
 }
 
+/**
+ * Anti-spoof client IP extraction:
+ * Prefers platform-managed edge headers (Vercel / Cloudflare / Nginx x-real-ip)
+ * that clients cannot forge. Falls back to the rightmost entry of x-forwarded-for
+ * (appended by the edge proxy) rather than the spoofable leftmost value.
+ */
 export function getClientIpHash(req) {
-  const xff = req?.headers?.['x-forwarded-for'];
-  const raw =
-    (typeof xff === 'string' ? xff.split(',')[0].trim() : '') ||
-    (typeof req?.headers?.['x-real-ip'] === 'string' ? req.headers['x-real-ip'].trim() : '') ||
-    req?.socket?.remoteAddress ||
-    'unknown';
+  const headers = req?.headers || {};
+  const vercelIp = typeof headers['x-vercel-forwarded-for'] === 'string'
+    ? headers['x-vercel-forwarded-for'].split(',').pop().trim()
+    : '';
+  const cfIp = typeof headers['cf-connecting-ip'] === 'string'
+    ? headers['cf-connecting-ip'].trim()
+    : '';
+  const realIp = typeof headers['x-real-ip'] === 'string'
+    ? headers['x-real-ip'].trim()
+    : '';
+  const xff = typeof headers['x-forwarded-for'] === 'string'
+    ? headers['x-forwarded-for'].split(',').map(s => s.trim()).filter(Boolean)
+    : [];
+  const xffIp = xff.length > 0 ? xff[xff.length - 1] : '';
+
+  const raw = vercelIp || cfIp || realIp || xffIp || req?.socket?.remoteAddress || 'unknown';
   return crypto.createHash('sha256').update(`devready-ip:${raw}`).digest('hex').slice(0, 16);
+}
+
+/** Determine whether an Origin header belongs to a trusted DevReady deployment or local dev host */
+export function isTrustedOrigin(origin, req) {
+  if (!origin || typeof origin !== 'string') return false;
+  let parsed;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+  const host = parsed.hostname.toLowerCase();
+
+  // Match the current request's own host
+  const reqHostRaw = String(req?.headers?.['x-forwarded-host'] || req?.headers?.host || '').split(':')[0].toLowerCase();
+  if (reqHostRaw && host === reqHostRaw) return true;
+
+  // Production & Vercel preview domains for DevReady Studio
+  if (host === 'devready-studio.vercel.app') return true;
+  if (/^devready-studio-[a-z0-9-]+\.vercel\.app$/.test(host)) return true;
+
+  // Local dev & sandbox previews
+  if (host === 'localhost' || host === '127.0.0.1') return true;
+  if (/^[a-z0-9-]+\.e2b\.app$/.test(host)) return true;
+
+  // Optional custom domain allowlist via env
+  const extra = (process.env.DEVREADY_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map(s => s.trim().toLowerCase())
+    .filter(Boolean);
+  if (extra.includes(origin.toLowerCase()) || extra.includes(host)) return true;
+
+  return false;
+}
+
+/**
+ * Automated Bot, Scanner & Cross-Site Write Defense
+ * Returns { ok: true } or { ok: false, status, error, reason }.
+ */
+export function checkBotGuard(req, { requireTrustedOrigin = false, requireJsonOnWrite = false } = {}) {
+  const headers = req?.headers || {};
+  const ua = typeof headers['user-agent'] === 'string' ? headers['user-agent'] : '';
+
+  // 1. Block known automated vulnerability scanners & exploit tools
+  if (ua && SCANNER_UA_RE.test(ua)) {
+    return { ok: false, status: 403, error: 'Automated scanner requests are blocked.', reason: 'scanner_ua' };
+  }
+
+  // 2. Enforce JSON content type on state-changing POST requests when requested
+  if (requireJsonOnWrite && req.method === 'POST') {
+    const ct = typeof headers['content-type'] === 'string' ? headers['content-type'].toLowerCase() : '';
+    if (ct && !ct.includes('application/json') && !ct.includes('text/plain')) {
+      return { ok: false, status: 415, error: 'Unsupported Content-Type (expected application/json).', reason: 'bad_content_type' };
+    }
+  }
+
+  // 3. Block cross-site browser POSTs from untrusted websites on sensitive routes
+  if (requireTrustedOrigin && (req.method === 'POST' || req.method === 'DELETE')) {
+    const origin = typeof headers.origin === 'string' ? headers.origin.trim() : '';
+    const secFetchSite = typeof headers['sec-fetch-site'] === 'string' ? headers['sec-fetch-site'].toLowerCase() : '';
+
+    if (origin && !isTrustedOrigin(origin, req)) {
+      return { ok: false, status: 403, error: 'Cross-origin request blocked.', reason: 'untrusted_origin' };
+    }
+    if (secFetchSite === 'cross-site' && !isTrustedOrigin(origin, req)) {
+      return { ok: false, status: 403, error: 'Cross-site write request blocked.', reason: 'cross_site_fetch' };
+    }
+  }
+
+  return { ok: true };
 }
 
 function redactObject(input, depth = 0) {
@@ -149,170 +243,201 @@ async function upstashFetch(cfg, path, init = {}) {
       });
       clearTimeout(timer);
       if (res.status >= 500 && attempt === 0) {
-        lastErr = new Error(`Upstash ${res.status}`);
+        lastErr = new Error(`Upstash HTTP ${res.status}`);
         continue;
       }
       return res;
     } catch (err) {
       clearTimeout(timer);
       lastErr = err;
-      if (attempt === 0) continue;
     }
   }
   throw lastErr || new Error('Upstash request failed');
 }
 
-/** Save JSON record under namespaced key with TTL and graceful fallback */
-export async function kvSetJson(key, value, ttlSeconds, route = 'kv') {
+export async function kvSetJson(key, value, ttlSec, route = '/api') {
   const serialized = JSON.stringify(value);
-  const ttl = Math.max(1, Math.round(ttlSeconds));
   const cfg = getUpstashConfig();
 
   if (cfg) {
     try {
-      const res = await upstashFetch(cfg, `/set/${encodeURIComponent(key)}?EX=${ttl}`, {
+      const res = await upstashFetch(cfg, `/set/${encodeURIComponent(key)}?EX=${Math.max(60, Math.floor(ttlSec))}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        headers: { 'Content-Type': 'text/plain' },
         body: serialized
       });
-      if (res.ok) return { backend: 'upstash', degraded: false };
-      logEvent('warn', route, 'storage_write_fallback', { status: res.status, keyPrefix: key.split(':').slice(0, 2).join(':') });
+      if (res.ok) {
+        return { backend: 'upstash', degraded: false };
+      }
+      throw new Error(`Upstash SET returned ${res.status}`);
     } catch (err) {
-      logEvent('warn', route, 'storage_write_error', { error: err instanceof Error ? err.message : 'unknown' });
+      logEvent('warn', route, 'storage_fallback_write', {
+        reason: err instanceof Error ? err.message : 'unknown'
+      });
     }
   }
 
   pruneMemoryKv();
-  memoryKv.set(key, { data: serialized, expiresAt: Date.now() + ttl * 1000 });
+  memoryKv.set(key, { value: serialized, expiresAt: Date.now() + ttlSec * 1000 });
   return { backend: 'memory', degraded: Boolean(cfg) };
 }
 
-/** Read JSON record under namespaced key with graceful fallback */
-export async function kvGetJson(key, route = 'kv') {
+export async function kvGetJson(key, route = '/api') {
   const cfg = getUpstashConfig();
 
   if (cfg) {
     try {
       const res = await upstashFetch(cfg, `/get/${encodeURIComponent(key)}`);
       if (res.ok) {
-        const json = await res.json();
-        if (json && typeof json.result === 'string') {
-          return { value: JSON.parse(json.result), backend: 'upstash', degraded: false };
+        const j = await res.json();
+        if (typeof j?.result === 'string') {
+          return { value: JSON.parse(j.result), backend: 'upstash', degraded: false };
         }
         return { value: null, backend: 'upstash', degraded: false };
       }
-      logEvent('warn', route, 'storage_read_fallback', { status: res.status });
+      throw new Error(`Upstash GET returned ${res.status}`);
     } catch (err) {
-      logEvent('warn', route, 'storage_read_error', { error: err instanceof Error ? err.message : 'unknown' });
+      logEvent('warn', route, 'storage_fallback_read', {
+        reason: err instanceof Error ? err.message : 'unknown'
+      });
     }
   }
 
-  pruneMemoryKv();
-  const hit = memoryKv.get(key);
-  if (!hit || hit.expiresAt <= Date.now()) {
-    if (hit) memoryKv.delete(key);
+  const entry = memoryKv.get(key);
+  if (!entry) return { value: null, backend: 'memory', degraded: Boolean(cfg) };
+  if (entry.expiresAt <= Date.now()) {
+    memoryKv.delete(key);
     return { value: null, backend: 'memory', degraded: Boolean(cfg) };
   }
-  return { value: JSON.parse(hit.data), backend: 'memory', degraded: Boolean(cfg) };
+  return { value: JSON.parse(entry.value), backend: 'memory', degraded: Boolean(cfg) };
 }
 
-/** Delete record from Upstash (if enabled) and memory fallback */
-export async function kvDelete(key, route = 'kv') {
+export async function kvDelete(key, route = '/api') {
   const cfg = getUpstashConfig();
-  let deleted = false;
+  let deletedFromUpstash = false;
+
   if (cfg) {
     try {
       const res = await upstashFetch(cfg, `/del/${encodeURIComponent(key)}`, { method: 'POST' });
-      deleted = res.ok;
+      if (res.ok) deletedFromUpstash = true;
     } catch (err) {
-      logEvent('warn', route, 'storage_delete_error', { error: err instanceof Error ? err.message : 'unknown' });
+      logEvent('warn', route, 'storage_fallback_delete', {
+        reason: err instanceof Error ? err.message : 'unknown'
+      });
     }
   }
-  pruneMemoryKv();
-  if (memoryKv.delete(key)) deleted = true;
-  return deleted;
+
+  const deletedFromMem = memoryKv.delete(key);
+  return { deleted: deletedFromUpstash || deletedFromMem };
 }
 
-/** Ping storage backend and measure roundtrip latency */
 export async function kvPing() {
   const cfg = getUpstashConfig();
-  const t0 = Date.now();
+  const startedAt = Date.now();
   if (!cfg) {
     pruneMemoryKv();
     return {
       configured: false,
       backend: 'memory',
       ok: true,
-      latencyMs: 0,
+      latencyMs: Date.now() - startedAt,
       memoryKeys: memoryKv.size
     };
   }
+
   try {
     const res = await upstashFetch(cfg, '/ping');
-    const latencyMs = Date.now() - t0;
+    const latencyMs = Date.now() - startedAt;
     if (!res.ok) {
       return { configured: true, backend: 'upstash', ok: false, latencyMs, error: `HTTP ${res.status}` };
     }
-    return { configured: true, backend: 'upstash', ok: true, latencyMs };
+    const j = await res.json();
+    return {
+      configured: true,
+      backend: 'upstash',
+      ok: j?.result === 'PONG',
+      latencyMs
+    };
   } catch (err) {
     return {
       configured: true,
       backend: 'upstash',
       ok: false,
-      latencyMs: Date.now() - t0,
-      error: err instanceof Error ? err.message : 'ping failed'
+      latencyMs: Date.now() - startedAt,
+      error: err instanceof Error ? err.message : 'Ping failed'
     };
   }
 }
 
-/** Fixed-window rate limiter using atomic Upstash INCR+EXPIRE or in-memory fallback */
-export async function checkRateLimit(req, res, bucket, { limit = 60, windowSec = 60 } = {}) {
-  const ipHash = getClientIpHash(req);
-  const slot = Math.floor(Date.now() / (windowSec * 1000));
-  const resetAtSec = (slot + 1) * windowSec;
+async function evalWindowLimit(scope, ipHash, limit, windowSec) {
+  const bucket = Math.floor(Date.now() / (windowSec * 1000));
+  const resetAtSec = (bucket + 1) * windowSec;
   const retryAfterSec = Math.max(1, resetAtSec - Math.floor(Date.now() / 1000));
-  const rlKey = `devready:rl:${bucket}:${ipHash}:${slot}`;
+  const rlKey = `devready:rl:${scope}:${ipHash}:${bucket}`;
 
-  let count = 1;
   const cfg = getUpstashConfig();
+  let count = 1;
+
   if (cfg) {
     try {
-      const incRes = await upstashFetch(cfg, `/incr/${encodeURIComponent(rlKey)}`, { method: 'POST' });
-      if (incRes.ok) {
-        const incJson = await incRes.json();
-        count = Number(incJson?.result) || 1;
+      const res = await upstashFetch(cfg, `/incr/${encodeURIComponent(rlKey)}`, { method: 'POST' });
+      if (res.ok) {
+        const j = await res.json();
+        count = Number(j?.result) || 1;
         if (count === 1) {
-          // Best-effort TTL on first increment
           upstashFetch(cfg, `/expire/${encodeURIComponent(rlKey)}/${windowSec + 5}`, { method: 'POST' }).catch(() => {});
         }
+      } else {
+        throw new Error(`Upstash INCR ${res.status}`);
       }
     } catch {
-      // Fall back to in-memory counter on transient Redis issue
       count = incrementMemoryWindow(rlKey, windowSec);
     }
   } else {
     count = incrementMemoryWindow(rlKey, windowSec);
   }
 
-  const remaining = Math.max(0, limit - count);
-  res.setHeader('X-RateLimit-Limit', String(limit));
-  res.setHeader('X-RateLimit-Remaining', String(remaining));
-  res.setHeader('X-RateLimit-Reset', String(resetAtSec));
+  return { count, limit, remaining: Math.max(0, limit - count), resetAtSec, retryAfterSec };
+}
 
-  if (count > limit) {
-    res.setHeader('Retry-After', String(retryAfterSec));
-    recordMetric('rate_limited', 1).catch(() => {});
-    return { allowed: false, count, limit, remaining: 0, retryAfterSec };
+/**
+ * Dual-window per-IP rate limiter (optional short burst window + sustained window)
+ * backed by Upstash Redis when configured, falling back to bounded in-memory counters.
+ */
+export async function checkRateLimit(req, res, scope, { limit, windowSec, burstLimit, burstWindowSec = 10 }) {
+  const ipHash = getClientIpHash(req);
+
+  // Check rapid bot burst first when configured
+  if (typeof burstLimit === 'number' && burstLimit > 0) {
+    const burst = await evalWindowLimit(`${scope}:burst`, ipHash, burstLimit, burstWindowSec);
+    if (burst.count > burst.limit) {
+      res.setHeader('X-RateLimit-Limit', String(burst.limit));
+      res.setHeader('X-RateLimit-Remaining', '0');
+      res.setHeader('X-RateLimit-Reset', String(burst.resetAtSec));
+      res.setHeader('Retry-After', String(burst.retryAfterSec));
+      recordMetric('rate_limited', 1).catch(() => {});
+      return { allowed: false, count: burst.count, limit: burst.limit, remaining: 0, retryAfterSec: burst.retryAfterSec, burst: true };
+    }
   }
-  return { allowed: true, count, limit, remaining, retryAfterSec };
+
+  const sustained = await evalWindowLimit(scope, ipHash, limit, windowSec);
+  res.setHeader('X-RateLimit-Limit', String(sustained.limit));
+  res.setHeader('X-RateLimit-Remaining', String(sustained.remaining));
+  res.setHeader('X-RateLimit-Reset', String(sustained.resetAtSec));
+
+  if (sustained.count > sustained.limit) {
+    res.setHeader('Retry-After', String(sustained.retryAfterSec));
+    recordMetric('rate_limited', 1).catch(() => {});
+    return { allowed: false, count: sustained.count, limit: sustained.limit, remaining: 0, retryAfterSec: sustained.retryAfterSec };
+  }
+  return { allowed: true, count: sustained.count, limit: sustained.limit, remaining: sustained.remaining, retryAfterSec: sustained.retryAfterSec };
 }
 
 function incrementMemoryWindow(key, windowSec) {
   const now = Date.now();
   const prev = memoryCounters.get(key);
   if (!prev || prev.expiresAt <= now) {
-    // Prune stale buckets
-    if (memoryCounters.size > 400) {
+    if (memoryCounters.size > 500) {
       for (const [k, v] of memoryCounters.entries()) {
         if (v.expiresAt <= now) memoryCounters.delete(k);
       }
@@ -335,10 +460,10 @@ const METRIC_NAMES = [
   'sync_updates',
   'oauth_logins',
   'rate_limited',
+  'bot_blocked',
   'errors'
 ];
 
-/** Increment operational counter (Upstash + local mirror) */
 export async function recordMetric(name, delta = 1) {
   if (!METRIC_NAMES.includes(name)) return;
   const memKey = `metric:${name}`;
@@ -360,7 +485,6 @@ export async function recordMetric(name, delta = 1) {
   }
 }
 
-/** Read aggregate usage metrics */
 export async function readMetrics() {
   const cfg = getUpstashConfig();
   const metrics = {};
@@ -390,17 +514,49 @@ export async function readMetrics() {
   return metrics;
 }
 
-/** Reset in-memory rate limits / KV (used exclusively by automated regression tests) */
 export function __resetRuntimeForTests() {
   memoryKv.clear();
   memoryCounters.clear();
 }
 
-export function applyCommonHeaders(res, { methods = 'GET, POST, OPTIONS', allowHeaders = 'Content-Type', requestId }) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+/**
+ * Apply security & route-scoped CORS headers.
+ * cors modes:
+ *   - 'strict' : only echo trusted DevReady origins (blocks third-party site cross-origin fetches)
+ *   - 'plugin' : allows trusted DevReady origins + Figma plugin sandboxed iframe (Origin: null)
+ *   - 'public' : wildcard '*' (for MCP Streamable HTTP IDE clients like Cursor / Claude Code)
+ */
+export function applyCommonHeaders(
+  res,
+  { req = null, cors = 'strict', methods = 'GET, POST, OPTIONS', allowHeaders = 'Content-Type', requestId }
+) {
+  const origin = typeof req?.headers?.origin === 'string' ? req.headers.origin.trim() : '';
+
+  if (cors === 'public') {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+  } else if (cors === 'plugin') {
+    if (origin === 'null') {
+      // Figma plugin ui.html runs inside a sandboxed iframe with Origin: null
+      res.setHeader('Access-Control-Allow-Origin', 'null');
+      res.setHeader('Vary', 'Origin');
+    } else if (isTrustedOrigin(origin, req)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+    } else if (!origin) {
+      res.setHeader('Access-Control-Allow-Origin', 'https://devready-studio.vercel.app');
+    }
+  } else {
+    // strict
+    if (isTrustedOrigin(origin, req)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+    }
+  }
+
   res.setHeader('Access-Control-Allow-Methods', methods);
   res.setHeader('Access-Control-Allow-Headers', allowHeaders);
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
   if (requestId) res.setHeader('X-Request-Id', requestId);
 }

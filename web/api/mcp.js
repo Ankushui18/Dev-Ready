@@ -10,6 +10,7 @@
 import crypto from 'node:crypto';
 import {
   applyCommonHeaders,
+  checkBotGuard,
   checkRateLimit,
   generateRequestId,
   hashSecret,
@@ -260,15 +261,20 @@ function executeMcpTool(record, toolName, args = {}) {
 }
 
 function getOrigin(req) {
-  const proto = req.headers?.['x-forwarded-proto'] || 'https';
-  const host = req.headers?.['x-forwarded-host'] || req.headers?.host || 'devready-studio.vercel.app';
-  return `${proto}://${host}`;
+  const proto = req.headers?.['x-forwarded-proto'] === 'http' ? 'http' : 'https';
+  const rawHost = String(req.headers?.['x-forwarded-host'] || req.headers?.host || 'devready-studio.vercel.app')
+    .split(',')[0]
+    .trim();
+  const safeHost = /^[a-zA-Z0-9.-]+(?::\d{2,5})?$/.test(rawHost) ? rawHost : 'devready-studio.vercel.app';
+  return `${proto}://${safeHost}`;
 }
 
 export default async function handler(req, res) {
   const requestId = generateRequestId();
   const startedAt = Date.now();
   applyCommonHeaders(res, {
+    req,
+    cors: 'public',
     methods: 'GET, POST, DELETE, OPTIONS',
     allowHeaders: 'Content-Type, Accept, Authorization, Mcp-Session-Id',
     requestId
@@ -278,7 +284,19 @@ export default async function handler(req, res) {
     return res.status(204).end();
   }
 
-  const rl = await checkRateLimit(req, res, `mcp:${req.method}`, { limit: 180, windowSec: 60 });
+  const guard = checkBotGuard(req, { requireJsonOnWrite: true });
+  if (!guard.ok) {
+    recordMetric('bot_blocked', 1).catch(() => {});
+    logEvent('warn', '/api/mcp', 'bot_blocked', { requestId, reason: guard.reason });
+    return res.status(guard.status).json({ error: guard.error, requestId });
+  }
+
+  const rl = await checkRateLimit(req, res, `mcp:${req.method}`, {
+    limit: 180,
+    windowSec: 60,
+    burstLimit: 40,
+    burstWindowSec: 10
+  });
   if (!rl.allowed) {
     logEvent('warn', '/api/mcp', 'rate_limited', { requestId, method: req.method });
     return res.status(429).json({

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo } from 'react';
 import type { DevReadyBundle, InspectLayer } from '../types';
 import { ensureGoogleFontsLoaded } from '../lib/googleFonts';
+import { sanitizeSvg } from '../lib/transfer';
 
 interface ArtboardVectorViewProps {
   bundle: DevReadyBundle;
@@ -198,7 +199,7 @@ const ArtboardVectorViewInner: React.FC<ArtboardVectorViewProps> = ({
             key={node.id}
             className="vector-svg-host"
             style={{ ...style, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-            dangerouslySetInnerHTML={{ __html: node.svg }}
+            dangerouslySetInnerHTML={{ __html: sanitizeSvg(node.svg) || '' }}
           />
         );
       }
