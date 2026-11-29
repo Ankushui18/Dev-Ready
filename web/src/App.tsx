@@ -102,6 +102,7 @@ export const App: React.FC = () => {
   const [importTab, setImportTab] = useState<ImportTab>('figma-url');
   const [importInitialUrl, setImportInitialUrl] = useState('');
   const [syncingFigma, setSyncingFigma] = useState(false);
+  const [quickImporting, setQuickImporting] = useState(false);
   const [showShare, setShowShare] = useState(false);
   const [compareHistoryId, setCompareHistoryId] = useState<string | null>(null);
   const [showCompareChanges, setShowCompareChanges] = useState(false);
@@ -493,6 +494,58 @@ export const App: React.FC = () => {
     notify(`Imported ${bundles.length} frames from Figma`);
   };
 
+  const handleQuickImportUrl = async (rawUrl: string) => {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) {
+      openImportModal('figma-url');
+      return;
+    }
+
+    // 1. DevReady share URL (#b=... or ?s=...) -> open directly!
+    if (/[#&]b=|[?&]s=/.test(trimmed)) {
+      setQuickImporting(true);
+      try {
+        const bundle = await decodeClipboardOrJson(trimmed);
+        await upsertScreen(bundle, `Opened "${bundle.name}"`);
+      } catch (e) {
+        notify(e instanceof Error ? e.message : 'Could not load share link');
+      } finally {
+        setQuickImporting(false);
+      }
+      return;
+    }
+
+    // 2. Figma URL with node-id + saved token -> 1-step direct import!
+    const parsed = parseFigmaUrl(trimmed);
+    let token = '';
+    try {
+      token = localStorage.getItem(FIGMA_PAT_STORAGE_KEY) || '';
+    } catch {
+      token = '';
+    }
+    if (parsed?.nodeId && token) {
+      setQuickImporting(true);
+      try {
+        const bundle = await fetchFigmaBundle({
+          fileKey: parsed.fileKey,
+          nodeId: parsed.nodeId,
+          canonicalUrl: parsed.canonicalUrl,
+          token
+        });
+        await upsertScreen(bundle, `Imported "${bundle.name}" from Figma`);
+      } catch (e) {
+        notify(e instanceof Error ? e.message : 'Could not import Figma frame');
+        openImportModal('figma-url', trimmed);
+      } finally {
+        setQuickImporting(false);
+      }
+      return;
+    }
+
+    // 3. Otherwise pre-fill TransferModal with the exact URL (frame picker or token setup)
+    openImportModal('figma-url', trimmed);
+  };
+
   const handleSyncFromFigma = async () => {
     if (!activeScreen.figmaUrl || syncingFigma) return;
     const parsed = parseFigmaUrl(activeScreen.figmaUrl);
@@ -689,6 +742,9 @@ export const App: React.FC = () => {
           onStatusChange={handleStatusChange}
           onDeleteScreen={handleDeleteScreen}
           onOpenImport={openImportModal}
+          onQuickImportUrl={handleQuickImportUrl}
+          quickImporting={quickImporting}
+          onNotify={notify}
           onToggleTheme={() => setTheme(t => (t === 'dark' ? 'light' : 'dark'))}
           onOpenCmdK={() => setShowCmdK(true)}
           onOpenShortcuts={() => setShowShortcuts(true)}

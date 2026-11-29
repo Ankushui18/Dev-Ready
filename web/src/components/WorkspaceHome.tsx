@@ -8,12 +8,15 @@ import {
   Clock,
   Code2,
   Copy,
+  Download,
+  Figma,
   Folder,
   FolderInput,
   Keyboard,
   LayoutGrid,
   Link2,
   List,
+  Loader2,
   Moon,
   Pencil,
   Plug,
@@ -50,7 +53,10 @@ interface WorkspaceHomeProps {
   onRenameScreen: (id: string, name: string) => void;
   onStatusChange: (id: string, status: ScreenStatus) => void;
   onDeleteScreen: (id: string) => void;
-  onOpenImport: (tab?: ImportTab) => void;
+  onOpenImport: (tab?: ImportTab, initialUrl?: string) => void;
+  onQuickImportUrl: (rawUrl: string) => Promise<void> | void;
+  quickImporting?: boolean;
+  onNotify: (msg: string) => void;
   onToggleTheme: () => void;
   onOpenCmdK: () => void;
   onOpenShortcuts: () => void;
@@ -112,6 +118,9 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
   onStatusChange,
   onDeleteScreen,
   onOpenImport,
+  onQuickImportUrl,
+  quickImporting,
+  onNotify,
   onToggleTheme,
   onOpenCmdK,
   onOpenShortcuts
@@ -126,6 +135,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [heroUrl, setHeroUrl] = useState('');
 
   const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
 
@@ -691,59 +701,96 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
         </header>
 
         <div className="ws-scroll">
-          {/* Quick-Start Import Strip */}
+          {/* Zero-Friction Instant Import Hero Bar */}
           {(section === 'recents' || section === 'imports') && !query && (
-            <section className="ws-quickstart" aria-label="Import from Figma">
-              <button
-                type="button"
-                className="ws-quick-card"
-                onClick={() => onOpenImport('figma-url')}
-              >
-                <div className="ws-quick-ic blue">
-                  <Link2 size={15} />
-                </div>
-                <div className="ws-quick-body">
-                  <div className="ws-quick-title">Import via Figma URL</div>
-                  <div className="ws-quick-sub">
-                    Single frame or multi-frame batch — no plugin needed
+            <section className="ws-hero-bar" aria-label="Quick import from Figma">
+              <div className="ws-hero-top">
+                <div className="ws-hero-copy">
+                  <div className="ws-hero-title">Inspect any Figma design free — no Dev Mode seat required</div>
+                  <div className="ws-hero-sub">
+                    Local-first privacy · 12 code targets · Tailwind v4 tokens · AI/MCP prompts
                   </div>
                 </div>
-                <ArrowRight size={13} className="ws-quick-arrow" />
-              </button>
+              </div>
 
-              <button
-                type="button"
-                className="ws-quick-card"
-                onClick={() => onOpenImport('plugin')}
+              <form
+                className="ws-hero-form"
+                onSubmit={e => {
+                  e.preventDefault();
+                  const trimmed = heroUrl.trim();
+                  if (!trimmed) {
+                    onOpenImport('figma-url');
+                    return;
+                  }
+                  onQuickImportUrl(trimmed);
+                }}
               >
-                <div className="ws-quick-ic green">
-                  <Plug size={15} />
+                <div className="ws-hero-input-wrap">
+                  <Figma size={14} className="ws-hero-ic" />
+                  <input
+                    type="url"
+                    value={heroUrl}
+                    onChange={e => setHeroUrl(e.target.value)}
+                    placeholder="Paste a Figma design URL (figma.com/design/…) or DevReady share link…"
+                    aria-label="Figma design URL or DevReady share link"
+                    disabled={quickImporting}
+                  />
+                  {heroUrl && !quickImporting && (
+                    <button
+                      type="button"
+                      className="ws-search-clear"
+                      onClick={() => setHeroUrl('')}
+                      aria-label="Clear URL"
+                    >
+                      <X size={11} />
+                    </button>
+                  )}
                 </div>
-                <div className="ws-quick-body">
-                  <div className="ws-quick-title">Figma Bridge Plugin (.zip)</div>
-                  <div className="ws-quick-sub">
-                    1-click download · live sync with 2× PNG &amp; variables
-                  </div>
-                </div>
-                <ArrowRight size={13} className="ws-quick-arrow" />
-              </button>
+                <button type="submit" className="ws-hero-submit" disabled={quickImporting}>
+                  {quickImporting ? (
+                    <>
+                      <Loader2 size={13} className="spin" />
+                      <span>Importing…</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>Inspect</span>
+                      <ArrowRight size={13} />
+                    </>
+                  )}
+                </button>
+              </form>
 
-              <button
-                type="button"
-                className="ws-quick-card"
-                onClick={() => onOpenImport('file')}
-              >
-                <div className="ws-quick-ic purple">
-                  <Upload size={15} />
-                </div>
-                <div className="ws-quick-body">
-                  <div className="ws-quick-title">Drop .devready.json or Paste</div>
-                  <div className="ws-quick-sub">
-                    Drag a file anywhere here or press {fmtMod('V')}
-                  </div>
-                </div>
-                <ArrowRight size={13} className="ws-quick-arrow" />
-              </button>
+              <div className="ws-hero-pills">
+                <button
+                  type="button"
+                  className="ws-hero-pill"
+                  onClick={async () => {
+                    const mod = await import('../lib/pluginZip');
+                    mod.downloadBridgePluginZip();
+                    onNotify('Downloaded devready-figma-bridge-plugin.zip');
+                  }}
+                >
+                  <Download size={12} />
+                  <span>Download Figma Bridge Plugin (.zip)</span>
+                </button>
+                <button
+                  type="button"
+                  className="ws-hero-pill"
+                  onClick={() => onOpenImport('file')}
+                >
+                  <Upload size={12} />
+                  <span>Upload .devready.json</span>
+                </button>
+                <button
+                  type="button"
+                  className="ws-hero-pill"
+                  onClick={() => onOpenImport('paste')}
+                >
+                  <ClipboardPaste size={12} />
+                  <span>Paste bundle ({fmtMod('V')})</span>
+                </button>
+              </div>
             </section>
           )}
 
