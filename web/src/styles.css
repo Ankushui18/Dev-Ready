@@ -8928,6 +8928,81 @@ button:focus-visible,
   color: #ffffff;
 }
 
+/* Security & Privacy Trust Modal */
+.fig-modal.trust-modal {
+  max-width: 580px;
+  width: min(94vw, 580px);
+}
+.trust-head-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.trust-head-ic {
+  color: var(--dev-green);
+}
+.trust-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.trust-intro {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-2);
+}
+.trust-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.trust-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border);
+}
+.trust-card-ic {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: var(--blue-soft);
+  color: var(--blue);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.trust-card-copy {
+  min-width: 0;
+}
+.trust-card-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-1);
+  margin-bottom: 2px;
+}
+.trust-card-desc {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+.trust-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 10.5px;
+  color: var(--text-3);
+  flex-wrap: wrap;
+}
+
 
 
 
