@@ -69,6 +69,118 @@ function escapeHtml(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
+/**
+ * Svelte and Vue compile templates as expression languages: a bare `{` inside markup text becomes a
+ * mustache and the whole file fails to build. Design copy legitimately contains braces (e.g.
+ * "{ }" placeholders, JSON snippets), so HTML-family emitters escape them as character references.
+ */
+function escapeMarkupText(str: string, templateSafe: boolean): string {
+  const base = escapeHtml(str);
+  return templateSafe ? base.replace(/\{/g, '&#123;').replace(/\}/g, '&#125;') : base;
+}
+
+const MAX_INLINE_SVG_CHARS = 20000;
+
+const JSX_SVG_ATTRS: Record<string, string> = {
+  'stroke-width': 'strokeWidth',
+  'stroke-linecap': 'strokeLinecap',
+  'stroke-linejoin': 'strokeLinejoin',
+  'stroke-dasharray': 'strokeDasharray',
+  'stroke-dashoffset': 'strokeDashoffset',
+  'stroke-miterlimit': 'strokeMiterlimit',
+  'stroke-opacity': 'strokeOpacity',
+  'fill-opacity': 'fillOpacity',
+  'fill-rule': 'fillRule',
+  'clip-rule': 'clipRule',
+  'clip-path': 'clipPath',
+  'color-interpolation-filters': 'colorInterpolationFilters',
+  'flood-color': 'floodColor',
+  'flood-opacity': 'floodOpacity',
+  'stop-color': 'stopColor',
+  'stop-opacity': 'stopOpacity',
+  'font-family': 'fontFamily',
+  'font-size': 'fontSize',
+  'font-weight': 'fontWeight',
+  'letter-spacing': 'letterSpacing',
+  'text-anchor': 'textAnchor',
+  'dominant-baseline': 'dominantBaseline',
+  'paint-order': 'paintOrder',
+  'shape-rendering': 'shapeRendering',
+  'vector-effect': 'vectorEffect',
+  'preserveaspectratio': 'preserveAspectRatio',
+  'viewbox': 'viewBox',
+  class: 'className'
+};
+
+/**
+ * Turns a layer's exported SVG into inline markup for the copied component. Figma hands the icon
+ * over as a vector layer, so emitting an empty <div> with a comment throws the artwork away —
+ * the component renders as a blank box. Sizing is normalised to 100% so the CSS box drives it.
+ */
+function inlineSvgMarkup(svg: string | undefined, jsx: boolean): string | null {
+  const clean = svg ? sanitizeSvg(svg) || '' : '';
+  if (!clean || clean.length > MAX_INLINE_SVG_CHARS) return null;
+  const tagMatch = clean.match(/<svg\b[^>]*>/i);
+  if (!tagMatch) return null;
+  const attrs = tagMatch[0]
+    .replace(/^<svg\s*/i, ' ')
+    .replace(/\/?>\s*$/, ' ')
+    // Figma's own ids/classes/styles and fixed pixel sizes must not leak into a reusable
+    // component: the CSS box plus viewBox/preserveAspectRatio drive the painted size.
+    .replace(/\s(id|class|style|width|height|xmlns(?::[a-z]+)?)\s*=\s*("[^"]*"|'[^']*')/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const opening = `<svg${attrs ? ` ${attrs}` : ''} width="100%" height="100%" focusable="false">`;
+  let body = clean.replace(/<svg\b[^>]*>/i, opening);
+  if (jsx) {
+    body = body.replace(/\s([a-zA-Z][a-zA-Z0-9:._-]*)\s*=/g, (full, attr: string) => {
+      const mapped = JSX_SVG_ATTRS[attr.toLowerCase()];
+      return mapped ? ` ${mapped}=` : full;
+    });
+  }
+  return body;
+}
+
+/** A freeform frame anchors its absolutely-positioned children — same rule Figma Dev Mode follows. */
+function hasAbsoluteChildren(layer: InspectLayer): boolean {
+  return !layer.autoLayout && (layer.children || []).some(c => c.visible !== false);
+}
+
+/** border-box only matters when the box paints padding or a border on top of its fixed size. */
+function needsBorderBox(layer: InspectLayer): boolean {
+  const al = layer.autoLayout;
+  return Boolean(
+    (al && (al.paddingTop || al.paddingRight || al.paddingBottom || al.paddingLeft)) ||
+      layer.strokes?.[0] ||
+      layer.imageUrl
+  );
+}
+
+/** Inlineable image/pattern fill (kept small so the code panel never drowns in base64). */
+function imageLayerUrl(layer: InspectLayer, limit = 40000): string | null {
+  const url = layer.imageUrl;
+  if (!url || typeof url !== 'string') return null;
+  if (!/^(https?:\/\/|data:image\/)/i.test(url)) return null;
+  if (url.includes('"') || url.includes("'") || url.includes(')')) return null;
+  if (url.length > limit) return null;
+  return url;
+}
+
+/**
+ * Scoped UA reset for a copied component — Figma has no default margins and every box is
+ * border-box, so without this a pasted component arrives with 8px heading gaps and oversized
+ * padded containers. `:where()` keeps it at zero specificity so the developer can still override.
+ */
+export function scopedComponentReset(rootClass: string): string {
+  const s = `.${rootClass}`;
+  return [
+    '/* Scoped reset — Figma has no default UA margins and paints border-box */',
+    `${s}, ${s} > * { box-sizing: border-box; }`,
+    `${s} :where(h1, h2, h3, h4, h5, h6, p, ul, ol, li, figure) { margin: 0; padding: 0; }`,
+    `${s} :where(img, svg) { display: block; }`
+  ].join('\n');
+}
+
 function primaryFillCss(layer: InspectLayer): string | null {
   const f = layer.fills?.[0];
   if (!f) return null;
@@ -96,8 +208,37 @@ function shadowCss(layer: InspectLayer): string | null {
     .join(', ');
 }
 
-export function layerToCssMap(layer: InspectLayer, unit: UnitMode): Array<[string, string]> {
+export function layerToCssMap(
+  layer: InspectLayer,
+  unit: UnitMode,
+  opts?: {
+    parent?: InspectLayer | null;
+    skipBoxSizing?: boolean;
+    uaReset?: boolean;
+    tag?: string;
+  }
+): Array<[string, string]> {
+  const parent = opts?.parent ?? null;
   const props: Array<[string, string]> = [];
+  const tag = opts?.tag ?? semanticTag(layer);
+  // Component-scoped styles must fix the UA defaults themselves: a pasted <h2>/<p> arrives with
+  // browser margins and a <button> with padding, a grey gradient and a border Figma never had.
+  // The multi-node HTML target skips these because it ships one scoped reset instead.
+  if (opts?.uaReset === false) {
+    /* reset handled by the scoped stylesheet */
+  } else if (tag === 'button') {
+    props.push(
+      ['margin', '0'],
+      ['padding', '0'],
+      ['border', '0'],
+      ['background', 'none'],
+      ['font', 'inherit'],
+      ['cursor', 'pointer']
+    );
+  } else if (layer.type === 'TEXT' && /^h[1-6]$|^p$/.test(tag)) {
+    props.push(['margin', '0']);
+  }
+  if (needsBorderBox(layer) && !opts?.skipBoxSizing) props.push(['box-sizing', 'border-box']);
   if (layer.autoLayout) {
     const al = layer.autoLayout;
     props.push(['display', 'flex']);
@@ -122,11 +263,30 @@ export function layerToCssMap(layer: InspectLayer, unit: UnitMode): Array<[strin
   props.push(['width', formatUnit(layer.width, unit)]);
   if (layer.type !== 'TEXT') props.push(['height', formatUnit(layer.height, unit)]);
 
+  // Freeform frames keep their Figma geometry: a child of a frame without auto-layout has to be
+  // positioned absolutely or the whole exported page collapses into a vertical stack.
+  if (parent && !parent.autoLayout) {
+    props.push(['position', 'absolute']);
+    const dx = Math.round((layer.x - parent.x) * 100) / 100;
+    const dy = Math.round((layer.y - parent.y) * 100) / 100;
+    if (dx !== 0) props.push(['left', formatUnit(dx, unit)]);
+    if (dy !== 0) props.push(['top', formatUnit(dy, unit)]);
+  } else {
+    if (parent?.autoLayout) props.push(['flex-shrink', '0']);
+    if (hasAbsoluteChildren(layer)) props.push(['position', 'relative']);
+  }
+
   const fill = primaryFillCss(layer);
   if (fill) {
     if (layer.type === 'TEXT') props.push(['color', fill]);
     else if (fill.startsWith('linear-gradient')) props.push(['background', fill]);
     else props.push(['background-color', fill]);
+  }
+  const layerImageUrl = imageLayerUrl(layer);
+  if (layerImageUrl && layer.type !== 'TEXT') {
+    props.push(['background-image', `url("${layerImageUrl}")`]);
+    props.push(['background-size', 'cover']);
+    props.push(['background-position', 'center']);
   }
 
   if (layer.strokes?.[0] && !layer.svg) {
@@ -136,7 +296,9 @@ export function layerToCssMap(layer: InspectLayer, unit: UnitMode): Array<[strin
     props.push(['border', `${formatUnit(s.width, unit)} ${s.dash ? 'dashed' : 'solid'} ${s.color}`]);
   }
 
-  if (layer.radius !== undefined && layer.radius !== 0) {
+  if (layer.type === 'ELLIPSE' && layer.radius === undefined) {
+    props.push(['border-radius', '50%']);
+  } else if (layer.radius !== undefined && layer.radius !== 0) {
     props.push(['border-radius', formatRadius(layer.radius, unit)]);
   }
 
@@ -225,7 +387,11 @@ function twRadius(r: number): string {
   return map[Math.round(r)] ?? `rounded-[${Math.round(r)}px]`;
 }
 
-export function layerToTailwind(layer: InspectLayer): string {
+export function layerToTailwind(
+  layer: InspectLayer,
+  opts?: { parent?: InspectLayer | null }
+): string {
+  const parent = opts?.parent ?? null;
   const cls: string[] = [];
   if (layer.autoLayout) {
     const al = layer.autoLayout;
@@ -257,9 +423,29 @@ export function layerToTailwind(layer: InspectLayer): string {
     }
   }
 
-  // Only emit explicit width/height when meaningful (skip fixed width on single-line text labels)
+  // Only emit explicit width/height when meaningful (skip fixed height on auto-growing text)
   if (layer.type !== 'TEXT') {
     cls.push(`w-[${Math.round(layer.width)}px]`, `h-[${Math.round(layer.height)}px]`);
+  } else {
+    // Fixed text width decides where the label wraps/centres — dropping it changes the layout.
+    cls.push(`w-[${Math.round(layer.width)}px]`);
+  }
+
+  // Freeform frames keep their Figma geometry, exactly like the CSS target does.
+  if (parent && !parent.autoLayout) {
+    cls.push(
+      'absolute',
+      `left-[${Math.round(layer.x - parent.x)}px]`,
+      `top-[${Math.round(layer.y - parent.y)}px]`
+    );
+  } else {
+    if (parent?.autoLayout) cls.push('shrink-0');
+    if (hasAbsoluteChildren(layer)) cls.push('relative');
+  }
+
+  const layerImageUrl = imageLayerUrl(layer, 300);
+  if (layerImageUrl && layer.type !== 'TEXT' && /^https:\/\//i.test(layerImageUrl)) {
+    cls.push(`bg-[url('${layerImageUrl}')]`, 'bg-cover', 'bg-center');
   }
 
   const fill = layer.fills?.[0];
@@ -277,7 +463,9 @@ export function layerToTailwind(layer: InspectLayer): string {
     cls.push(twColorToken(s.color, 'border'));
   }
 
-  if (typeof layer.radius === 'number' && layer.radius > 0) {
+  if (layer.type === 'ELLIPSE' && layer.radius === undefined) {
+    cls.push('rounded-full');
+  } else if (typeof layer.radius === 'number' && layer.radius > 0) {
     cls.push(twRadius(layer.radius));
   } else if (Array.isArray(layer.radius) && layer.radius.some(v => v > 0)) {
     const [tl, tr, br, bl] = layer.radius;
@@ -339,66 +527,335 @@ function semanticTag(layer: InspectLayer): string {
   return 'div';
 }
 
-function renderJsxTree(
+const NUMERIC_TEXT_RE = /^[+\-−€$£¥₹]?\s?[\d.,\s]+\s?(%|x|k|m|bn)?$/i;
+
+/**
+ * Assigns one semantic HTML tag per node the way a hand-written component would: a single page
+ * title, `h3` for section headings, `p` for prose, and inline `span`s everywhere else. Promoting
+ * every ≥20px text to a heading (the old rule) produced screens with four `<h2>`s and turned KPI
+ * numbers into headings, which reads as garbage to a screen reader and to a search crawler.
+ */
+function assignSemanticTags(root: InspectLayer, rootWidth: number): Map<string, string> {
+  const tags = new Map<string, string>();
+  let usedTitle = false;
+
+  const walk = (layer: InspectLayer, path: string, parent: InspectLayer | null) => {
+    if (layer.type !== 'TEXT') {
+      tags.set(path, semanticTag(layer));
+    } else {
+      const text = (layer.text || '').trim();
+      const words = text.split(/\s+/).filter(Boolean);
+      const size = layer.typography?.fontSize || 14;
+      // A label inside a <button> or <a> has to stay inline or it breaks the control's layout.
+      const hostTag = parent ? semanticTag(parent) : 'div';
+      const inlineHost = hostTag === 'button' || hostTag === 'a';
+      // The lead text of a block = first direct TEXT child that is also the largest non-numeric one.
+      const siblings = (parent?.children || []).filter(
+        c => c.type === 'TEXT' && !NUMERIC_TEXT_RE.test((c.text || '').trim())
+      );
+      const maxSize = siblings.reduce((m, c) => Math.max(m, c.typography?.fontSize || 14), 0);
+      const isLead = siblings[0]?.id === layer.id && size === maxSize && size >= 18;
+
+      let tag = 'span';
+      if (!inlineHost && !NUMERIC_TEXT_RE.test(text)) {
+        if (isLead && words.length <= 10 && !usedTitle) {
+          usedTitle = true;
+          tag = rootWidth >= 900 ? 'h1' : 'h2';
+        } else if (size >= 20) tag = 'h3';
+        else if (words.length > 12 || text.length > 55) tag = 'p';
+      }
+      tags.set(path, tag);
+    }
+    layer.children?.slice(0, 24).forEach((c, i) => walk(c, `${path}/${i}`, layer));
+  };
+
+  walk(root, '0', null);
+  return tags;
+}
+
+interface TreeOpts {
+  /** 'jsx' emits React/JSX (self-closing tags allowed); 'html' emits markup a browser/HTML parser must accept. */
+  mode: 'jsx' | 'html';
+  useTw: boolean;
+  unit: UnitMode;
+  classes?: Map<string, string>;
+  /** One semantic tag per node path, see assignSemanticTags(). */
+  tags?: Map<string, string>;
+  /** Skip per-rule box-sizing because the stylesheet carries a scoped reset instead. */
+  skipBoxSizing?: boolean;
+}
+
+function renderTree(
   layer: InspectLayer,
-  depth: number,
-  useTw: boolean,
+  opts: TreeOpts,
+  depth = 0,
   path = '0',
-  classes?: Map<string, string>
+  parent: InspectLayer | null = null
 ): string {
   const indent = '  '.repeat(depth);
-  const tag = semanticTag(layer);
+  const html = opts.mode === 'html';
+  const tag = opts.tags?.get(path) ?? semanticTag(layer);
   const typeAttr = tag === 'button' ? ' type="button"' : '';
-
-  const attr = useTw
-    ? `className="${layerToTailwind(layer)}"`
-    : `className="${classes?.get(path) ?? toKebab(layer.name)}"`;
+  const clsAttrName = html ? 'class' : 'className';
+  const attr = opts.useTw
+    ? `${clsAttrName}="${layerToTailwind(layer, { parent })}"`
+    : `${clsAttrName}="${classForNode(opts.classes, path, layer.name)}"`;
 
   if (layer.type === 'TEXT') {
-    return `${indent}<${tag} ${attr}>${escapeHtml(layer.text || layer.name)}</${tag}>`;
+    return `${indent}<${tag} ${attr}>${escapeMarkupText(layer.text || layer.name, html)}</${tag}>`;
   }
+
   if (layer.svg) {
-    return `${indent}<div ${attr} aria-label="${escapeHtml(layer.name)}">\n${indent}  {/* SVG icon: ${layer.name} (${Math.round(layer.width)}×${Math.round(layer.height)}) */}\n${indent}</div>`;
+    const inline = inlineSvgMarkup(layer.svg, !html);
+    const label = `aria-label="${escapeMarkupText(layer.name, html)}"`;
+    if (!inline) {
+      const note = `SVG icon: ${layer.name} (${Math.round(layer.width)}×${Math.round(layer.height)}) — copy the artwork from the Assets tab`;
+      const stub = html ? `<!-- ${note} -->` : `{/* ${note} */}`;
+      return `${indent}<${tag} ${attr} role="img" ${label}>\n${indent}  ${stub}\n${indent}</${tag}>`;
+    }
+    return `${indent}<${tag} ${attr} role="img" ${label}>\n${indent}  ${inline}\n${indent}</${tag}>`;
   }
-  if (!layer.children || layer.children.length === 0) {
+
+  const kids = (layer.children || []).slice(0, 24);
+  if (kids.length === 0) {
+    // `<div />` is only valid in JSX: HTML5 has no self-closing syntax for non-void elements, so a
+    // pasted component would keep the element open and swallow every sibling after it.
+    if (html) return `${indent}<${tag}${typeAttr} ${attr}></${tag}>`;
     return `${indent}<${tag}${typeAttr} ${attr} />`;
   }
-  const kids = layer.children
-    .slice(0, 24)
-    .map((c, i) => renderJsxTree(c, depth + 1, useTw, `${path}/${i}`, classes))
+  const inner = kids
+    .map((c, i) => renderTree(c, opts, depth + 1, `${path}/${i}`, layer))
     .join('\n');
-  return `${indent}<${tag}${typeAttr} ${attr}>\n${kids}\n${indent}</${tag}>`;
+  return `${indent}<${tag}${typeAttr} ${attr}>\n${inner}\n${indent}</${tag}>`;
+}
+
+/** Resolves the class name assigned to a node by the shared assignClassNames() pass. */
+function classForNode(classes: Map<string, string> | undefined, path: string, name: string): string {
+  return classes?.get(path) ?? toKebab(name);
 }
 
 function collectCssRules(
   layer: InspectLayer,
-  unit: UnitMode,
+  opts: {
+    unit: UnitMode;
+    classes: Map<string, string>;
+    tags?: Map<string, string>;
+    skipBoxSizing?: boolean;
+    uaReset?: boolean;
+  },
   out: string[],
-  classes: Map<string, string>,
-  path = '0'
+  path = '0',
+  parent: InspectLayer | null = null
 ) {
-  const cls = classes.get(path) ?? toKebab(layer.name);
+  const cls = classForNode(opts.classes, path, layer.name);
 
-  const props = layerToCssMap(layer, unit)
+  const props = layerToCssMap(layer, opts.unit, {
+    parent,
+    skipBoxSizing: opts.skipBoxSizing,
+    uaReset: opts.uaReset,
+    tag: opts.tags?.get(path)
+  })
     .map(([k, v]) => `  ${k}: ${v};`)
     .join('\n');
   out.push(`.${cls} {\n${props}\n}`);
-  layer.children?.slice(0, 24).forEach((c, i) => collectCssRules(c, unit, out, classes, `${path}/${i}`));
+  layer.children?.slice(0, 24).forEach((c, i) => collectCssRules(c, opts, out, `${path}/${i}`, layer));
 }
 
-/** Builds the markup + scoped stylesheet pair for every CSS-class code target in one shared pass. */
+/** Builds the markup + stylesheet pair for every CSS-class code target in one shared pass. */
 function renderMarkupWithCss(
   layer: InspectLayer,
   unit: UnitMode,
-  indentDepth: number
-): { markup: string; css: string } {
+  indentDepth: number,
+  mode: 'jsx' | 'html',
+  scopedReset = false
+): { markup: string; css: string; rootClass: string } {
   const classes = assignClassNames(layer);
+  const tags = assignSemanticTags(layer, layer.width);
+  const rootClass = classes.get('0') ?? toKebab(layer.name);
+  // Only a plain HTML document gets the global reset: component SFCs scope their styles, so
+  // `.root *` selectors never match and Vue/Svelte report them as dead CSS. Those targets fix UA
+  // defaults node by node instead.
   const cssRules: string[] = [];
-  collectCssRules(layer, unit, cssRules, classes);
+  collectCssRules(layer, { unit, classes, tags, skipBoxSizing: scopedReset, uaReset: !scopedReset }, cssRules);
   return {
-    markup: renderJsxTree(layer, indentDepth, false, '0', classes),
-    css: cssRules.join('\n\n')
+    markup: renderTree(layer, { mode, useTw: false, unit, classes, tags }, indentDepth, '0', null),
+    css: scopedReset
+      ? [scopedComponentReset(rootClass), cssRules.join('\n\n')].join('\n\n')
+      : cssRules.join('\n\n'),
+    rootClass
   };
+}
+
+/** JSX (React) tree for the Tailwind / React+CSS targets. */
+function jsxTree(layer: InspectLayer, unit: UnitMode, useTw: boolean, depth: number): string {
+  return renderTree(layer, { mode: 'jsx', useTw, unit, tags: assignSemanticTags(layer, layer.width) }, depth);
+}
+
+function reactCssComponent(compName: string, markup: string): string {
+  return `import './${compName}.css';\n\nexport function ${compName}() {\n  return (\n${markup}\n  );\n}`;
+}
+
+export interface GeneratedCodeFile {
+  name: string;
+  code: string;
+}
+
+/**
+ * The same code as generateCode(), but split into the files a project actually needs.
+ * The Code panel can show one readable blob; a downloaded component cannot — a .tsx file with a
+ * stylesheet appended to it is a syntax error the moment it is compiled.
+ */
+export function generateCodeFiles(
+  layer: InspectLayer,
+  target: CodeTarget,
+  unit: UnitMode,
+  componentName?: string
+): GeneratedCodeFile[] {
+  const compName = componentName || toPascal(layer.componentName || layer.name);
+  if (target === 'react-css') {
+    const { markup, css } = renderMarkupWithCss(layer, unit, 2, 'jsx', false);
+    return [
+      { name: `${compName}.tsx`, code: `${reactCssComponent(compName, markup)}\n` },
+      { name: `${compName}.css`, code: `${css}\n` }
+    ];
+  }
+  if (target === 'react-native') {
+    return [{ name: `${compName}.tsx`, code: buildReactNative(layer, compName) }];
+  }
+  if (target === 'html-css') {
+    const { markup, css } = renderMarkupWithCss(layer, unit, 0, 'html', true);
+    return [
+      {
+        name: 'index.html',
+        code: `<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta charset="UTF-8" />\n  <meta name="viewport" content="width=device-width, initial-scale=1.0" />\n  <title>${escapeHtml(layer.name)}</title>\n  <link rel="stylesheet" href="styles.css" />\n</head>\n<body>\n${markup}\n</body>\n</html>\n`
+      },
+      { name: 'styles.css', code: `${css}\n` }
+    ];
+  }
+  return [{ name: `${compName}.${CODE_TARGETS.find(t => t.id === target)?.ext || 'txt'}`, code: generateCode(layer, target, unit) }];
+}
+
+function rnCamel(name: string): string {
+  const kebab = toKebab(name);
+  const camel = kebab.replace(/-([a-z0-9])/g, (_m, ch: string) => ch.toUpperCase());
+  return /^[A-Za-z_$]/.test(camel) ? camel : `s${camel}`;
+}
+
+/** Numbers only — React Native has no px units, no padding shorthand and no inline SVG. */
+function layerToReactNativeStyle(layer: InspectLayer, parent: InspectLayer | null): Array<[string, string]> {
+  const p: Array<[string, string]> = [];
+  const num = (v: number) => String(Math.round(v * 100) / 100);
+  const al = layer.autoLayout;
+  if (al) {
+    p.push(['flexDirection', al.direction === 'HORIZONTAL' ? "'row'" : "'column'"]);
+    if (al.gap) p.push(['gap', num(al.gap)]);
+    if (al.paddingTop || al.paddingBottom) p.push(['paddingVertical', num(al.paddingTop || al.paddingBottom)]);
+    if (al.paddingLeft || al.paddingRight) p.push(['paddingHorizontal', num(al.paddingLeft || al.paddingRight)]);
+    const ai: Record<string, string> = { START: "'flex-start'", CENTER: "'center'", END: "'flex-end'", STRETCH: "'stretch'" };
+    if (al.alignItems && al.alignItems !== 'STRETCH') p.push(['alignItems', ai[al.alignItems]]);
+    const jc: Record<string, string> = { START: "'flex-start'", CENTER: "'center'", END: "'flex-end'", SPACE_BETWEEN: "'space-between'" };
+    if (al.justifyContent && al.justifyContent !== 'START') p.push(['justifyContent', jc[al.justifyContent]]);
+    if (al.wrap) p.push(['flexWrap', "'wrap'"]);
+  }
+  p.push(['width', num(layer.width)], ['height', num(layer.height)]);
+  if (parent && !parent.autoLayout) {
+    p.push(['position', "'absolute'"]);
+    const dx = Math.round((layer.x - parent.x) * 100) / 100;
+    const dy = Math.round((layer.y - parent.y) * 100) / 100;
+    if (dx) p.push(['left', num(dx)]);
+    if (dy) p.push(['top', num(dy)]);
+  } else {
+    if (parent) p.push(['flexShrink', '0']);
+    if (hasAbsoluteChildren(layer)) p.push(['position', "'relative'"]);
+  }
+  const fill = primaryFillCss(layer);
+  if (fill && !fill.startsWith('linear-gradient')) {
+    p.push([layer.type === 'TEXT' ? 'color' : 'backgroundColor', `'${fill}'`]);
+  }
+  const stroke = layer.strokes?.[0];
+  if (!layer.svg && stroke) {
+    p.push(['borderWidth', num(stroke.width || 1)]);
+    if (stroke.color) p.push(['borderColor', `'${stroke.color}'`]);
+  }
+  if (layer.type === 'ELLIPSE' && layer.radius === undefined) {
+    p.push(['borderRadius', num(Math.min(layer.width, layer.height) / 2)]);
+  } else if (typeof layer.radius === 'number' && layer.radius > 0) {
+    p.push(['borderRadius', num(layer.radius)]);
+  }
+  if (layer.clipsContent) p.push(['overflow', "'hidden'"]);
+  if (layer.opacity !== undefined && layer.opacity < 0.99) p.push(['opacity', num(layer.opacity)]);
+  if (layer.rotation && Math.abs(layer.rotation) > 0.01) {
+    p.push(['transform', `[{ rotate: '${Math.round(layer.rotation * 10) / 10}deg' }]`]);
+  }
+  const t = layer.typography;
+  if (t) {
+    p.push(['fontSize', num(t.fontSize)], ['fontWeight', `'${t.fontWeight}'`]);
+    if (t.lineHeight) p.push(['lineHeight', num(t.lineHeight)]);
+    if (t.letterSpacing) p.push(['letterSpacing', num(t.letterSpacing)]);
+    if (t.textAlign && t.textAlign !== 'LEFT') p.push(['textAlign', `'${t.textAlign.toLowerCase()}'`]);
+    if (t.textTransform && t.textTransform !== 'NONE') p.push(['textTransform', `'${t.textTransform.toLowerCase()}'`]);
+  }
+  return p;
+}
+
+/** One StyleSheet key per node, assigned by the same shared walk the JSX uses. */
+function assignReactNativeKeys(root: InspectLayer): Map<string, string> {
+  const keys = new Map<string, string>();
+  const seen = new Set<string>();
+  const walk = (layer: InspectLayer, path: string) => {
+    const base = rnCamel(layer.componentName || layer.name);
+    let key = base;
+    let n = 2;
+    while (seen.has(key)) key = `${base}${n++}`;
+    seen.add(key);
+    keys.set(path, key);
+    layer.children?.slice(0, 24).forEach((c, i) => walk(c, `${path}/${i}`));
+  };
+  walk(root, '0');
+  return keys;
+}
+
+function renderReactNativeTree(
+  layer: InspectLayer,
+  keys: Map<string, string>,
+  depth: number,
+  path = '0'
+): string {
+  const indent = '  '.repeat(depth);
+  const styleAttr = ` style={styles.${keys.get(path)}}`;
+  if (layer.type === 'TEXT') {
+    return `${indent}<Text${styleAttr}>${escapeHtml(layer.text || layer.name)}</Text>`;
+  }
+  if (layer.svg) {
+    return `${indent}<View${styleAttr}>{/* SVG icon: ${layer.name} — export it from the Assets tab to assets/icons/, then render it with react-native-svg */}</View>`;
+  }
+  const kids = (layer.children || []).slice(0, 24);
+  if (kids.length === 0) return `${indent}<View${styleAttr} />`;
+  const inner = kids
+    .map((c, i) => renderReactNativeTree(c, keys, depth + 1, `${path}/${i}`))
+    .join('\n');
+  return `${indent}<View${styleAttr}>\n${inner}\n${indent}</View>`;
+}
+
+function collectReactNativeStyles(
+  layer: InspectLayer,
+  unitless: Map<string, string>,
+  out: string[],
+  path = '0',
+  parent: InspectLayer | null = null
+) {
+  const props = layerToReactNativeStyle(layer, parent)
+    .map(([k, v]) => `  ${k}: ${v},`)
+    .join('\n');
+  out.push(`  ${unitless.get(path)}: {\n${props}\n  },`);
+  layer.children?.slice(0, 24).forEach((c, i) => collectReactNativeStyles(c, unitless, out, `${path}/${i}`, layer));
+}
+
+function buildReactNative(layer: InspectLayer, compName: string): string {
+  const keys = assignReactNativeKeys(layer);
+  const styleDefs: string[] = [];
+  collectReactNativeStyles(layer, keys, styleDefs);
+  return `import { View, Text, StyleSheet } from 'react-native';\n\nexport function ${compName}() {\n  return (\n${renderReactNativeTree(layer, keys, 2)}\n  );\n}\n\nconst styles = StyleSheet.create({\n${styleDefs.join('\n')}\n});\n`;
 }
 
 function hexToSwiftColor(hex: string): string {
@@ -486,35 +943,33 @@ export function generateCode(layer: InspectLayer, target: CodeTarget, unit: Unit
       return layerToTailwind(layer);
 
     case 'react-tailwind-ts':
-      return `import React from 'react';\n\nexport interface ${compName}Props {\n  className?: string;\n}\n\nexport function ${compName}({ className = '' }: ${compName}Props) {\n  return (\n${renderJsxTree(layer, 2, true)}\n  );\n}\n`;
+      return `export interface ${compName}Props {\n  className?: string;\n}\n\nexport function ${compName}({ className = '' }: ${compName}Props) {\n  return (\n${jsxTree(layer, unit, true, 2)}\n  );\n}\n`;
 
     case 'react-tailwind':
-      return `import React from 'react';\n\nexport function ${compName}() {\n  return (\n${renderJsxTree(layer, 2, true)}\n  );\n}\n`;
+      return `export function ${compName}() {\n  return (\n${jsxTree(layer, unit, true, 2)}\n  );\n}\n`;
 
     case 'react-css': {
-      const { markup, css } = renderMarkupWithCss(layer, unit, 2);
-      return `// ${compName}.tsx\nimport React from 'react';\nimport './${compName}.css';\n\nexport function ${compName}() {\n  return (\n${markup}\n  );\n}\n\n/* ${compName}.css */\n${css}\n`;
+      const { markup, css } = renderMarkupWithCss(layer, unit, 2, 'jsx', false);
+      return `${reactCssComponent(compName, markup)}\n\n/* ${compName}.css */\n${css}\n`;
     }
 
     case 'html-css': {
-      const { markup, css } = renderMarkupWithCss(layer, unit, 1);
-      return `<!-- ${layer.name} -->\n${markup.replace(/className=/g, 'class=')}\n\n<style>\n${css}\n</style>\n`;
+      const { markup, css } = renderMarkupWithCss(layer, unit, 1, 'html', true);
+      return `<!-- ${layer.name} -->\n${markup}\n\n<style>\n${css}\n</style>\n`;
     }
 
     case 'vue': {
-      const { markup, css } = renderMarkupWithCss(layer, unit, 1);
-      return `<template>\n${markup.replace(/className=/g, 'class=')}\n</template>\n\n<script setup lang="ts">\n// ${compName}\n</script>\n\n<style scoped>\n${css}\n</style>\n`;
+      const { markup, css } = renderMarkupWithCss(layer, unit, 1, 'html', false);
+      return `<!-- ${compName} -->\n<template>\n${markup}\n</template>\n\n<style scoped>\n${css}\n</style>\n`;
     }
 
     case 'svelte': {
-      const { markup, css } = renderMarkupWithCss(layer, unit, 0);
-      return `<script lang="ts">\n  // ${compName}\n</script>\n\n${markup.replace(/className=/g, 'class=')}\n\n<style>\n${css}\n</style>\n`;
+      const { markup, css } = renderMarkupWithCss(layer, unit, 0, 'html', false);
+      return `<!-- ${compName} -->\n${markup}\n\n<style>\n${css}\n</style>\n`;
     }
 
-    case 'react-native': {
-      const fill = layer.fills?.[0]?.color;
-      return `import React from 'react';\nimport { View, Text, StyleSheet } from 'react-native';\n\nexport function ${compName}() {\n  return (\n    <View style={styles.container}>\n      <Text style={styles.label}>${escapeHtml(layer.text || layer.name)}</Text>\n    </View>\n  );\n}\n\nconst styles = StyleSheet.create({\n  container: {\n    width: ${Math.round(layer.width)},\n    height: ${Math.round(layer.height)},\n${layer.autoLayout ? `    flexDirection: '${layer.autoLayout.direction === 'HORIZONTAL' ? 'row' : 'column'}',\n    gap: ${layer.autoLayout.gap},\n    paddingHorizontal: ${layer.autoLayout.paddingLeft},\n    paddingVertical: ${layer.autoLayout.paddingTop},\n` : ''}${fill ? `    backgroundColor: '${fill}',\n` : ''}${typeof layer.radius === 'number' ? `    borderRadius: ${layer.radius},\n` : ''}  },\n  label: {\n    fontSize: ${layer.typography?.fontSize || 14},\n    fontWeight: '${layer.typography?.fontWeight || 500}',\n  },\n});\n`;
-    }
+    case 'react-native':
+      return buildReactNative(layer, compName);
 
     case 'swiftui':
       return `import SwiftUI\n\nstruct ${compName}View: View {\n  var body: some View {\n${renderSwiftUI(layer, 2)}\n  }\n}\n`;

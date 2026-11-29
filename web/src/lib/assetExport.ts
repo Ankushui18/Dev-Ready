@@ -1,6 +1,6 @@
 import type { AssetEntry, CodeTarget, DevReadyBundle, InspectLayer, UnitMode } from '../types';
 import { buildAiPrompt, buildMcpJson } from './aiContext';
-import { buildStandaloneHtml, CODE_TARGETS, exportTokens, generateCode, makeZip } from './codegen';
+import { buildStandaloneHtml, exportTokens, generateCode, generateCodeFiles, makeZip } from './codegen';
 
 export type PngScale = 1 | 2 | 3;
 
@@ -410,6 +410,19 @@ export function buildHandoffMarkdown(
     sections.push(bundle.notes);
   }
 
+  sections.push('');
+  sections.push('## Codegen Notes');
+  sections.push(
+    [
+      `- Frames without auto-layout keep their exact geometry via \`position: absolute\` + \`left/top\` inside a \`position: relative\` root — swap them to flex/grid when you want responsiveness.`,
+      '- Every generated rule includes `box-sizing: border-box`, so `padding` never resizes a fixed layer.',
+      '- Vector layers are inlined as sanitized `<svg>` markup sized to the layer box (`width="100%" height="100%"`); the standalone `.svg` files in `assets/` stay available for `<img>` usage.',
+      `- Text levels are semantic: one \`<h1>\`/\`<h2>\` per screen, \`<h3>\` for section titles, \`<p>\` for prose, \`<span>\` for labels and numeric values.`,
+      `- Tailwind output uses arbitrary values (\`text-[11px]\`, \`gap-[9px]\`) where the design falls between scale steps, to keep Figma metrics exact; replace them with theme steps if your system requires it.`,
+      `- Mobile targets (SwiftUI / Compose / Flutter / React Native) get the layer tree with numeric sizes; inline \`<svg>\` is not available in React Native, so \`react-native-svg\` plus the exported asset is referenced instead.`
+    ].join('\n')
+  );
+
   if (assets.length > 0) {
     sections.push('');
     sections.push('## Exported Assets');
@@ -465,17 +478,21 @@ export function buildDevStarterPackFiles(
     content: reactTsxCode
   });
 
-  // If the developer chose a different target (Vue, Svelte, SwiftUI, Flutter, etc.), include it too
+  // If the developer chose a different target (Vue, Svelte, SwiftUI, Flutter, etc.), include it too.
+  // Multi-file targets are split for real: React + CSS needs a sibling .css next to the .tsx, and
+  // HTML + CSS needs index.html + styles.css, or the downloaded project cannot compile.
+  const altFilePaths: string[] = [];
   if (codeTarget !== 'react-tailwind-ts') {
-    const meta = CODE_TARGETS.find(t => t.id === codeTarget);
-    const ext = meta?.ext || 'txt';
-    const targetCode = generateCode(bundle.root, codeTarget, unit);
-    const targetFile =
-      ext === 'tsx' ? `src/${slug}-${codeTarget}.${ext}` : `src/${screenCompName}.${ext}`;
-    files.push({
-      name: targetFile,
-      content: targetCode
-    });
+    const isStaticPage = codeTarget === 'html-css';
+    // React + CSS embeds `import './<Name>.css'`, so the pair must be named from one identifier or
+    // the downloaded project fails to resolve it.
+    const altCompName = toPascalComponentName(`${slug}-${codeTarget}`, screenCompName);
+    const generated = generateCodeFiles(bundle.root, codeTarget, unit, altCompName);
+    for (const file of generated) {
+      const name = isStaticPage ? `preview/${file.name}` : `src/${file.name}`;
+      altFilePaths.push(name);
+      files.push({ name, content: file.code });
+    }
   }
 
   // 3. Vector Assets (.svg) + React Icon Components (.tsx) + Barrel index.ts
@@ -536,8 +553,8 @@ export function buildDevStarterPackFiles(
     '- `tokens/tailwind.theme.css` — Tailwind CSS v4 `@theme` design tokens',
     '- `tokens/tokens.json` — Structured design tokens JSON',
     `- \`src/${screenCompName}.tsx\` — Generated React + Tailwind TypeScript component`,
-    ...(codeTarget !== 'react-tailwind-ts'
-      ? [`- \`src/${screenCompName}.${CODE_TARGETS.find(t => t.id === codeTarget)?.ext || 'txt'}\` — Active target export (${codeTarget})`]
+    ...(altFilePaths.length
+      ? [`- ${altFilePaths.map(n => `\`${n}\``).join(' + ')} — Active target export (${codeTarget})`]
       : []),
     ...(assets.some(a => a.svg)
       ? [
