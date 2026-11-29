@@ -7696,129 +7696,160 @@ button:focus-visible,
 }
 
 /* ==========================================================================
-   Milestone 1: Zero-Friction Instant Import Hero Bar (Workspace Home)
+   Milestone 1: Compact Figma-Style Topbar Import Dropdown Popover
    ========================================================================== */
 
-.ws-hero-bar {
-  display: flex;
-  flex-direction: column;
-  gap: 11px;
-  padding: 15px 16px;
-  margin-bottom: 18px;
-  border-radius: 11px;
+.ws-import-dd {
+  position: relative;
+}
+.ws-import-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  border: none;
+  border-radius: 7px;
+  background: var(--blue);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 110ms ease;
+}
+.ws-import-trigger:hover,
+.ws-import-trigger.open {
+  background: var(--blue-hover);
+}
+.ws-import-chev {
+  opacity: 0.85;
+  transition: transform 140ms ease;
+}
+.ws-import-trigger.open .ws-import-chev {
+  transform: rotate(180deg);
+}
+
+.ws-import-pop {
+  position: absolute;
+  top: calc(100% + 7px);
+  right: 0;
+  z-index: 60;
+  width: 320px;
+  padding: 11px;
+  border-radius: 10px;
   background: var(--bg-panel);
   border: 1px solid var(--border-strong);
-  box-shadow: var(--panel-shadow);
-}
-.ws-hero-top {
+  box-shadow: var(--dock-shadow);
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  flex-direction: column;
+  gap: 9px;
 }
-.ws-hero-title {
-  font-size: 13.5px;
+.ws-pop-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ws-pop-label {
+  font-size: 11px;
   font-weight: 600;
-  color: var(--text-1);
-  letter-spacing: -0.015em;
-}
-.ws-hero-sub {
-  font-size: 11.5px;
   color: var(--text-2);
-  margin-top: 2px;
 }
-.ws-hero-form {
+.ws-pop-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
-.ws-hero-input-wrap {
+.ws-pop-input-wrap {
   position: relative;
   flex: 1;
   display: flex;
   align-items: center;
 }
-.ws-hero-ic {
+.ws-pop-ic {
   position: absolute;
-  left: 11px;
+  left: 9px;
   color: var(--blue);
   pointer-events: none;
 }
-.ws-hero-input-wrap input {
+.ws-pop-input-wrap input {
   width: 100%;
-  height: 36px;
-  padding: 0 30px 0 33px;
-  border-radius: 8px;
+  height: 31px;
+  padding: 0 9px 0 28px;
+  border-radius: 7px;
   border: 1px solid var(--border-strong);
   background: var(--bg-input);
   color: var(--text-1);
-  font-size: 12.5px;
+  font-size: 11.5px;
   outline: none;
-  transition: border-color 120ms ease, box-shadow 120ms ease;
 }
-.ws-hero-input-wrap input::placeholder {
-  color: var(--text-3);
-}
-.ws-hero-input-wrap input:focus {
+.ws-pop-input-wrap input:focus {
   border-color: var(--blue);
   box-shadow: 0 0 0 2px var(--blue-soft);
 }
-.ws-hero-submit {
+.ws-pop-go {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  height: 36px;
-  padding: 0 15px;
+  width: 31px;
+  height: 31px;
+  flex-shrink: 0;
   border: none;
-  border-radius: 8px;
+  border-radius: 7px;
   background: var(--blue);
   color: #ffffff;
-  font-size: 12.5px;
-  font-weight: 600;
   cursor: pointer;
-  white-space: nowrap;
-  transition: background 120ms ease;
 }
-.ws-hero-submit:hover:not(:disabled) {
+.ws-pop-go:hover:not(:disabled) {
   background: var(--blue-hover);
 }
-.ws-hero-submit:disabled {
-  opacity: 0.7;
-  cursor: default;
+.ws-pop-sep {
+  height: 1px;
+  background: var(--border);
+  margin: 1px -11px;
 }
-.ws-hero-pills {
+.ws-pop-actions {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 7px;
+  flex-direction: column;
+  gap: 2px;
 }
-.ws-hero-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 10px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--bg-surface-2);
+.ws-pop-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
   color: var(--text-2);
-  font-size: 11.5px;
-  font-weight: 500;
+  text-align: left;
   cursor: pointer;
-  transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+  transition: background 100ms ease, color 100ms ease;
 }
-.ws-hero-pill:hover {
+.ws-pop-item:hover {
   background: var(--bg-hover);
   color: var(--text-1);
-  border-color: var(--border-strong);
 }
-
-@media (max-width: 680px) {
-  .ws-hero-form {
-    flex-direction: column;
-    align-items: stretch;
-  }
+.ws-pop-item svg {
+  margin-top: 2px;
+  flex-shrink: 0;
+  color: var(--blue);
+}
+.ws-pop-item-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.ws-pop-item-text strong {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-1);
+}
+.ws-pop-item-text span {
+  font-size: 10.5px;
+  color: var(--text-3);
 }
 
 
