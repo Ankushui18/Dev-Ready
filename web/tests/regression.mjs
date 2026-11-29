@@ -72,6 +72,7 @@ try {
       path.join(WEB_DIR, 'src/lib/aiContext.ts'),
       path.join(WEB_DIR, 'src/lib/assetExport.ts'),
       path.join(WEB_DIR, 'src/lib/codegen.ts'),
+      path.join(WEB_DIR, 'src/lib/responsive.ts'),
       path.join(WEB_DIR, 'src/lib/transfer.ts'),
       path.join(WEB_DIR, 'src/lib/a11y.ts'),
       path.join(WEB_DIR, 'src/lib/lint.ts'),
@@ -1606,6 +1607,168 @@ try {
       assert.equal(cssClasses.length, markupClasses.size, 'one rule per rendered node, no more and no less');
 
       assert.ok(artifacts >= WEB_TARGETS.length, `${artifacts} artifacts checked`);
+    }
+  );
+
+  await runTest(
+    'Codegen responsive mode: fluid boxes, clamp() type, measured freeform reflow, no invented breakpoints',
+    async () => {
+      const cg = await import(pathToFileURL(path.join(OUT_DIR, 'lib/codegen.js')).href);
+      const rs = await import(pathToFileURL(path.join(OUT_DIR, 'lib/responsive.js')).href);
+      const dm = await import(pathToFileURL(path.join(OUT_DIR, 'data/demoScreens.js')).href);
+      const screens = dm.DEMO_SCREENS;
+      const fluid = { responsive: true };
+
+      // 1. The pure value helpers: the design size must stay the ceiling of the clamp, and the
+      //    unit mode the developer picked has to survive inside it.
+      assert.equal(rs.fluidFontSize(16, 'px'), 'clamp(14px, 1.11vw, 16px)');
+      assert.equal(rs.fluidFontSize(16, 'rem'), 'clamp(0.875rem, 1.11vw, 1rem)');
+      assert.equal(rs.fluidFontSize(12, 'px'), 'clamp(11px, 0.83vw, 12px)');
+      assert.equal(rs.fluidLineHeight(24, 16), '1.5', 'leading must become a ratio, not px');
+      assert.equal(rs.fluidPaddingX(32, 'px'), 'clamp(16px, 2.22vw, 32px)');
+      assert.equal(rs.fluidPaddingX(12, 'px'), '12px', 'already-tight padding is left alone');
+      // A font below its own floor would make clamp() invert (min > max): the guard returns a literal.
+      assert.equal(rs.fluidFontSize(0, 'px'), '0px');
+
+      // 2. Fluid output for a real screen: intrinsic boxes, clamped type, and no media queries.
+      for (const scr of screens) {
+        const fluidFiles = cg.generateCodeFiles(scr.root, 'html-css', 'px', 'FluidScreen', fluid);
+        const page = fluidFiles[0].code;
+        const sheet = fluidFiles[1].code;
+        const where = scr.name;
+        assert.ok(/\/\* Responsive output:/.test(sheet), `${where}: the stylesheet never says it is fluid`);
+        assert.ok(/width: 100%/.test(sheet), `${where}: nothing was made fluid`);
+        assert.ok(/max-width: \d/.test(sheet), `${where}: the design width was dropped instead of kept as max-width`);
+        assert.ok(/font-size: clamp\(/.test(sheet), `${where}: type is not fluid`);
+        // Wrapping is derived, so it is countable: every row the design marked `wrap`, plus every
+        // horizontal auto-layout row with more than one child, must carry flex-wrap in fluid output.
+        const rowFlags = (l) =>
+          (l.autoLayout
+            ? (l.autoLayout.wrap ? 1 : 0) +
+              (fluidWrap ? ((l.autoLayout.direction === 'HORIZONTAL' && (l.children || []).filter(k => k.visible !== false).length > 1) ? 1 : 0) : 0)
+            : 0) + (l.children || []).reduce((a, c) => a + rowFlags(c), 0);
+        const fluidWrap = true;
+        const expectedWrap = rowFlags(scr.root);
+        const fixedWrap = (() => {
+          const count = l =>
+            (l.autoLayout && l.autoLayout.wrap ? 1 : 0) + (l.children || []).reduce((a, c) => a + count(c), 0);
+          return count(scr.root);
+        })();
+        assert.equal(
+          (sheet.match(/flex-wrap: wrap/g) || []).length,
+          expectedWrap,
+          `${where}: ${expectedWrap} rows should wrap, got a different number of flex-wrap rules`
+        );
+        void fixedWrap;
+        assert.ok(!/@media/.test(sheet), `${where}: emitted a breakpoint — fluid values must not need one`);
+        assert.ok(
+          !/line-height: [\d.]+px/.test(sheet),
+          `${where}: px line-height pins the text box while the type shrinks`
+        );
+        // Anything left absolutely positioned must still be anchored by a frame that keeps its
+        // height, or the children would land on top of each other at a new width.
+        if (/position: absolute/.test(sheet)) {
+          assert.ok(/keep absolute px positions/.test(sheet), `${where}: absolute children with no explanation in the file`);
+          const rootCls = page.match(/class="([^" ]+)/)[1];
+          const at = sheet.indexOf(`.${rootCls} {`);
+          const rootRule = sheet.slice(at, sheet.indexOf('}', at));
+          assert.ok(/height: [\d.]+px/.test(rootRule), `${where}: the frame anchoring absolute children lost its height`);
+        }
+        // A text layer's fixed width was a wrapping choice, not a box: it must be a max, never a width.
+        const textRule = sheet.split('\n\n').find(r => /\.\S+.*\{[^}]*font-size/.test(r));
+        assert.ok(!/^\s+width:/m.test(textRule), `${where}: a text node still carries a fixed width`);
+        assert.ok(/<meta name="viewport"/.test(page), `${where}: fluid CSS without the viewport meta does nothing`);
+        // Markup is untouched by the switch: same elements, same order, same classes.
+        const fixed = cg.generateCodeFiles(scr.root, 'html-css', 'px', 'FluidScreen');
+        assert.ok(/Responsive output:/.test(sheet) === /Responsive output:/.test(fixed[1].code) === false, 'only the fluid run may carry the note');
+        assert.equal(
+          (page.match(/<[a-z]/g) || []).length,
+          (fixed[0].code.match(/<[a-z]/g) || []).length,
+          `${where}: responsive mode changed the markup, not just the sizing`
+        );
+        const used = new Set([...page.matchAll(/class="([^"{]+)"/g)].flatMap(m => m[1].split(/\s+/)));
+        const declared = [...sheet.matchAll(/^\.([a-zA-Z0-9_-]+)\s*\{/gm)].map(m => m[1]);
+        assert.equal(new Set(declared).size, declared.length, `${where}: a class got two rules`);
+        for (const cls of used) assert.ok(declared.includes(cls), `${where}: .${cls} has no rule`);
+        for (const cls of declared) assert.ok(used.has(cls), `${where}: .${cls} has no element`);
+      }
+
+      // The switch has to buy something: at least one screen gains wrapping it did not have before.
+      const wrapGain = screens.some(scr => {
+        const f = cg.generateCodeFiles(scr.root, 'html-css', 'px', 'F', fluid)[1].code;
+        const x = cg.generateCodeFiles(scr.root, 'html-css', 'px', 'F')[1].code;
+        return (f.match(/flex-wrap: wrap/g) || []).length > (x.match(/flex-wrap: wrap/g) || []).length;
+      });
+      assert.ok(wrapGain, 'fluid mode produced no extra wrapping on any screen');
+
+      // 3. Tailwind mode mirrors it, and every arbitrary value has to survive Tailwind's parser:
+      //    no spaces inside brackets, commas kept.
+      const tw = cg.generateCode(screens[0].root, 'tailwind', 'px', fluid);
+      for (const cls of tw.split(/\s+/)) {
+        assert.ok(!/\s/.test(cls), `arbitrary utility contains a space: "${cls}"`);
+        if (cls.includes('[')) assert.ok(!/clamp\([^)]*\s/.test(cls), `clamp() inside a utility must be space-free: ${cls}`);
+      }
+      const twOut = cg.generateCode(screens[0].root.children[2], 'tailwind', 'px', fluid);
+      assert.ok(/w-full/.test(twOut) && /max-w-\[\d+px\]/.test(twOut), `no fluid box in "${twOut}"`);
+      const twText = cg.generateCode(screens[0].root, 'react-tailwind', 'px', fluid);
+      assert.ok(/text-\[clamp\(/.test(twText), 'Tailwind type was not clamped');
+      assert.ok(/leading-\[[\d.]+\]/.test(twText), 'Tailwind leading is not a ratio');
+      assert.ok(/\/\* Responsive output:/.test(twText), 'the Tailwind component lost the fluid note');
+
+      // 4. A freeform frame whose children already stack is reflowed for real: gap and padding are
+      //    measured from the geometry, not guessed.
+      const stack = {
+        id: 'r0',
+        name: 'Stack',
+        type: 'FRAME',
+        x: 0,
+        y: 0,
+        width: 320,
+        height: 300,
+        children: [
+          { id: 'r1', name: 'Row A', type: 'FRAME', x: 16, y: 16, width: 288, height: 60 },
+          { id: 'r2', name: 'Row B', type: 'FRAME', x: 16, y: 96, width: 288, height: 60 },
+          { id: 'r3', name: 'Row C', type: 'FRAME', x: 16, y: 176, width: 288, height: 60 }
+        ]
+      };
+      const plan = rs.planFreeform(stack);
+      assert.equal(plan.mode, 'flow', 'a one-column stack should reflow');
+      assert.equal(plan.gap, 20, 'gap must be the measured space between rows');
+      assert.deepEqual(plan.padding, [16, 16, 64, 16], 'padding must be the measured inset');
+      const stackCss = cg.generateCode(stack, 'css', 'px', fluid);
+      assert.ok(/display: flex/.test(stackCss) && /flex-direction: column/.test(stackCss), stackCss);
+      assert.ok(!/position: absolute/.test(stackCss), 'a reflowed frame must not keep absolute children');
+      const stackPage = cg.generateCode(stack, 'html-css', 'px', fluid);
+      assert.ok(/gap: 20px/.test(stackPage), `derived gap missing: ${stackPage.slice(0, 400)}`);
+      assert.ok(/padding: 16px 16px 64px 16px/.test(stackPage), 'derived padding missing');
+      assert.ok(!/keep absolute px positions/.test(stackPage), 'nothing was anchored here');
+
+      // 5. Two-dimensional freeform is *not* faked: the geometry stays, and the file says why.
+      const overlay = {
+        id: 'o0',
+        name: 'Hero',
+        type: 'FRAME',
+        x: 0,
+        y: 0,
+        width: 640,
+        height: 400,
+        children: [
+          { id: 'o1', name: 'Art', type: 'RECTANGLE', x: 0, y: 0, width: 640, height: 400 },
+          { id: 'o2', name: 'Copy', type: 'TEXT', x: 40, y: 40, width: 240, height: 40, text: 'Ship it', typography: { fontFamily: 'Inter', fontSize: 24, fontWeight: 700, lineHeight: 32 } }
+        ]
+      };
+      assert.equal(rs.planFreeform(overlay).mode, 'absolute', 'an overlay must not be reflowed');
+      const overlayCss = cg.generateCode(overlay, 'html-css', 'px', fluid);
+      assert.ok(/position: absolute/.test(overlayCss), 'the overlay lost its positioning');
+      assert.ok(/keep absolute px positions/.test(overlayCss), 'the file must admit it stayed fixed');
+      assert.ok(/1 freeform frame\(s\)/.test(overlayCss), 'the note must count what it anchored');
+      assert.ok(/width: 640px/.test(overlayCss), 'an anchored frame keeps its box');
+
+      // 6. The switch is a switch: fixed output keeps every px it had before.
+      const fixedCss = cg.generateCode(screens[0].root, 'html-css', 'px');
+      assert.ok(!/clamp\(/.test(fixedCss), 'fixed mode grew into the fluid path');
+      assert.ok(!/width: 100%/.test(fixedCss), 'fixed mode stopped honouring the artboard size');
+      assert.ok(/line-height: \d+(\.\d+)?px/.test(fixedCss), 'fixed mode lost the measured leading');
     }
   );
 
