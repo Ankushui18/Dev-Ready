@@ -78,6 +78,8 @@ try {
       path.join(WEB_DIR, 'src/lib/diff.ts'),
       path.join(WEB_DIR, 'src/lib/figmaAuth.ts'),
       path.join(WEB_DIR, 'src/lib/mcpClient.ts'),
+      path.join(WEB_DIR, 'src/lib/livePreview.ts'),
+      path.join(WEB_DIR, 'src/components/ComponentPlaygroundModal.tsx'),
       path.join(WEB_DIR, 'src/components/RightInspector.tsx'),
       path.join(WEB_DIR, 'src/components/ShareModal.tsx'),
       path.join(WEB_DIR, 'src/components/TransferModal.tsx')
@@ -117,6 +119,8 @@ try {
   const diffMod = await loadBuilt('lib/diff.js');
   const authMod = await loadBuilt('lib/figmaAuth.js');
   const mcpClientMod = await loadBuilt('lib/mcpClient.js');
+  const livePreviewMod = await loadBuilt('lib/livePreview.js');
+  const { ComponentPlaygroundModal } = await loadBuilt('components/ComponentPlaygroundModal.js');
 
   const runtimeMod = await loadApi('_lib/runtime.js');
   const { default: healthHandler } = await loadApi('health.js');
@@ -764,6 +768,31 @@ try {
       React.createElement(TransferModal, { initialTab: 'plugin', onClose: noop, onImport: noop })
     );
     assert.ok(tmHtml.includes('Works on Figma Free'));
+
+    // Live Interactive Code Preview generation, XSS stripping & sandboxed iframe SSR
+    const livePair = livePreviewMod.buildLiveLayerHtmlCss(screen.root, screen, 'px', 'Dark');
+    assert.ok(livePair.html.includes('<div class="') && livePair.css.includes('width:'));
+    const safeDoc = livePreviewMod.buildSandboxedPreviewDoc({
+      html: '<div onclick="alert(1)"><script>evil()</script>Hello</div>',
+      css: '@import url(https://evil.test/x.css); body { color: red; } </style><script>bad()</script>',
+      state: 'hover',
+      surface: 'dark',
+      scale: 1
+    });
+    assert.ok(!safeDoc.includes('<script') && !safeDoc.includes('onclick') && !safeDoc.includes('@import'));
+    const pgHtml = renderToStaticMarkup(
+      React.createElement(ComponentPlaygroundModal, {
+        bundle: screen,
+        layer: screen.root,
+        componentName: screen.name,
+        initialMode: 'Dark',
+        codeTarget: 'react-tailwind-ts',
+        unit: 'px',
+        onClose: noop,
+        onNotify: noop
+      })
+    );
+    assert.ok(pgHtml.includes('sandbox=""') && pgHtml.includes('Live Rendered HTML/CSS'));
   });
 
   const failed = results.filter(r => !r.ok);
