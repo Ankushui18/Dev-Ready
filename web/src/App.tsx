@@ -23,6 +23,7 @@ import type {
 } from './types';
 import { DEMO_SCREENS } from './data/demoScreens';
 import { findLayerById, findParentMap } from './lib/measure';
+import { computePageArtboardLayout } from './lib/pageLayout';
 import {
   deleteScreen,
   loadPinnedIds,
@@ -131,6 +132,7 @@ export const App: React.FC = () => {
   const [highlightPadSide, setHighlightPadSide] = useState<PadSide>(null);
   const [unit, setUnit] = useState<UnitMode>('px');
   const [viewMode, setViewMode] = useState<CanvasViewMode>('inspect');
+  const [canvasLayout, setCanvasLayout] = useState<'page' | 'focus'>('page');
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [mobileDrawer, setMobileDrawer] = useState<'none' | 'layers' | 'inspect'>('none');
   const [zoom, setZoom] = useState(0.82);
@@ -167,6 +169,8 @@ export const App: React.FC = () => {
   const [teamSync, setTeamSync] = useState<TeamSyncState | null>(null);
   const [teamAuthor, setTeamAuthor] = useState<string>(() => getSavedAuthorName());
   const vpRef = useRef({ w: 1280, h: 800 });
+  const skipNextAutoFitRef = useRef(false);
+  const fitPageOnNextEffectRef = useRef(true);
   const tabIdRef = useRef<string>(`tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
   const isRelayingRef = useRef<boolean>(hasIncomingUrlBundle());
 
@@ -250,6 +254,49 @@ export const App: React.FC = () => {
     [activeScreen, hidePanels, leftWidth, rightWidth, triggerSmoothView]
   );
 
+  const fitPageToScreen = useCallback(
+    (pageList?: DevReadyBundle[], active?: DevReadyBundle) => {
+      const list = (pageList || editorScreens).slice(0, 16);
+      const target = active || activeScreen;
+      if (list.length <= 1) {
+        fitToScreen(target);
+        return;
+      }
+      const layout = computePageArtboardLayout(list);
+      const activePlacement = layout.items.find(i => i.screen.id === target.id) || layout.items[0];
+      if (!activePlacement || layout.bounds.width <= 0 || layout.bounds.height <= 0) {
+        fitToScreen(target);
+        return;
+      }
+      const sideAllowance = hidePanels ? 100 : leftWidth + rightWidth + 96;
+      const availW = Math.max(320, vpRef.current.w - sideAllowance);
+      const availH = Math.max(260, vpRef.current.h - 170);
+      const nextZoom = Math.max(
+        0.14,
+        Math.min(1, Math.min(availW / layout.bounds.width, availH / layout.bounds.height))
+      );
+      const rounded = Math.round(nextZoom * 100) / 100;
+      const groupCx = layout.bounds.minX + layout.bounds.width / 2;
+      const groupCy = layout.bounds.minY + layout.bounds.height / 2;
+      const activeCx = activePlacement.x + activePlacement.width / 2;
+      const activeCy = activePlacement.y + activePlacement.height / 2;
+      const offsetX = hidePanels ? 0 : (leftWidth - rightWidth) / 2;
+      triggerSmoothView(rounded, {
+        x: offsetX - (groupCx - activeCx) * rounded,
+        y: -10 - (groupCy - activeCy) * rounded
+      });
+    },
+    [editorScreens, activeScreen, hidePanels, leftWidth, rightWidth, fitToScreen, triggerSmoothView]
+  );
+
+  const fitCurrentCanvas = useCallback(() => {
+    if (canvasLayout === 'page' && viewMode === 'inspect' && editorScreens.length > 1) {
+      fitPageToScreen();
+    } else {
+      fitToScreen();
+    }
+  }, [canvasLayout, viewMode, editorScreens.length, fitPageToScreen, fitToScreen]);
+
   // Smooth Figma Shift+2 "Zoom to Selection"
   const zoomToSelection = useCallback(() => {
     const l = selectedLayer;
@@ -265,9 +312,21 @@ export const App: React.FC = () => {
   }, [selectedLayer, activeScreen.width, activeScreen.height, hidePanels, leftWidth, rightWidth, triggerSmoothView]);
 
   useEffect(() => {
-    if (activeView === 'editor') {
-      fitToScreen(activeScreen);
+    if (activeView !== 'editor') {
+      fitPageOnNextEffectRef.current = true;
+      return;
     }
+    if (skipNextAutoFitRef.current) {
+      skipNextAutoFitRef.current = false;
+      return;
+    }
+    if (fitPageOnNextEffectRef.current && canvasLayout === 'page' && viewMode === 'inspect' && editorScreens.length > 1) {
+      fitPageOnNextEffectRef.current = false;
+      fitPageToScreen(editorScreens, activeScreen);
+      return;
+    }
+    fitPageOnNextEffectRef.current = false;
+    fitToScreen(activeScreen);
   }, [activeScreen.id, hidePanels, activeView]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Full Figma Keyboard Muscle Memory
@@ -352,7 +411,7 @@ export const App: React.FC = () => {
       } else if (e.key === '-') {
         setZoom(z => Math.max(0.2, Math.round((z - 0.15) * 100) / 100));
       } else if (e.key === '0') {
-        fitToScreen();
+        fitCurrentCanvas();
       } else if (e.key === '1') {
         triggerSmoothView(1, { x: hidePanels ? 0 : (leftWidth - rightWidth) / 2, y: 0 });
       } else if (e.shiftKey && (e.key === '@' || e.code === 'Digit2')) {
@@ -379,7 +438,7 @@ export const App: React.FC = () => {
     showVarsTable,
     showReadyFeed,
     showCmdK,
-    fitToScreen,
+    fitCurrentCanvas,
     zoomToSelection,
     triggerSmoothView,
     hidePanels,
@@ -442,6 +501,14 @@ export const App: React.FC = () => {
     const toPersist = savedList.length > 0 ? savedList : incoming;
     await Promise.all(toPersist.map(item => saveScreen(item)));
     const primary = toPersist[0];
+    if (toPersist.length > 1) {
+      setCanvasLayout('page');
+      fitPageOnNextEffectRef.current = true;
+      // If activeScreenId didn't change (e.g. re-syncing the same 4 artboards), fit all artboards explicitly
+      if (primary.id === activeScreenId && activeView === 'editor') {
+        fitPageToScreen(toPersist, primary);
+      }
+    }
     setRecentsMap(touchRecentScreen(primary.id));
     setActiveScreenId(primary.id);
     setSelectedLayerId(primary.root.id);
@@ -451,7 +518,7 @@ export const App: React.FC = () => {
     setShowReadyFeed(false);
     if (toPersist.some(b => b.source !== 'demo')) setShowSamplePill(false);
     if (announce) notify(announce);
-  }, [notify]);
+  }, [notify, activeScreenId, activeView, fitPageToScreen]);
 
   const upsertScreen = useCallback(async (bundle: DevReadyBundle, announce?: string) => {
     await upsertScreens([bundle], announce);
@@ -707,6 +774,36 @@ export const App: React.FC = () => {
     setActiveView('editor');
     setHasVisitedEditor(true);
   };
+
+  const handleSelectScreenLayerFromCanvas = useCallback(
+    (screenId: string, layerId: string, panShift?: { x: number; y: number }) => {
+      const target = screens.find(s => s.id === screenId);
+      if (!target) return;
+      skipNextAutoFitRef.current = true;
+      setAnimateTransform(false);
+      if (panShift) {
+        setPan(prev => ({ x: prev.x + panShift.x, y: prev.y + panShift.y }));
+      }
+      setRecentsMap(touchRecentScreen(screenId));
+      setActiveScreenId(screenId);
+      setSelectedLayerId(layerId);
+      setHoveredLayerId(null);
+      setShowReadyFeed(false);
+    },
+    [screens]
+  );
+
+  const handleCanvasLayoutChange = useCallback(
+    (nextMode: 'page' | 'focus') => {
+      setCanvasLayout(nextMode);
+      if (nextMode === 'page') {
+        fitPageToScreen();
+      } else {
+        fitToScreen(activeScreen);
+      }
+    },
+    [fitPageToScreen, fitToScreen, activeScreen]
+  );
 
   const handleRenameScreen = async (id: string, name: string) => {
     const target = screens.find(s => s.id === id);
@@ -1121,6 +1218,12 @@ export const App: React.FC = () => {
         <>
           <InspectCanvas
             bundle={activeScreen}
+            pageScreens={editorScreens}
+            canvasLayout={canvasLayout}
+            onCanvasLayoutChange={handleCanvasLayoutChange}
+            onSelectScreenLayer={handleSelectScreenLayerFromCanvas}
+            onSiblingStatusChange={handleStatusChange}
+            onFitAll={() => fitPageToScreen()}
             selectedId={selectedLayer.id}
             hoveredId={hoveredLayerId}
             highlightPadSide={highlightPadSide}
@@ -1264,7 +1367,7 @@ export const App: React.FC = () => {
                 onResizeWidth={setRightWidth}
                 onHoverPadSide={setHighlightPadSide}
                 onZoomChange={setZoom}
-                onFitToScreen={() => fitToScreen()}
+                onFitToScreen={() => fitCurrentCanvas()}
                 onZoomToSelection={zoomToSelection}
                 onToggleRulers={() => setShowRulers(v => !v)}
                 onToggleOutlines={() => setShowOutlines(v => !v)}

@@ -205,6 +205,8 @@ export function validateBundle(raw: unknown): DevReadyBundle {
         ? obj.source
         : 'file',
     pluginVersion: typeof obj.pluginVersion === 'string' ? obj.pluginVersion : undefined,
+    canvasX: typeof obj.canvasX === 'number' && Number.isFinite(obj.canvasX) ? obj.canvasX : undefined,
+    canvasY: typeof obj.canvasY === 'number' && Number.isFinite(obj.canvasY) ? obj.canvasY : undefined,
     width: typeof obj.width === 'number' && Number.isFinite(obj.width) && obj.width > 0 ? obj.width : root.width,
     height: typeof obj.height === 'number' && Number.isFinite(obj.height) && obj.height > 0 ? obj.height : root.height,
     backgroundColor: typeof obj.backgroundColor === 'string' ? obj.backgroundColor : '#FFFFFF',

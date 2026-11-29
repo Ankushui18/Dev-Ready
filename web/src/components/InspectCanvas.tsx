@@ -49,6 +49,7 @@ import {
 import { layerToCssMap, layerToTailwind } from '../lib/codegen';
 import { buildAiPrompt } from '../lib/aiContext';
 import { runDesignLint, type LintCategory } from '../lib/lint';
+import { computePageArtboardLayout } from '../lib/pageLayout';
 import { CanvasRulers } from './CanvasRulers';
 import { ArtboardVectorView } from './ArtboardVectorView';
 import { PopoverSelect } from './PopoverSelect';
@@ -67,6 +68,13 @@ const LINT_COLORS: Record<LintCategory, string> = {
 
 interface InspectCanvasProps {
   bundle: DevReadyBundle;
+  /** All artboards belonging to the active project/page (enables Figma-style multi-artboard canvas) */
+  pageScreens?: DevReadyBundle[];
+  canvasLayout?: 'page' | 'focus';
+  onCanvasLayoutChange?: (mode: 'page' | 'focus') => void;
+  onSelectScreenLayer?: (screenId: string, layerId: string, panShift?: { x: number; y: number }) => void;
+  onSiblingStatusChange?: (screenId: string, status: ScreenStatus) => void;
+  onFitAll?: () => void;
   selectedId: string;
   hoveredId: string | null;
   highlightPadSide: PadSide;
@@ -105,6 +113,12 @@ const ANN_META: Record<AnnotationCategory, { label: string; color: string }> = {
 
 export const InspectCanvas: React.FC<InspectCanvasProps> = ({
   bundle,
+  pageScreens = [],
+  canvasLayout = 'page',
+  onCanvasLayoutChange,
+  onSelectScreenLayer,
+  onSiblingStatusChange,
+  onFitAll,
   selectedId,
   hoveredId,
   highlightPadSide,
@@ -478,6 +492,29 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
   const stageH = effectivePreviewHeight * zoom;
   const boardLeft = vpSize.w / 2 + pan.x - stageW / 2;
   const boardTop = vpSize.h / 2 + pan.y - stageH / 2;
+
+  const multiArtboardScreens = useMemo(() => {
+    if (pageScreens.length <= 1) return [bundle];
+    return pageScreens.slice(0, 16);
+  }, [pageScreens, bundle]);
+
+  const showAllArtboards =
+    viewMode === 'inspect' && canvasLayout === 'page' && multiArtboardScreens.length > 1;
+
+  const pageLayout = useMemo(
+    () => (showAllArtboards ? computePageArtboardLayout(multiArtboardScreens) : null),
+    [showAllArtboards, multiArtboardScreens]
+  );
+
+  const activePlacement = useMemo(() => {
+    if (!pageLayout) return null;
+    return pageLayout.items.find(item => item.screen.id === bundle.id) || pageLayout.items[0] || null;
+  }, [pageLayout, bundle.id]);
+
+  const siblingPlacements = useMemo(() => {
+    if (!pageLayout || !activePlacement) return [];
+    return pageLayout.items.filter(item => item.screen.id !== bundle.id);
+  }, [pageLayout, activePlacement, bundle.id]);
 
   // Real Figma Zoom-to-Cursor physics via non-passive native wheel listener (prevents browser page zoom on pinch/Ctrl+Wheel!)
   useEffect(() => {
@@ -1185,6 +1222,133 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
           transform: `translate3d(${Math.round(pan.x)}px, ${Math.round(pan.y)}px, 0)`
         }}
       >
+        {/* Sibling Artboards on the same Figma Page (Figma-style infinite multi-artboard canvas) */}
+        {showAllArtboards &&
+          activePlacement &&
+          siblingPlacements.map(placement => {
+            const sib = placement.screen;
+            const sibW = placement.width * zoom;
+            const sibH = placement.height * zoom;
+            const relLeft = (placement.x - activePlacement.x) * zoom;
+            const relTop = (placement.y - activePlacement.y) * zoom;
+            const zeroJumpShift = () => ({
+              x: (placement.x - activePlacement.x + (placement.width - activePlacement.width) / 2) * zoom,
+              y: (placement.y - activePlacement.y + (placement.height - activePlacement.height) / 2) * zoom
+            });
+            const activateSiblingLayer = (e: React.MouseEvent<HTMLDivElement>, deep: boolean) => {
+              if (panModeActive) return;
+              if (didPanRef.current) {
+                didPanRef.current = false;
+                return;
+              }
+              e.stopPropagation();
+              const rect = e.currentTarget.getBoundingClientRect();
+              const ax = (e.clientX - rect.left) / zoom;
+              const ay = (e.clientY - rect.top) / zoom;
+              const hit = hitTestLayerSmart(sib.root, ax, ay, {
+                deep: deep || e.metaKey || e.ctrlKey,
+                currentSelectedId: sib.root.id
+              });
+              setLockedCompareId(null);
+              setCanvasDeselected(false);
+              onSelectScreenLayer?.(sib.id, hit ? hit.id : sib.root.id, zeroJumpShift());
+            };
+            return (
+              <div
+                key={sib.id}
+                className="sibling-artboard-wrap"
+                style={{
+                  left: relLeft,
+                  top: relTop,
+                  width: sibW,
+                  height: sibH
+                }}
+              >
+                <div
+                  className="artboard-label is-sibling"
+                  style={{ width: Math.max(0, sibW), maxWidth: Math.max(0, sibW) }}
+                  onClick={e => e.stopPropagation()}
+                >
+                  <button
+                    type="button"
+                    className={`artboard-name ${sib.root.componentName ? 'is-comp' : ''}`}
+                    onClick={() => {
+                      setLockedCompareId(null);
+                      setCanvasDeselected(false);
+                      onSelectScreenLayer?.(sib.id, sib.root.id, zeroJumpShift());
+                    }}
+                    title={`${sib.name} · Click to inspect`}
+                  >
+                    {sib.name}
+                  </button>
+                  {sibW >= 96 && (
+                    <button
+                      type="button"
+                      className={`artboard-status-pill is-${sib.status === 'in-progress' ? 'progress' : sib.status} ${
+                        sibW < 230 ? 'is-compact' : ''
+                      }`}
+                      onClick={() => {
+                        const next: ScreenStatus =
+                          sib.status === 'ready'
+                            ? 'in-progress'
+                            : sib.status === 'in-progress'
+                              ? 'done'
+                              : 'ready';
+                        onSiblingStatusChange?.(sib.id, next);
+                      }}
+                      title="Click to switch status"
+                    >
+                      {sib.status === 'ready' && (
+                        <>
+                          <Code2 size={11} strokeWidth={2.5} />
+                          {sibW >= 230 && <span>Ready for dev</span>}
+                        </>
+                      )}
+                      {sib.status === 'in-progress' && (
+                        <>
+                          <Clock size={10} strokeWidth={2.4} />
+                          {sibW >= 230 && <span>In progress</span>}
+                        </>
+                      )}
+                      {sib.status === 'done' && (
+                        <>
+                          <CheckCircle2 size={10} strokeWidth={2.4} />
+                          {sibW >= 230 && <span>Completed</span>}
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+
+                <div
+                  className="artboard-frame sibling-artboard-frame"
+                  style={{
+                    width: sibW,
+                    height: sibH,
+                    backgroundColor: sib.backgroundColor
+                  }}
+                  onClick={e => activateSiblingLayer(e, false)}
+                  onDoubleClick={e => activateSiblingLayer(e, true)}
+                >
+                  {sib.screenshotDataUrl ? (
+                    <img
+                      src={sib.screenshotDataUrl}
+                      alt={sib.name}
+                      className={`artboard-render-img ${zoom >= 2.5 ? 'is-pixelated' : ''}`}
+                      draggable={false}
+                    />
+                  ) : (
+                    <ArtboardVectorView
+                      bundle={sib}
+                      scale={zoom}
+                      activeMode={activeMode || undefined}
+                    />
+                  )}
+                </div>
+              </div>
+            );
+          })}
+
         <div
           className="artboard-label"
           style={{ width: Math.max(0, stageW), maxWidth: Math.max(0, stageW) }}
@@ -2084,6 +2248,36 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
             Compare
           </button>
         </div>
+
+        {multiArtboardScreens.length > 1 && viewMode === 'inspect' && onCanvasLayoutChange && (
+          <>
+            <div className="dock-sep" />
+            <div className="dock-seg dock-layout-seg" title="Switch between all artboards on one canvas or solo Focus mode">
+              <button
+                type="button"
+                className={canvasLayout === 'page' ? 'active' : ''}
+                onClick={() => {
+                  if (canvasLayout === 'page') {
+                    onFitAll?.();
+                  } else {
+                    onCanvasLayoutChange('page');
+                  }
+                }}
+                title={`Show all ${multiArtboardScreens.length} artboards on one Figma-style canvas (click again to fit all)`}
+              >
+                All ({multiArtboardScreens.length})
+              </button>
+              <button
+                type="button"
+                className={canvasLayout === 'focus' ? 'active' : ''}
+                onClick={() => onCanvasLayoutChange('focus')}
+                title="Focus solo on the selected artboard"
+              >
+                Focus
+              </button>
+            </div>
+          </>
+        )}
 
         <div className="dock-sep" />
 

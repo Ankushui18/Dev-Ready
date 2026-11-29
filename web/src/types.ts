@@ -203,6 +203,9 @@ export interface DevReadyBundle {
   updatedAt: string;
   source: 'demo' | 'figma-plugin' | 'figma-api' | 'file' | 'cloud-link';
   pluginVersion?: string;
+  /** Original top-left coordinates on the Figma page canvas (used for Figma-style multi-artboard layout) */
+  canvasX?: number;
+  canvasY?: number;
   width: number;
   height: number;
   backgroundColor: string;
