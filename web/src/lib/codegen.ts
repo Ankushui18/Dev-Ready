@@ -1,5 +1,8 @@
 import type { CodeTarget, DevReadyBundle, InspectLayer, TokenEntry, UnitMode } from '../types';
 import { formatRadius, formatUnit } from './measure';
+import { sanitizeSvg } from './transfer';
+import { resolveSvgRenderBox } from './livePreview';
+import { buildGoogleFontsHref } from './googleFonts';
 
 export const CODE_TARGETS: Array<{ id: CodeTarget; label: string; ext: string; group: string }> = [
   { id: 'react-tailwind-ts', label: 'React + TS + Tailwind', ext: 'tsx', group: 'Web' },
@@ -27,10 +30,35 @@ function toPascal(name: string): string {
 }
 
 function toKebab(name: string): string {
-  return name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-|-$/g, '') || 'layer';
+  const base =
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'layer';
+  // A CSS class selector cannot start with an unescaped digit — a Figma layer literally
+  // named "38 14" would otherwise emit `.38-14 { … }`, which browsers discard as invalid CSS.
+  return /^[0-9]/.test(base) ? `l-${base}` : base;
+}
+
+/**
+ * Walks the subtree once (same pre-order + child cap as every emitter below) and assigns each
+ * node a collision-free class name. Sharing one pass guarantees the markup and the stylesheet
+ * always agree — duplicated sibling names used to produce `.container-2` rules with no element.
+ */
+function assignClassNames(root: InspectLayer): Map<string, string> {
+  const classes = new Map<string, string>();
+  const seen = new Set<string>();
+  const walk = (layer: InspectLayer, path: string) => {
+    const base = toKebab(layer.name);
+    let cls = base;
+    let n = 2;
+    while (seen.has(cls)) cls = `${base}-${n++}`;
+    seen.add(cls);
+    classes.set(path, cls);
+    layer.children?.slice(0, 24).forEach((c, i) => walk(c, `${path}/${i}`));
+  };
+  walk(root, '0');
+  return classes;
 }
 
 function escapeHtml(str: string): string {
@@ -101,7 +129,9 @@ export function layerToCssMap(layer: InspectLayer, unit: UnitMode): Array<[strin
     else props.push(['background-color', fill]);
   }
 
-  if (layer.strokes?.[0]) {
+  if (layer.strokes?.[0] && !layer.svg) {
+    // A vector layer's strokes live inside its exported SVG — painting a CSS box border around it
+    // draws a rectangle hugging the icon (the Design pane never shows that).
     const s = layer.strokes[0];
     props.push(['border', `${formatUnit(s.width, unit)} ${s.dash ? 'dashed' : 'solid'} ${s.color}`]);
   }
@@ -117,6 +147,15 @@ export function layerToCssMap(layer: InspectLayer, unit: UnitMode): Array<[strin
   const sh = shadowCss(layer);
   if (sh) props.push(['box-shadow', sh]);
 
+  // Effects the Design pane paints must survive into the copied code, or the two never match.
+  const layerBlur = (layer.effects || []).find(e => e.type === 'LAYER_BLUR');
+  if (layerBlur && layerBlur.blur > 0) props.push(['filter', `blur(${formatUnit(layerBlur.blur, unit)})`]);
+  const bgBlur = (layer.effects || []).find(e => e.type === 'BACKGROUND_BLUR');
+  if (bgBlur && bgBlur.blur > 0) props.push(['backdrop-filter', `blur(${formatUnit(bgBlur.blur, unit)})`]);
+  if (layer.rotation && Math.abs(layer.rotation) > 0.01) {
+    props.push(['transform', `rotate(${Math.round(layer.rotation * 10) / 10}deg)`]);
+  }
+
   if (layer.typography) {
     const t = layer.typography;
     props.push(['font-family', `'${t.fontFamily}', sans-serif`]);
@@ -128,6 +167,16 @@ export function layerToCssMap(layer: InspectLayer, unit: UnitMode): Array<[strin
       props.push(['text-transform', t.textTransform.toLowerCase()]);
     }
     if (t.textAlign && t.textAlign !== 'LEFT') props.push(['text-align', t.textAlign.toLowerCase()]);
+  }
+
+  // Figma stores manual line breaks as real "\n" characters. HTML collapses them into a single
+  // space, so a multi-paragraph block would export as one long run-on line without this.
+  if (layer.type === 'TEXT' && (layer.text || '').includes('\n')) {
+    props.push(['white-space', 'pre-wrap']);
+  }
+  // A TEXT node with only an image/pattern fill still needs a readable ink colour.
+  if (layer.type === 'TEXT' && !primaryFillCss(layer)) {
+    props.push(['color', '#111827']);
   }
 
   if (layer.clipsContent) props.push(['overflow', 'hidden']);
@@ -220,7 +269,8 @@ export function layerToTailwind(layer: InspectLayer): string {
     cls.push(`bg-[${fill.gradient.replace(/\s+/g, '_')}]`);
   }
 
-  if (layer.strokes?.[0]) {
+  if (layer.strokes?.[0] && !layer.svg) {
+    // Vector layers export their strokes inside the SVG itself — a CSS border would paint a box around the icon.
     const s = layer.strokes[0];
     cls.push(s.width === 1 ? 'border' : `border-[${s.width}px]`);
     if (s.dash) cls.push('border-dashed');
@@ -260,7 +310,13 @@ export function layerToTailwind(layer: InspectLayer): string {
   }
 
   if (layer.effects?.some(e => e.type === 'DROP_SHADOW')) cls.push('shadow-md');
-  if (layer.effects?.some(e => e.type === 'BACKGROUND_BLUR')) cls.push('backdrop-blur-md');
+  const twBgBlur = layer.effects?.find(e => e.type === 'BACKGROUND_BLUR');
+  if (twBgBlur && twBgBlur.blur > 0) cls.push(`backdrop-blur-[${Math.round(twBgBlur.blur)}px]`);
+  const twLayerBlur = layer.effects?.find(e => e.type === 'LAYER_BLUR');
+  if (twLayerBlur && twLayerBlur.blur > 0) cls.push(`blur-[${Math.round(twLayerBlur.blur)}px]`);
+  if (layer.rotation && Math.abs(layer.rotation) > 0.01) cls.push(`rotate-[${Math.round(layer.rotation * 10) / 10}deg]`);
+  // Figma stores manual line breaks as "\n" — Tailwind's default wrapping would collapse them away.
+  if (layer.type === 'TEXT' && (layer.text || '').includes('\n')) cls.push('whitespace-pre-wrap');
   if (layer.clipsContent) cls.push('overflow-hidden');
 
   return cls.join(' ');
@@ -283,14 +339,20 @@ function semanticTag(layer: InspectLayer): string {
   return 'div';
 }
 
-function renderJsxTree(layer: InspectLayer, depth: number, useTw: boolean): string {
+function renderJsxTree(
+  layer: InspectLayer,
+  depth: number,
+  useTw: boolean,
+  path = '0',
+  classes?: Map<string, string>
+): string {
   const indent = '  '.repeat(depth);
   const tag = semanticTag(layer);
   const typeAttr = tag === 'button' ? ' type="button"' : '';
 
   const attr = useTw
     ? `className="${layerToTailwind(layer)}"`
-    : `className="${toKebab(layer.name)}"`;
+    : `className="${classes?.get(path) ?? toKebab(layer.name)}"`;
 
   if (layer.type === 'TEXT') {
     return `${indent}<${tag} ${attr}>${escapeHtml(layer.text || layer.name)}</${tag}>`;
@@ -301,22 +363,42 @@ function renderJsxTree(layer: InspectLayer, depth: number, useTw: boolean): stri
   if (!layer.children || layer.children.length === 0) {
     return `${indent}<${tag}${typeAttr} ${attr} />`;
   }
-  const kids = layer.children.slice(0, 24).map(c => renderJsxTree(c, depth + 1, useTw)).join('\n');
+  const kids = layer.children
+    .slice(0, 24)
+    .map((c, i) => renderJsxTree(c, depth + 1, useTw, `${path}/${i}`, classes))
+    .join('\n');
   return `${indent}<${tag}${typeAttr} ${attr}>\n${kids}\n${indent}</${tag}>`;
 }
 
-function collectCssRules(layer: InspectLayer, unit: UnitMode, out: string[], seen: Set<string>) {
-  const base = toKebab(layer.name);
-  let cls = base;
-  let n = 2;
-  while (seen.has(cls)) cls = `${base}-${n++}`;
-  seen.add(cls);
+function collectCssRules(
+  layer: InspectLayer,
+  unit: UnitMode,
+  out: string[],
+  classes: Map<string, string>,
+  path = '0'
+) {
+  const cls = classes.get(path) ?? toKebab(layer.name);
 
   const props = layerToCssMap(layer, unit)
     .map(([k, v]) => `  ${k}: ${v};`)
     .join('\n');
   out.push(`.${cls} {\n${props}\n}`);
-  layer.children?.slice(0, 24).forEach(c => collectCssRules(c, unit, out, seen));
+  layer.children?.slice(0, 24).forEach((c, i) => collectCssRules(c, unit, out, classes, `${path}/${i}`));
+}
+
+/** Builds the markup + scoped stylesheet pair for every CSS-class code target in one shared pass. */
+function renderMarkupWithCss(
+  layer: InspectLayer,
+  unit: UnitMode,
+  indentDepth: number
+): { markup: string; css: string } {
+  const classes = assignClassNames(layer);
+  const cssRules: string[] = [];
+  collectCssRules(layer, unit, cssRules, classes);
+  return {
+    markup: renderJsxTree(layer, indentDepth, false, '0', classes),
+    css: cssRules.join('\n\n')
+  };
 }
 
 function hexToSwiftColor(hex: string): string {
@@ -410,30 +492,23 @@ export function generateCode(layer: InspectLayer, target: CodeTarget, unit: Unit
       return `import React from 'react';\n\nexport function ${compName}() {\n  return (\n${renderJsxTree(layer, 2, true)}\n  );\n}\n`;
 
     case 'react-css': {
-      const cssRules: string[] = [];
-      collectCssRules(layer, unit, cssRules, new Set());
-      return `// ${compName}.tsx\nimport React from 'react';\nimport './${compName}.css';\n\nexport function ${compName}() {\n  return (\n${renderJsxTree(layer, 2, false)}\n  );\n}\n\n/* ${compName}.css */\n${cssRules.join('\n\n')}\n`;
+      const { markup, css } = renderMarkupWithCss(layer, unit, 2);
+      return `// ${compName}.tsx\nimport React from 'react';\nimport './${compName}.css';\n\nexport function ${compName}() {\n  return (\n${markup}\n  );\n}\n\n/* ${compName}.css */\n${css}\n`;
     }
 
     case 'html-css': {
-      const cssRules: string[] = [];
-      collectCssRules(layer, unit, cssRules, new Set());
-      const markup = renderJsxTree(layer, 1, false).replace(/className=/g, 'class=');
-      return `<!-- ${layer.name} -->\n${markup}\n\n<style>\n${cssRules.join('\n\n')}\n</style>\n`;
+      const { markup, css } = renderMarkupWithCss(layer, unit, 1);
+      return `<!-- ${layer.name} -->\n${markup.replace(/className=/g, 'class=')}\n\n<style>\n${css}\n</style>\n`;
     }
 
     case 'vue': {
-      const cssRules: string[] = [];
-      collectCssRules(layer, unit, cssRules, new Set());
-      const markup = renderJsxTree(layer, 1, false).replace(/className=/g, 'class=');
-      return `<template>\n${markup}\n</template>\n\n<script setup lang="ts">\n// ${compName}\n</script>\n\n<style scoped>\n${cssRules.join('\n\n')}\n</style>\n`;
+      const { markup, css } = renderMarkupWithCss(layer, unit, 1);
+      return `<template>\n${markup.replace(/className=/g, 'class=')}\n</template>\n\n<script setup lang="ts">\n// ${compName}\n</script>\n\n<style scoped>\n${css}\n</style>\n`;
     }
 
     case 'svelte': {
-      const cssRules: string[] = [];
-      collectCssRules(layer, unit, cssRules, new Set());
-      const markup = renderJsxTree(layer, 0, false).replace(/className=/g, 'class=');
-      return `<script lang="ts">\n  // ${compName}\n</script>\n\n${markup}\n\n<style>\n${cssRules.join('\n\n')}\n</style>\n`;
+      const { markup, css } = renderMarkupWithCss(layer, unit, 0);
+      return `<script lang="ts">\n  // ${compName}\n</script>\n\n${markup.replace(/className=/g, 'class=')}\n\n<style>\n${css}\n</style>\n`;
     }
 
     case 'react-native': {
@@ -561,6 +636,8 @@ export function buildPreviewHtml(bundle: DevReadyBundle, activeMode?: string): s
     '#FFFFFF'
   );
 
+  const fontsHref = buildGoogleFontsHref(bundle.root, [{ family: 'Inter', weights: [400, 500, 600, 700] }]);
+
   function renderAbs(node: InspectLayer, parentX: number, parentY: number): string {
     if (node.visible === false) return '';
     const left = node.x - parentX;
@@ -578,29 +655,39 @@ export function buildPreviewHtml(bundle: DevReadyBundle, activeMode?: string): s
     if (node.type === 'TEXT') {
       styles.push(`color:${safeCssVal(fill || '#111827', '#111827')}`);
       if (node.typography) {
+        const t = node.typography;
         styles.push(
-          `font-family:'${safeCssVal(node.typography.fontFamily, 'Inter')}', Inter, system-ui, sans-serif`,
-          `font-size:${Number(node.typography.fontSize) || 14}px`,
-          `font-weight:${Number(node.typography.fontWeight) || 400}`,
-          `line-height:${Number(node.typography.lineHeight) || 20}px`,
-          'display:flex',
-          'align-items:center'
+          `font-family:'${safeCssVal(t.fontFamily, 'Inter')}', Inter, system-ui, sans-serif`,
+          `font-size:${Number(t.fontSize) || 14}px`,
+          `font-weight:${Number(t.fontWeight) || 400}`,
+          `line-height:${Number(t.lineHeight) || 20}px`
         );
-        if (node.typography.letterSpacing) styles.push(`letter-spacing:${Number(node.typography.letterSpacing) || 0}px`);
-        if (node.typography.textTransform && node.typography.textTransform !== 'NONE') {
-          styles.push(`text-transform:${node.typography.textTransform.toLowerCase()}`);
+        if (t.letterSpacing) styles.push(`letter-spacing:${Number(t.letterSpacing) || 0}px`);
+        if (t.textTransform && t.textTransform !== 'NONE') {
+          styles.push(`text-transform:${t.textTransform.toLowerCase()}`);
         }
-        if (node.typography.textAlign === 'CENTER') styles.push('justify-content:center;text-align:center');
-        if (node.typography.textAlign === 'RIGHT') styles.push('justify-content:flex-end;text-align:right');
+        // Only single-line labels get the flex vertical-centring trick — applying it to a wrapped
+        // paragraph collapses every line onto one row and breaks the export's whole layout.
+        const textStr = node.text || '';
+        const lineH = Number(t.lineHeight) || (Number(t.fontSize) || 14) * 1.4;
+        const isSingleLine = !textStr.includes('\n') && node.height <= lineH * 1.65;
+        if (isSingleLine) {
+          styles.push('display:flex', 'align-items:center', 'white-space:nowrap');
+        } else {
+          styles.push('white-space:pre-wrap', 'word-break:break-word');
+        }
+        if (t.textAlign === 'CENTER') styles.push('justify-content:center;text-align:center');
+        if (t.textAlign === 'RIGHT') styles.push('justify-content:flex-end;text-align:right');
       }
-    } else if (fill) {
+    } else if (fill && !node.svg) {
       const safeFill = safeCssVal(fill);
       if (safeFill) {
         styles.push(safeFill.startsWith('linear-gradient') ? `background:${safeFill}` : `background-color:${safeFill}`);
       }
     }
 
-    if (node.strokes?.[0]) {
+    // Never paint a CSS box border around an exported vector — the SVG already carries its strokes.
+    if (!node.svg && node.strokes?.[0]) {
       const strokeColor = safeCssVal(
         resolveColor(node.strokes[0].color, node.strokes[0].token) || node.strokes[0].color,
         'transparent'
@@ -610,23 +697,42 @@ export function buildPreviewHtml(bundle: DevReadyBundle, activeMode?: string): s
     if (node.radius !== undefined) {
       styles.push(`border-radius:${formatRadius(node.radius, 'px')}`);
     }
+    if (node.type === 'ELLIPSE') styles.push('border-radius:9999px');
     if (node.opacity !== undefined) styles.push(`opacity:${Number(node.opacity)}`);
     const sh = shadowCss(node);
-    if (sh) styles.push(`box-shadow:${safeCssVal(sh)}`);
-    if (node.clipsContent) styles.push('overflow:hidden');
+    if (sh && !node.svg) styles.push(`box-shadow:${safeCssVal(sh)}`);
+    const layerBlur = (node.effects || []).find(e => e.type === 'LAYER_BLUR');
+    if (layerBlur && layerBlur.blur > 0) styles.push(`filter:blur(${Number(layerBlur.blur) || 0}px)`);
+    const bgBlur = (node.effects || []).find(e => e.type === 'BACKGROUND_BLUR');
+    if (bgBlur && bgBlur.blur > 0) styles.push(`backdrop-filter:blur(${Number(bgBlur.blur) || 0}px)`);
+    if (node.rotation && Math.abs(node.rotation) > 0.01) {
+      styles.push(`transform:rotate(${Number(node.rotation)}deg)`);
+    }
+    if (node.clipsContent && !node.svg) styles.push('overflow:hidden');
 
     const styleAttr = escapeHtml(styles.join(';'));
     if (node.type === 'TEXT') {
       return `<div style="${styleAttr}">${escapeHtml(node.text || '')}</div>`;
     }
     if (node.svg) {
-      return `<div style="${styleAttr};display:flex;align-items:center;justify-content:center">${node.svg}</div>`;
+      // Untrusted Figma payloads go through the same sanitiser the canvas uses before hitting srcdoc.
+      const cleanSvg = sanitizeSvg(node.svg) || '';
+      if (!cleanSvg) return '';
+      const box = resolveSvgRenderBox(cleanSvg, node.width, node.height);
+      const inner = box.expanded
+        ? `width:${box.w}px;height:${box.h}px`
+        : 'width:100%;height:100%';
+      return `<div style="${styleAttr};display:flex;align-items:center;justify-content:center;overflow:visible"><span style="display:block;flex-shrink:0;${inner}">${cleanSvg}</span></div>`;
     }
     const kids = (node.children || []).map(c => renderAbs(c, node.x, node.y)).join('');
     return `<div style="${styleAttr}">${kids}</div>`;
   }
 
-  return `<!doctype html><html><head><meta charset="utf-8"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet"><style>*{box-sizing:border-box;margin:0;padding:0}body{width:${Number(bundle.width) || 0}px;height:${Number(bundle.height) || 0}px;overflow:hidden;background:${rootBg};font-family:Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased}</style></head><body>${renderAbs(bundle.root, bundle.root.x, bundle.root.y)}</body></html>`;
+  const fontLinks = fontsHref
+    ? `<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="${fontsHref}" rel="stylesheet">`
+    : `<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">`;
+
+  return `<!doctype html><html><head><meta charset="utf-8">${fontLinks}<style>*{box-sizing:border-box;margin:0;padding:0}button{font:inherit;color:inherit;background:none;border:none;padding:0;margin:0;text-align:inherit}body{width:${Number(bundle.width) || 0}px;height:${Number(bundle.height) || 0}px;overflow:hidden;background:${rootBg};font-family:Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased}</style></head><body>${renderAbs(bundle.root, bundle.root.x, bundle.root.y)}</body></html>`;
 }
 
 /** Minimal zero-dependency ZIP archive creator (STORE method + CRC32) */
@@ -715,8 +821,10 @@ export function buildStandaloneHtml(bundle: DevReadyBundle): string {
   body{font-family:Inter,system-ui,sans-serif;background:#111214;color:#f3f4f6;height:100vh;display:grid;grid-template-rows:44px 1fr;overflow:hidden}
   header{display:flex;align-items:center;justify-content:space-between;padding:0 16px;background:#18191c;border-bottom:1px solid rgba(255,255,255,.08);font-size:13px}
   main{display:grid;grid-template-columns:1fr 340px;height:100%;overflow:hidden}
-  .stage{position:relative;overflow:auto;display:grid;place-items:center;padding:40px;background-image:radial-gradient(rgba(255,255,255,.08) 1px,transparent 1px);background-size:20px 20px}
-  .board{position:relative;box-shadow:0 24px 80px rgba(0,0,0,.55);border-radius:4px;overflow:hidden}
+  /* Auto margins (not centred grid alignment) so an artboard taller than the viewport still scrolls —
+     a centred grid item overflows on both sides and its top edge becomes unreachable. */
+  .stage{position:relative;overflow:auto;display:grid;padding:40px;background-image:radial-gradient(rgba(255,255,255,.08) 1px,transparent 1px);background-size:20px 20px}
+  .board{position:relative;margin:auto;box-shadow:0 24px 80px rgba(0,0,0,.55);border-radius:4px;overflow:hidden;flex-shrink:0}
   .board iframe{display:block;border:0;pointer-events:none}
   .hit{position:absolute;cursor:pointer;border:1px solid transparent}
   .hit:hover{border-color:#f43f5e;background:rgba(244,63,94,.08)}
@@ -753,12 +861,16 @@ let sel = BUNDLE.root;
 function esc(s){ return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 function flat(n, out=[]) { out.push(n); (n.children||[]).forEach(c=>flat(c,out)); return out; }
 const layers = flat(BUNDLE.root);
+// Layer rects are stored in absolute canvas space; the .board overlay starts at the artboard origin,
+// so every hit box has to be rebased or the whole inspection grid slides off the screen.
+const ORIGIN_X = BUNDLE.root.x || 0;
+const ORIGIN_Y = BUNDLE.root.y || 0;
 function renderHits(){
   board.querySelectorAll('.hit').forEach(e=>e.remove());
   layers.forEach(l => {
     const d = document.createElement('div');
     d.className = 'hit' + (sel && sel.id === l.id ? ' sel' : '');
-    d.style.left = l.x + 'px'; d.style.top = l.y + 'px'; d.style.width = l.width + 'px'; d.style.height = l.height + 'px';
+    d.style.left = (l.x - ORIGIN_X) + 'px'; d.style.top = (l.y - ORIGIN_Y) + 'px'; d.style.width = l.width + 'px'; d.style.height = l.height + 'px';
     d.title = l.name + ' (' + Math.round(l.width) + '×' + Math.round(l.height) + ')';
     d.onclick = (e) => { e.stopPropagation(); sel = l; renderHits(); renderInsp(); };
     board.appendChild(d);

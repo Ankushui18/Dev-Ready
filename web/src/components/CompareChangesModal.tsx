@@ -23,6 +23,7 @@ import {
   type DiffCodeLine,
   type LayerDiffEntry
 } from '../lib/diff';
+import { toArtboardLocalRect } from '../lib/measure';
 import { PopoverSelect } from './PopoverSelect';
 import { ArtboardVectorView } from './ArtboardVectorView';
 
@@ -180,18 +181,25 @@ export const CompareChangesModal: React.FC<CompareChangesModalProps> = ({
     window.setTimeout(() => setCopiedCard(null), 1300);
   };
 
-  const renderHighlightBox = (layer: InspectLayer | undefined, status: LayerDiffEntry['status']) => {
+  const renderHighlightBox = (
+    layer: InspectLayer | undefined,
+    status: LayerDiffEntry['status'],
+    origin?: InspectLayer | null
+  ) => {
     if (!layer || layer.id === bundle.root.id) return null;
     const tone =
       status === 'added' ? 'is-added' : status === 'deleted' ? 'is-deleted' : 'is-edited';
+    // Layer rects live in absolute canvas space while the artboard wrap starts at 0,0 — so every
+    // ring has to be rebased onto the snapshot's own root or multi-artboard pages highlight blank space.
+    const rect = toArtboardLocalRect(layer, origin ?? bundle.root);
     return (
       <div
         className={`cmp-layer-ring ${tone}`}
         style={{
-          left: Math.round(layer.x * renderScale),
-          top: Math.round(layer.y * renderScale),
-          width: Math.max(4, Math.round(layer.width * renderScale)),
-          height: Math.max(4, Math.round(layer.height * renderScale))
+          left: Math.round(rect.x * renderScale),
+          top: Math.round(rect.y * renderScale),
+          width: Math.max(4, Math.round(rect.width * renderScale)),
+          height: Math.max(4, Math.round(rect.height * renderScale))
         }}
       />
     );
@@ -326,7 +334,8 @@ export const CompareChangesModal: React.FC<CompareChangesModalProps> = ({
                             scale={renderScale}
                           />
                         )}
-                        {selectedEntry && renderHighlightBox(selectedEntry.before, selectedEntry.status)}
+                        {selectedEntry &&
+                          renderHighlightBox(selectedEntry.before, selectedEntry.status, prevBundle?.root)}
                       </div>
                     </div>
                   </div>
@@ -346,7 +355,8 @@ export const CompareChangesModal: React.FC<CompareChangesModalProps> = ({
                           activeMode={activeMode}
                           scale={renderScale}
                         />
-                        {selectedEntry && renderHighlightBox(selectedEntry.after, selectedEntry.status)}
+                        {selectedEntry &&
+                          renderHighlightBox(selectedEntry.after, selectedEntry.status, bundle.root)}
                       </div>
                     </div>
                   </div>
@@ -384,7 +394,11 @@ export const CompareChangesModal: React.FC<CompareChangesModalProps> = ({
                         </div>
                       )}
                       {selectedEntry &&
-                        renderHighlightBox(selectedEntry.after || selectedEntry.before, selectedEntry.status)}
+                        renderHighlightBox(
+                          selectedEntry.after || selectedEntry.before,
+                          selectedEntry.status,
+                          selectedEntry.after ? bundle.root : prevBundle?.root
+                        )}
                     </div>
                   </div>
                 </div>
@@ -441,7 +455,11 @@ export const CompareChangesModal: React.FC<CompareChangesModalProps> = ({
                         <span className="cmp-split-knob" />
                       </div>
                       {selectedEntry &&
-                        renderHighlightBox(selectedEntry.after || selectedEntry.before, selectedEntry.status)}
+                        renderHighlightBox(
+                          selectedEntry.after || selectedEntry.before,
+                          selectedEntry.status,
+                          selectedEntry.after ? bundle.root : prevBundle?.root
+                        )}
                     </div>
                   </div>
                 </div>

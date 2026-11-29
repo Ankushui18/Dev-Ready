@@ -79,6 +79,8 @@ try {
       path.join(WEB_DIR, 'src/lib/figmaAuth.ts'),
       path.join(WEB_DIR, 'src/lib/mcpClient.ts'),
       path.join(WEB_DIR, 'src/lib/livePreview.ts'),
+      path.join(WEB_DIR, 'src/lib/googleFonts.ts'),
+      path.join(WEB_DIR, 'src/lib/measure.ts'),
       path.join(WEB_DIR, 'src/lib/tokenPack.ts'),
       path.join(WEB_DIR, 'src/lib/pageLayout.ts'),
       path.join(WEB_DIR, 'src/components/ComponentPlaygroundModal.tsx'),
@@ -1133,6 +1135,277 @@ try {
     assert.ok(liveDoc.includes('.preview-scroller') && !liveDoc.includes('align-items: center;\n    justify-content: center;'), 'Preview iframe must use margin:auto scroller instead of flex align-items:center to avoid clipping tall screens');
     assert.ok(liveDoc.includes('width: 188px; height: 406px;') && liveDoc.includes('transform-origin: top left;'), 'Preview frame must size to scaled artboard dimensions with top-left transform origin');
   });
+
+  await runTest(
+    'Render & export fidelity: Google Fonts in sandboxes, valid unique class names, SVG containment, layer blur, hit-box rebasing & stage contrast',
+    async () => {
+      const noop = () => {};
+      const measureMod = await loadBuilt('lib/measure.js');
+      const gfontsMod = await loadBuilt('lib/googleFonts.js');
+
+      // A page-canvas style bundle: non-zero artboard origin + duplicate sibling names + numeric layer name
+      const fidelityRoot = {
+        id: 'fb-root',
+        name: 'Settings Screen',
+        type: 'FRAME',
+        x: 1440,
+        y: -320,
+        width: 375,
+        height: 260,
+        fills: [{ type: 'SOLID', color: '#FFFFFF' }],
+        children: [
+          {
+            id: 'fb-code',
+            name: '38 14',
+            type: 'TEXT',
+            x: 1464,
+            y: -280,
+            width: 271,
+            height: 36,
+            text: '38 14',
+            typography: { fontFamily: 'Poppins', fontWeight: 700, fontSize: 32, lineHeight: 36, textAlign: 'CENTER' }
+          },
+          {
+            id: 'fb-body',
+            name: 'Terms',
+            type: 'TEXT',
+            x: 1464,
+            y: -236,
+            width: 271,
+            height: 60,
+            text: 'Line one of the terms.\nLine two stays on its own row.',
+            typography: { fontFamily: 'Poppins', fontWeight: 400, fontSize: 14, lineHeight: 20 }
+          },
+          {
+            id: 'fb-icon',
+            name: 'Container',
+            type: 'VECTOR',
+            x: 1464,
+            y: -170,
+            width: 24,
+            height: 24,
+            strokes: [{ color: '#111111', width: 2 }],
+            svg: '<svg viewBox="0 0 24 24"><script>alert(1)</script><path d="M3 12h18" stroke="#111111" stroke-width="2" onload="alert(1)"/></svg>'
+          },
+          {
+            id: 'fb-cta',
+            name: 'Container',
+            type: 'FRAME',
+            x: 1500,
+            y: -170,
+            width: 120,
+            height: 40,
+            fills: [{ type: 'SOLID', color: '#0D99FF' }],
+            effects: [{ type: 'LAYER_BLUR', blur: 12 }],
+            autoLayout: {
+              direction: 'HORIZONTAL',
+              gap: 8,
+              paddingTop: 10,
+              paddingRight: 12,
+              paddingBottom: 10,
+              paddingLeft: 12,
+              alignItems: 'CENTER',
+              justifyContent: 'CENTER'
+            },
+            children: []
+          }
+        ]
+      };
+      const pageBundle = {
+        ...structuredClone(screen),
+        id: 'fidelity-page',
+        name: 'Settings Screen',
+        width: 375,
+        height: 260,
+        backgroundColor: '#F3F4F6',
+        root: fidelityRoot
+      };
+
+      // 1. Codegen: digit-leading layer names must never produce invalid CSS selectors …
+      const htmlOut = codegenMod.generateCode(fidelityRoot, 'html-css', 'px');
+      assert.ok(
+        !/\.[0-9]/.test(htmlOut.replace(/[0-9.]+px/g, '')),
+        'HTML + CSS export must not emit a digit-leading class selector'
+      );
+      assert.ok(htmlOut.includes('class="l-38-14"'), 'Numeric layer name "38 14" must export as .l-38-14');
+      assert.ok(htmlOut.includes('.l-38-14 {'), 'Stylesheet must define the same .l-38-14 selector');
+
+      // … and duplicate sibling names must not orphan a de-duplicated rule
+      assert.equal(
+        (htmlOut.match(/class="container"/g) || []).length,
+        1,
+        'Each duplicate sibling needs its own class in the markup'
+      );
+      assert.ok(htmlOut.includes('class="container-2"'), 'Second "Container" sibling must reference .container-2');
+      assert.ok(htmlOut.includes('.container-2 {'), 'Second "Container" sibling must have a .container-2 rule');
+
+      // 2. Multi-line Figma text keeps its line breaks in every CSS-class export target
+      for (const target of ['html-css', 'react-css', 'vue', 'svelte']) {
+        const out = codegenMod.generateCode(fidelityRoot, target, 'px');
+        assert.ok(
+          out.includes('white-space: pre-wrap') || out.includes('white-space:pre-wrap'),
+          `${target} export must preserve manual line breaks with white-space: pre-wrap`
+        );
+      }
+
+      // 2b. Vector layers never get a CSS box border, and blur/rotation survive into every target
+      const vectorCss = codegenMod.generateCode(fidelityRoot.children[2], 'css', 'px');
+      assert.ok(!vectorCss.includes('border:'), 'CSS Properties export must not frame an exported icon with a border');
+      assert.ok(
+        fidelityRoot.children[3].effects[0].type === 'LAYER_BLUR' &&
+          codegenMod.generateCode(fidelityRoot.children[3], 'css', 'px').includes('filter: blur(12px);'),
+        'CSS Properties export must carry LAYER_BLUR'
+      );
+      const tw = codegenMod.generateCode(fidelityRoot.children[1], 'tailwind', 'px');
+      assert.ok(tw.includes('whitespace-pre-wrap'), 'Tailwind export must preserve manual line breaks');
+      const twCta = codegenMod.generateCode(fidelityRoot.children[3], 'tailwind', 'px');
+      assert.ok(twCta.includes('blur-[12px]'), 'Tailwind export must carry LAYER_BLUR');
+      assert.ok(
+        !codegenMod.generateCode({ ...fidelityRoot.children[2], name: 'Icon' }, 'tailwind', 'px').includes('border'),
+        'Tailwind export must not frame an exported icon with a border'
+      );
+
+      // 3. buildPreviewHtml: real fonts, sanitized SVG, no box border around icons, multi-line text
+      const preview = codegenMod.buildPreviewHtml(pageBundle);
+      assert.ok(
+        preview.includes('family=Poppins:wght@400;700'),
+        'Preview/standalone export must load the design\u2019s actual font families, not just Inter'
+      );
+      assert.ok(!preview.includes('<script'), 'Preview export must strip scripts from untrusted SVG payloads');
+      assert.ok(!preview.includes('onload='), 'Preview export must strip event handlers from untrusted SVG payloads');
+      const iconStyle = preview.match(/left:24px;top:150px;width:24px;height:24px[^"]*/);
+      assert.ok(iconStyle, 'Expected the icon node to be positioned relative to the artboard origin');
+      assert.ok(
+        !iconStyle[0].includes('border:'),
+        'Vector layers must never get a CSS box border (renders a grey frame around every icon)'
+      );
+      const termsStyle = preview.match(/left:24px;top:84px;width:271px;height:60px[^"]*/);
+      assert.ok(termsStyle && termsStyle[0].includes('white-space:pre-wrap'), 'Multi-line text must not be flex-centred');
+      assert.ok(termsStyle && !termsStyle[0].includes('display:flex'), 'Multi-line text must stay block-level');
+      const eyebrowStyle = preview.match(/left:24px;top:40px;width:271px;height:36px[^"]*/);
+      assert.ok(
+        eyebrowStyle[0].includes('display:flex') && eyebrowStyle[0].includes('white-space:nowrap'),
+        'Single-line labels keep vertical centring + nowrap'
+      );
+
+      // 4. Standalone portable HTML: hit overlay rebased on the artboard origin + scroll-safe stage
+      const standalone = codegenMod.buildStandaloneHtml(pageBundle);
+      assert.ok(standalone.includes('BUNDLE.root.x || 0'), 'Portable hit boxes must be rebased onto the artboard origin');
+      assert.ok(standalone.includes('(l.x - ORIGIN_X)'), 'Portable hit boxes must subtract the artboard origin');
+      const stageRule = standalone.match(/\.stage\{([^}]*)\}/);
+      assert.ok(stageRule && !stageRule[1].includes('place-items'), 'A centred grid clips tall artboards beyond scroll reach');
+      assert.ok(standalone.includes('.board{position:relative;margin:auto;'), 'Portable stage must centre with auto margins');
+
+      // 5. Overlay rings / hit targets share one artboard-local rect helper
+      assert.deepEqual(
+        measureMod.toArtboardLocalRect({ x: 1464, y: -280, width: 271, height: 36 }, { x: 1440, y: -320 }),
+        { x: 24, y: 40, width: 271, height: 36 },
+        'Diff rings must subtract the snapshot root origin'
+      );
+
+      // 6. Live Preview: LAYER_BLUR, unreadable-text fallback, SVG containment, no duplicate display
+      const live = livePreviewMod.buildLiveLayerHtmlCss(fidelityRoot, pageBundle, 'px');
+      const ctaRule = live.css.match(/\.container-2 \{[\s\S]*?\n\}/);
+      assert.ok(ctaRule && ctaRule[0].includes('filter: blur(12px);'), 'LAYER_BLUR must render in the live preview');
+      assert.ok(ctaRule && (ctaRule[0].match(/display: /g) || []).length === 1, 'Auto-layout + SVG must not emit two display declarations');
+      const iconRule = live.css.match(/\.container \{[\s\S]*?\n\}/);
+      assert.ok(iconRule, 'Expected a rule for the icon layer');
+      assert.ok(!iconRule[0].includes('border:'), 'Vector layers must never get a CSS box border in live preview');
+      assert.ok(
+        live.css.includes('.container > svg {') && /\.container > svg \{\n  width: 100%;\n  height: 100%;/.test(live.css),
+        'Vectors that fit their box must scale to fill the layer bounds like Figma does'
+      );
+      const codeRule = live.css.match(/\.l-38-14 \{[\s\S]*?\n\}/);
+      assert.ok(codeRule && codeRule[0].includes('color: #111827;'), 'Text without a readable fill needs a dark ink fallback');
+
+      // 7. Sandboxed iframe typography + button reset
+      const fontsHref = gfontsMod.buildGoogleFontsHref(fidelityRoot, [{ family: 'Inter', weights: [400, 500, 600, 700] }]);
+      assert.ok(fontsHref.startsWith('https://fonts.googleapis.com/css2?'), 'Google Fonts href builder must return a css2 URL');
+      assert.ok(
+        fontsHref.includes('family=Poppins:wght@400;700') && fontsHref.includes('family=Inter:wght@400;500;600;700'),
+        'Font href must cover both the design families and the Inter body default'
+      );
+      const doc = livePreviewMod.buildSandboxedPreviewDoc({
+        html: live.html,
+        css: live.css,
+        state: 'default',
+        surface: 'light',
+        scale: 1,
+        width: 375,
+        height: 260,
+        fontsHref
+      });
+      assert.ok(
+        doc.includes('<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins'),
+        'srcDoc iframes are opaque-origin documents \u2014 they must declare their own webfont link'
+      );
+      assert.ok(/button \{[\s\S]*padding: 0;[\s\S]*margin: 0;[\s\S]*text-align: inherit;/.test(doc), 'Button UA padding must be reset or the live pane drifts off Figma geometry');
+      const hostileDoc = livePreviewMod.buildSandboxedPreviewDoc({
+        html: live.html,
+        css: live.css,
+        state: 'default',
+        surface: 'dark',
+        scale: 1,
+        fontsHref: 'https://evil.test/x.css" onload="alert(1)'
+      });
+      assert.ok(!hostileDoc.includes('evil.test'), 'Only well-formed Google Fonts URLs may be injected into the srcDoc');
+
+      // 8. Playground: isolated-layer stage stays legible and the Design/Live backgrounds agree
+      const darkInkLayer = {
+        id: 'iso-1',
+        name: 'Close Icon',
+        type: 'VECTOR',
+        x: 0,
+        y: 0,
+        width: 24,
+        height: 24,
+        svg: '<svg viewBox="0 0 24 24"><path d="M5 5l14 14" stroke="#111827" stroke-width="2"/></svg>'
+      };
+      assert.equal(livePreviewMod.suggestPreviewSurface(darkInkLayer), 'light', 'Dark ink on a transparent layer needs a light stage');
+      assert.equal(
+        livePreviewMod.suggestPreviewSurface({ ...darkInkLayer, id: 'iso-2', svg: '<svg viewBox="0 0 24 24"><path d="M5 5l14 14" stroke="#FFFFFF"/></svg>' }),
+        'dark',
+        'Light ink on a transparent layer needs the dark stage'
+      );
+      assert.equal(
+        livePreviewMod.suggestPreviewSurface({ ...darkInkLayer, id: 'iso-3', svg: undefined, fills: [{ type: 'SOLID', color: '#0D99FF' }] }),
+        'dark',
+        'A layer with its own painted background keeps the dark stage'
+      );
+      const pg = renderToStaticMarkup(
+        React.createElement(ComponentPlaygroundModal, {
+          bundle: pageBundle,
+          layer: fidelityRoot,
+          componentName: 'Settings Screen',
+          initialMode: '',
+          codeTarget: 'html-css',
+          unit: 'px',
+          onClose: noop,
+          onNotify: noop
+        })
+      );
+      const srcdocAttr = pg.match(/srcDoc="([^"]*)"/);
+      assert.ok(srcdocAttr, 'Live preview iframe must expose a srcdoc');
+      const srcdoc = srcdocAttr[1]
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&#x27;/g, "'")
+        .replace(/&amp;/g, '&');
+      assert.ok(
+        srcdoc.includes('fonts.googleapis.com/css2?family=Poppins'),
+        'Playground Live pane must load the design fonts (falls back to Arial otherwise)'
+      );
+      assert.ok(
+        /artboard-vector-root[^>]*background-color:#F3F4F6/.test(pg.replace(/ /g, '')),
+        'Inspecting the whole screen must keep the real artboard background on the Design pane (parity with Live)'
+      );
+      assert.ok(
+        srcdoc.includes('background-color: #FFFFFF;'),
+        'The root layer fill must reach the Live pane stylesheet too'
+      );
+    }
+  );
 
   const failed = results.filter(r => !r.ok);
   console.log(`\nSummary: ${results.length - failed.length}/${results.length} regression suites passed.\n`);

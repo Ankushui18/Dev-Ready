@@ -12,6 +12,116 @@ function escapeHtml(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
+/**
+ * Reads the intrinsic width/height declared on an `<svg>` root tag.
+ * Figma's absoluteBoundingBox excludes stroke overhang (and collapses 1D lines to height=0 -> 1px)
+ * while exportAsync({ format: 'SVG' }) emits the exact rendered pixel size including strokes, so
+ * callers need the intrinsic size to avoid shrinking icons/arrows by ~50%.
+ */
+export function parseSvgIntrinsicSize(svg: string): { w: number; h: number } | null {
+  const tagMatch = svg.match(/<svg\b[^>]*>/i);
+  if (!tagMatch) return null;
+  const tag = tagMatch[0];
+  const wMatch = tag.match(/\bwidth\s*=\s*["']\s*([0-9]+(?:\.[0-9]+)?)(?:px)?\s*["']/i);
+  const hMatch = tag.match(/\bheight\s*=\s*["']\s*([0-9]+(?:\.[0-9]+)?)(?:px)?\s*["']/i);
+  if (wMatch && hMatch) {
+    const w = parseFloat(wMatch[1]);
+    const h = parseFloat(hMatch[1]);
+    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) return { w, h };
+  }
+  return null;
+}
+
+/** How far an exported SVG may overflow its layer box before we stop treating it as stroke overhang. */
+const SVG_OVERHANG_TOLERANCE = 16;
+
+/**
+ * Resolves the box the inner `<svg>` should actually paint into: the layer box, expanded to the
+ * SVG's intrinsic size when the delta is only Figma's stroke-overhang padding.
+ */
+export function resolveSvgRenderBox(
+  cleanSvg: string,
+  boxW: number,
+  boxH: number
+): { w: number; h: number; expanded: boolean } {
+  const intrinsic = parseSvgIntrinsicSize(cleanSvg);
+  if (
+    intrinsic &&
+    (intrinsic.w > boxW || intrinsic.h > boxH) &&
+    intrinsic.w - boxW <= SVG_OVERHANG_TOLERANCE &&
+    intrinsic.h - boxH <= SVG_OVERHANG_TOLERANCE
+  ) {
+    const w = Math.max(boxW, intrinsic.w);
+    const h = Math.max(boxH, intrinsic.h);
+    return { w, h, expanded: w > boxW + 0.05 || h > boxH + 0.05 };
+  }
+  return { w: boxW, h: boxH, expanded: false };
+}
+
+/** Relative luminance (0 = black, 1 = white) of a hex / rgb(a) / named colour, or null if opaque-unknown. */
+function parseColorLuma(color?: string): number | null {
+  if (!color || typeof color !== 'string') return null;
+  const c = color.trim().toLowerCase();
+  if (c === 'transparent' || c.startsWith('transparent')) return null;
+  if (c === 'white') return 1;
+  if (c === 'black') return 0;
+  const rgb = c.match(/^rgba?\(([^)]+)\)$/);
+  if (rgb) {
+    const parts = rgb[1].split(/[,/\s]+/).filter(Boolean).map(n => parseFloat(n));
+    if (parts.length < 3 || parts.slice(0, 3).some(n => !Number.isFinite(n))) return null;
+    if (parts.length >= 4 && parts[3] === 0) return null;
+    return (0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]) / 255;
+  }
+  let hex = c.replace('#', '');
+  if (hex.length === 3 || hex.length === 4) hex = hex.slice(0, 3).split('').map(ch => ch + ch).join('');
+  if (hex.length === 8) hex = hex.slice(0, 6);
+  if (hex.length !== 6 || /[^0-9a-f]/.test(hex)) return null;
+  const r = parseInt(hex.slice(0, 2), 16);
+  const g = parseInt(hex.slice(2, 4), 16);
+  const b = parseInt(hex.slice(4, 6), 16);
+  return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+}
+
+/**
+ * Picks the stage colour that keeps an isolated layer legible. Icon-only / dark-ink layers have no
+ * painted background of their own, so the previous hard-coded dark stage rendered them invisible
+ * until the developer spotted the contrast toggle.
+ */
+export function suggestPreviewSurface(layer?: InspectLayer | null): PreviewStageSurface {
+  if (!layer) return 'dark';
+
+  const ownFill = layer.fills?.[0];
+  const hasOwnSurface =
+    Boolean(layer.imageUrl) ||
+    ownFill?.type === 'LINEAR_GRADIENT' ||
+    (ownFill?.type === 'IMAGE' || (ownFill?.type === 'SOLID' && (ownFill.opacity ?? 1) >= 0.8));
+  if (hasOwnSurface) return 'dark';
+
+  const inks: number[] = [];
+  const push = (color?: string) => {
+    const luma = parseColorLuma(color);
+    if (luma !== null) inks.push(luma);
+  };
+
+  const walk = (node: InspectLayer, depth: number) => {
+    if (node.visible === false || depth > 3 || inks.length > 40) return;
+    const solid = node.fills?.find(f => f.type === 'SOLID' && f.color && (f.opacity ?? 1) > 0.3);
+    if (solid?.color) push(solid.color);
+    const stroke = node.strokes?.[0];
+    if (stroke?.color) push(stroke.color);
+    if (node.svg) {
+      push(node.svg.match(/\bstroke\s*=\s*["'](#[0-9a-fA-F]{3,8})["']/i)?.[1]);
+      push(node.svg.match(/\bfill\s*=\s*["'](#[0-9a-fA-F]{3,8})["']/i)?.[1]);
+    }
+    node.children?.slice(0, 24).forEach(c => walk(c, depth + 1));
+  };
+  walk(layer, 0);
+
+  if (inks.length === 0) return 'dark';
+  const avg = inks.reduce((a, b) => a + b, 0) / inks.length;
+  return avg < 0.55 ? 'light' : 'dark';
+}
+
 function slugClass(name: string, used: Set<string>): string {
   let base =
     name
@@ -89,20 +199,6 @@ export function buildLiveLayerHtmlCss(
   const cssRules: string[] = [];
   let nodeCount = 0;
   const MAX_PREVIEW_NODES = 350;
-
-  const parseSvgIntrinsicSize = (svg: string): { w: number; h: number } | null => {
-    const tagMatch = svg.match(/<svg\b[^>]*>/i);
-    if (!tagMatch) return null;
-    const tag = tagMatch[0];
-    const wMatch = tag.match(/\bwidth\s*=\s*["']\s*([0-9]+(?:\.[0-9]+)?)(?:px)?\s*["']/i);
-    const hMatch = tag.match(/\bheight\s*=\s*["']\s*([0-9]+(?:\.[0-9]+)?)(?:px)?\s*["']/i);
-    if (wMatch && hMatch) {
-      const w = parseFloat(wMatch[1]);
-      const h = parseFloat(hMatch[1]);
-      if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) return { w, h };
-    }
-    return null;
-  };
 
   const resolveFill = (layer: InspectLayer): string | null => {
     const f = layer.fills?.[0];
@@ -190,6 +286,10 @@ export function buildLiveLayerHtmlCss(
     if (node.type === 'TEXT') {
       if (fill && !fill.startsWith('linear-gradient')) {
         decls.push(`color: ${fill};`);
+      } else {
+        // A TEXT node whose only fill is a gradient/image (or that has no fill at all) still has
+        // to paint legible ink — inheriting the page colour made dark text vanish on dark stages.
+        decls.push('color: #111827;');
       }
     } else if (fill && !node.svg) {
       decls.push(fill.startsWith('linear-gradient') ? `background: ${fill};` : `background-color: ${fill};`);
@@ -248,8 +348,17 @@ export function buildLiveLayerHtmlCss(
             `${e.type === 'INNER_SHADOW' ? 'inset ' : ''}${e.x || 0}px ${e.y || 0}px ${e.blur}px ${e.spread || 0}px ${e.color || 'rgba(0,0,0,0.2)'}`
         );
       if (shadows.length) decls.push(`box-shadow: ${shadows.join(', ')};`);
-      const blur = node.effects.find(e => e.type === 'BACKGROUND_BLUR');
-      if (blur) decls.push(`backdrop-filter: blur(${blur.blur}px);`);
+    }
+    // LAYER_BLUR is a real paint effect (frosted cards, scrim backdrops) — BACKGROUND_BLUR is not.
+    if (node.effects?.length) {
+      const layerBlur = node.effects.find(e => e.type === 'LAYER_BLUR');
+      if (layerBlur && layerBlur.blur > 0) {
+        decls.push(`filter: blur(${Math.round(layerBlur.blur * 100) / 100}px);`);
+      }
+      const bgBlur = node.effects.find(e => e.type === 'BACKGROUND_BLUR');
+      if (bgBlur && bgBlur.blur > 0) {
+        decls.push(`backdrop-filter: blur(${Math.round(bgBlur.blur * 100) / 100}px);`);
+      }
     }
 
     if (typeof node.opacity === 'number' && node.opacity < 0.99) {
@@ -262,7 +371,9 @@ export function buildLiveLayerHtmlCss(
       decls.push('overflow: hidden;');
     }
     if (node.svg) {
-      decls.push('display: inline-flex;');
+      // Auto-layout already emitted `display: flex` — only force the inline variant when free,
+      // otherwise the duplicate declaration silently wins and drops the axis the dev just tuned.
+      if (!node.autoLayout) decls.push('display: inline-flex;');
       decls.push('align-items: center;');
       decls.push('justify-content: center;');
       decls.push('overflow: visible;');
@@ -277,16 +388,13 @@ export function buildLiveLayerHtmlCss(
     }
     if (node.svg) {
       const cleanSvg = sanitizeSvg(node.svg) || '';
-      const intrinsic = parseSvgIntrinsicSize(cleanSvg);
-      if (
-        intrinsic &&
-        (intrinsic.w > node.width || intrinsic.h > node.height) &&
-        intrinsic.w - node.width <= 16 &&
-        intrinsic.h - node.height <= 16
-      ) {
-        const rw = Math.max(node.width, intrinsic.w);
-        const rh = Math.max(node.height, intrinsic.h);
-        cssRules.push(`.${cls} > svg {\n  width: ${fmtSize(rw, unit)};\n  height: ${fmtSize(rh, unit)};\n  flex-shrink: 0;\n}`);
+      const box = resolveSvgRenderBox(cleanSvg, node.width, node.height);
+      if (box.expanded) {
+        cssRules.push(`.${cls} > svg {\n  width: ${fmtSize(box.w, unit)};\n  height: ${fmtSize(box.h, unit)};\n  flex-shrink: 0;\n}`);
+      } else if (cleanSvg) {
+        // Figma scales a vector to fill its layer bounds. Without this, an exported 16×16 glyph
+        // inside a 48×48 icon button renders tiny and off-centre next to its label.
+        cssRules.push(`.${cls} > svg {\n  width: 100%;\n  height: 100%;\n  flex-shrink: 0;\n}`);
       }
       return `${indent}<span class="${cls}">${cleanSvg}</span>`;
     }
@@ -344,6 +452,12 @@ export function buildSandboxedPreviewDoc(opts: {
   scale: number;
   width?: number;
   height?: number;
+  /**
+   * Optional Google Fonts css2 URL. A `srcdoc` iframe is a fresh opaque-origin document, so it can
+   * never see the <link> the studio injects into its own <head> — without this every non-system
+   * family (Poppins, DM Sans, …) silently fell back to Arial only in the Live pane.
+   */
+  fontsHref?: string;
 }): string {
   const safeHtml = sanitizePreviewHtml(opts.html);
   const safeCss = sanitizePreviewCss(opts.css);
@@ -381,11 +495,18 @@ export function buildSandboxedPreviewDoc(opts: {
     ? `width: ${opts.width}px;\n    height: ${opts.height}px;\n    transform: scale(${safeScale});\n    transform-origin: top left;`
     : `transform: scale(${safeScale});\n    transform-origin: top left;`;
 
+  // Only allow a well-formed Google Fonts css2 URL through — the srcDoc is still an attribute string.
+  const fontsLink =
+    typeof opts.fontsHref === 'string' &&
+    /^https:\/\/fonts\.googleapis\.com\/css2\?[\w%&;:.,=+*@-]*$/.test(opts.fontsHref)
+      ? `<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />\n<link rel="stylesheet" href="${opts.fontsHref}" />\n`
+      : '';
+
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<style>
+${fontsLink}<style>
   *, *::before, *::after { box-sizing: border-box; }
   h1, h2, h3, h4, h5, h6, p { margin: 0; }
   html, body {
@@ -398,7 +519,18 @@ export function buildSandboxedPreviewDoc(opts: {
     overflow: hidden;
     -webkit-font-smoothing: antialiased;
   }
-  button { font: inherit; color: inherit; cursor: pointer; background: none; border: none; }
+  /* UA defaults (1px 6px padding, centred text, 4px border) must go or the live pane drifts
+     a few px away from the Figma geometry for every interactive layer. */
+  button {
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+    background: none;
+    border: none;
+    padding: 0;
+    margin: 0;
+    text-align: inherit;
+  }
   .preview-scroller {
     width: 100%;
     height: 100%;

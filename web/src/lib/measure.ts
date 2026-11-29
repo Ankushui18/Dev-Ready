@@ -32,6 +32,30 @@ export interface GapOverlay {
   value: number;
 }
 
+export interface ArtboardLocalRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Rebases a layer rect onto its artboard origin. InspectLayer x/y are stored in absolute canvas
+ * space (a frame imported from a multi-artboard page rarely starts at 0,0), so overlays painted
+ * inside an artboard-sized box — diff rings, hit targets, annotation chips — must subtract the
+ * root's own x/y or everything slides by exactly the artboard offset.
+ */
+export function toArtboardLocalRect(layer: InspectLayer, root?: InspectLayer | null): ArtboardLocalRect {
+  const ox = Number(root?.x) || 0;
+  const oy = Number(root?.y) || 0;
+  return {
+    x: (Number(layer.x) || 0) - ox,
+    y: (Number(layer.y) || 0) - oy,
+    width: Number(layer.width) || 0,
+    height: Number(layer.height) || 0
+  };
+}
+
 export function formatUnit(px: number, unit: UnitMode, baseFont = 16): string {
   const rounded = Math.round(px * 100) / 100;
   if (unit === 'rem') {
