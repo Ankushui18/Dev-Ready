@@ -113,13 +113,32 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   const [tab, setTab] = useState<'layers' | 'screens'>('layers');
   const [query, setQuery] = useState('');
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [visibleLimit, setVisibleLimit] = useState(200);
   const [readyStripOpen, setReadyStripOpen] = useState(true);
   const selectedRowRef = useRef<HTMLDivElement>(null);
 
-  // Clear layer search query cleanly when switching screens
+  // Clear layer search & auto-collapse deep subtrees for massive frames (>120 layers)
   useEffect(() => {
     setQuery('');
-  }, [activeScreen.id]);
+    setVisibleLimit(200);
+    let total = 0;
+    const deepContainers: string[] = [];
+    const walk = (n: InspectLayer, depth: number) => {
+      total++;
+      if (depth >= 2 && n.children && n.children.length > 0) deepContainers.push(n.id);
+      if (n.children) {
+        for (const c of n.children) walk(c, depth + 1);
+      }
+    };
+    walk(activeScreen.root, 0);
+    if (total > 120) {
+      const next: Record<string, boolean> = {};
+      for (const id of deepContainers) next[id] = true;
+      setCollapsed(next);
+    } else {
+      setCollapsed({});
+    }
+  }, [activeScreen.id, activeScreen.root]);
 
   // Auto-expand ancestor chain whenever a nested layer is clicked on canvas
   useEffect(() => {
@@ -203,28 +222,53 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
 
   const normalizedQuery = query.trim().toLowerCase();
 
-  const matchesSearch = (layer: InspectLayer): boolean => {
-    if (!normalizedQuery) return true;
-    if (layer.name.toLowerCase().includes(normalizedQuery)) return true;
-    if (layer.text && layer.text.toLowerCase().includes(normalizedQuery)) return true;
-    if (layer.componentName && layer.componentName.toLowerCase().includes(normalizedQuery)) return true;
-    return Boolean(layer.children?.some(matchesSearch));
-  };
-
   const visibleFlatNodes = useMemo(() => {
-    const out: Array<{ node: InspectLayer; parentId: string | null }> = [];
-    const walk = (node: InspectLayer, parentId: string | null) => {
+    const out: Array<{ node: InspectLayer; parentId: string | null; depth: number }> = [];
+    const matchMemo = new Map<string, boolean>();
+    const matches = (layer: InspectLayer): boolean => {
+      if (!normalizedQuery) return true;
+      const cached = matchMemo.get(layer.id);
+      if (cached !== undefined) return cached;
+      let ok =
+        layer.name.toLowerCase().includes(normalizedQuery) ||
+        Boolean(layer.text && layer.text.toLowerCase().includes(normalizedQuery)) ||
+        Boolean(layer.componentName && layer.componentName.toLowerCase().includes(normalizedQuery));
+      if (!ok && layer.children) {
+        for (const c of layer.children) {
+          if (matches(c)) {
+            ok = true;
+            break;
+          }
+        }
+      }
+      matchMemo.set(layer.id, ok);
+      return ok;
+    };
+
+    const walk = (node: InspectLayer, parentId: string | null, depth: number) => {
       if (node.visible === false) return;
-      if (!matchesSearch(node)) return;
-      out.push({ node, parentId });
+      if (!matches(node)) return;
+      out.push({ node, parentId, depth });
       const isCol = collapsed[node.id] && !normalizedQuery;
       if (!isCol && node.children) {
-        for (const c of node.children) walk(c, node.id);
+        for (const c of node.children) walk(c, node.id, depth + 1);
       }
     };
-    walk(activeScreen.root, null);
+    walk(activeScreen.root, null, 0);
     return out;
   }, [activeScreen.root, collapsed, normalizedQuery]);
+
+  // Ensure the selected row is always within the rendered window
+  const selectedIdxInFlat = useMemo(
+    () => visibleFlatNodes.findIndex(x => x.node.id === selectedId),
+    [visibleFlatNodes, selectedId]
+  );
+  const effectiveRenderLimit = Math.max(visibleLimit, selectedIdxInFlat >= 0 ? selectedIdxInFlat + 24 : visibleLimit);
+  const renderedRows = useMemo(
+    () => visibleFlatNodes.slice(0, effectiveRenderLimit),
+    [visibleFlatNodes, effectiveRenderLimit]
+  );
+  const hiddenRowCount = Math.max(0, visibleFlatNodes.length - renderedRows.length);
 
   const handleTreeKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (!visibleFlatNodes.length) return;
@@ -259,10 +303,7 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     }
   };
 
-  const renderNode = (node: InspectLayer, depth: number) => {
-    if (node.visible === false) return null;
-    if (!matchesSearch(node)) return null;
-
+  const renderFlatRow = (node: InspectLayer, depth: number) => {
     const hasKids = Boolean(node.children && node.children.length > 0);
     const isCollapsed = collapsed[node.id] && !normalizedQuery;
     const isSelected = selectedId === node.id;
@@ -270,35 +311,33 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
     const isComp = node.type === 'COMPONENT' || node.type === 'INSTANCE';
 
     return (
-      <React.Fragment key={node.id}>
-        <div
-          ref={isSelected ? selectedRowRef : undefined}
-          className={`tree-row ${isSelected ? 'selected' : ''} ${isHovered ? 'hovered' : ''} ${isComp ? 'is-comp' : ''}`}
-          style={{ paddingLeft: 8 + depth * 14 }}
-          onClick={() => onSelectLayer(node.id)}
-          onMouseEnter={() => onHoverLayer(node.id)}
-          onMouseLeave={() => onHoverLayer(null)}
+      <div
+        key={node.id}
+        ref={isSelected ? selectedRowRef : undefined}
+        className={`tree-row ${isSelected ? 'selected' : ''} ${isHovered ? 'hovered' : ''} ${isComp ? 'is-comp' : ''}`}
+        style={{ paddingLeft: 8 + depth * 14 }}
+        onClick={() => onSelectLayer(node.id)}
+        onMouseEnter={() => onHoverLayer(node.id)}
+        onMouseLeave={() => onHoverLayer(null)}
+      >
+        <button
+          className={`tree-caret ${hasKids ? '' : 'empty'}`}
+          onClick={e => hasKids && toggleCollapse(node.id, e)}
+          tabIndex={-1}
+          aria-label={isCollapsed ? 'Expand' : 'Collapse'}
         >
-          <button
-            className={`tree-caret ${hasKids ? '' : 'empty'}`}
-            onClick={e => hasKids && toggleCollapse(node.id, e)}
-            tabIndex={-1}
-            aria-label={isCollapsed ? 'Expand' : 'Collapse'}
-          >
-            {hasKids ? (isCollapsed ? <ChevronRight size={10} /> : <ChevronDown size={10} />) : null}
-          </button>
-          <LayerIcon node={node} />
-          <span className="tree-name" title={node.name}>
-            {node.name}
+          {hasKids ? (isCollapsed ? <ChevronRight size={10} /> : <ChevronDown size={10} />) : null}
+        </button>
+        <LayerIcon node={node} />
+        <span className="tree-name" title={node.name}>
+          {node.name}
+        </span>
+        {(isSelected || isHovered) && (
+          <span className="tree-dim mono">
+            {Math.round(node.width)}×{Math.round(node.height)}
           </span>
-          {(isSelected || isHovered) && (
-            <span className="tree-dim mono">
-              {Math.round(node.width)}×{Math.round(node.height)}
-            </span>
-          )}
-        </div>
-        {hasKids && !isCollapsed && node.children!.map(child => renderNode(child, depth + 1))}
-      </React.Fragment>
+        )}
+      </div>
     );
   };
 
@@ -468,8 +507,19 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             aria-label="Layer hierarchy"
             onKeyDown={handleTreeKeyDown}
           >
-            {matchesSearch(activeScreen.root) ? (
-              renderNode(activeScreen.root, 0)
+            {renderedRows.length > 0 ? (
+              <>
+                {renderedRows.map(r => renderFlatRow(r.node, r.depth))}
+                {hiddenRowCount > 0 && (
+                  <button
+                    type="button"
+                    className="tree-show-more"
+                    onClick={() => setVisibleLimit(l => l + 200)}
+                  >
+                    Show {Math.min(200, hiddenRowCount)} more layers ({hiddenRowCount} hidden)
+                  </button>
+                )}
+              </>
             ) : (
               <div className="tree-empty">No layers match &ldquo;{query.trim()}&rdquo;</div>
             )}

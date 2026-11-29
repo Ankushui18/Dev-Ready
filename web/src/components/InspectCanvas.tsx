@@ -404,7 +404,7 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
 
   const allOutlines = useMemo(() => {
     if (!showOutlines) return [];
-    return allLayersFlat;
+    return allLayersFlat.filter(l => l.visible !== false && l.width >= 2 && l.height >= 2).slice(0, 600);
   }, [showOutlines, allLayersFlat]);
 
   const resolvedAnnotations = useMemo(() => {
@@ -487,15 +487,36 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
     }
   };
 
+  const hoverRafRef = useRef<number | null>(null);
+  const rulerRafRef = useRef<number | null>(null);
+  const lastHoverIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    lastHoverIdRef.current = hoveredId;
+  }, [hoveredId]);
+
+  useEffect(() => {
+    return () => {
+      if (hoverRafRef.current !== null) cancelAnimationFrame(hoverRafRef.current);
+      if (rulerRafRef.current !== null) cancelAnimationFrame(rulerRafRef.current);
+    };
+  }, []);
+
   const handleMouseMove = (e: React.MouseEvent) => {
-    const vp = viewportRef.current;
-    if (vp) {
+    if (!showRulers) return;
+    const clientX = e.clientX;
+    const clientY = e.clientY;
+    if (rulerRafRef.current !== null) return;
+    rulerRafRef.current = requestAnimationFrame(() => {
+      rulerRafRef.current = null;
+      const vp = viewportRef.current;
+      if (!vp) return;
       const vr = vp.getBoundingClientRect();
       setCursorArtboard({
-        x: (e.clientX - vr.left - boardLeft) / zoom,
-        y: (e.clientY - vr.top - boardTop) / zoom
+        x: (clientX - vr.left - boardLeft) / zoom,
+        y: (clientY - vr.top - boardTop) / zoom
       });
-    }
+    });
   };
 
   const handleMouseUp = () => setIsPanning(false);
@@ -510,10 +531,20 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
 
   const handleBoardMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
     if (panModeActive || viewMode !== 'inspect') return;
-    const { ax, ay } = artboardCoords(e);
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ax = (e.clientX - rect.left) / zoom;
+    const ay = (e.clientY - rect.top) / zoom;
     const deep = e.metaKey || e.ctrlKey || modDown;
-    const hit = hitTestLayerSmart(bundle.root, ax, ay, { deep, currentSelectedId: selectedId });
-    onHover(hit ? hit.id : null);
+    if (hoverRafRef.current !== null) cancelAnimationFrame(hoverRafRef.current);
+    hoverRafRef.current = requestAnimationFrame(() => {
+      hoverRafRef.current = null;
+      const hit = hitTestLayerSmart(bundle.root, ax, ay, { deep, currentSelectedId: selectedId });
+      const nextId = hit ? hit.id : null;
+      if (nextId !== lastHoverIdRef.current) {
+        lastHoverIdRef.current = nextId;
+        onHover(nextId);
+      }
+    });
   };
 
   const openAnnotateDraft = (layer: InspectLayer, clientX: number, clientY: number) => {
