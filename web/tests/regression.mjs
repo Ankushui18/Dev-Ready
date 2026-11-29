@@ -1054,6 +1054,80 @@ try {
     const siblingCount = (multiCanvasHtml.match(/class="sibling-artboard-wrap"/g) || []).length;
     assert.equal(siblingCount, 3, 'Expected 3 sibling artboards rendered alongside the active artboard');
     assert.ok(multiCanvasHtml.includes('All (4)') && multiCanvasHtml.includes('Focus'), 'Expected All (4) / Focus dock toggle');
+
+    // Live Preview HTML/CSS fidelity: numeric layer names ("38 14"), flex TEXT width/centering, zero h3 margin, no SVG CSS borders
+    const liveCardBundle = {
+      ...fidelityBundle,
+      root: {
+        id: 'card-root',
+        name: 'Approval Card',
+        type: 'FRAME',
+        x: 0,
+        y: 0,
+        width: 311,
+        height: 140,
+        autoLayout: {
+          direction: 'VERTICAL',
+          gap: 8,
+          paddingTop: 20,
+          paddingRight: 20,
+          paddingBottom: 20,
+          paddingLeft: 20,
+          alignItems: 'START',
+          justifyContent: 'CENTER'
+        },
+        children: [
+          {
+            id: 'lbl-code',
+            name: 'Approval code',
+            type: 'TEXT',
+            x: 20,
+            y: 20,
+            width: 271,
+            height: 16,
+            text: 'Approval code',
+            typography: {
+              fontFamily: 'Inter',
+              fontWeight: 600,
+              fontSize: 12,
+              lineHeight: 16,
+              textAlign: 'CENTER',
+              textTransform: 'UPPERCASE'
+            }
+          },
+          {
+            id: 'num-code',
+            name: '38 14',
+            type: 'TEXT',
+            x: 20,
+            y: 44,
+            width: 271,
+            height: 36,
+            text: '38 14',
+            typography: {
+              fontFamily: 'Inter',
+              fontWeight: 700,
+              fontSize: 32,
+              lineHeight: 36,
+              letterSpacing: 4,
+              textAlign: 'CENTER'
+            }
+          }
+        ]
+      }
+    };
+    const liveOut = livePreviewMod.buildLiveLayerHtmlCss(liveCardBundle.root, liveCardBundle, 'px');
+    assert.ok(liveOut.html.includes('class="l-38-14"'), 'Numeric layer name "38 14" must get valid CSS class "l-38-14"');
+    assert.ok(liveOut.css.includes('.l-38-14 {') && !liveOut.css.includes('.38-14 {'), 'CSS must not emit invalid digit-leading selector .38-14');
+    assert.ok(liveOut.css.includes('width: 271px;') && liveOut.css.includes('justify-content: center;'), 'Flex TEXT nodes must preserve exact width and centering');
+    const liveDoc = livePreviewMod.buildSandboxedPreviewDoc({
+      html: liveOut.html,
+      css: liveOut.css,
+      state: 'default',
+      surface: 'dark',
+      scale: 1
+    });
+    assert.ok(liveDoc.includes('h1, h2, h3, h4, h5, h6, p { margin: 0; }'), 'Preview iframe must reset browser heading margins to prevent text overlap');
   });
 
   const failed = results.filter(r => !r.ok);
