@@ -111,6 +111,12 @@ const ArtboardVectorViewInner: React.FC<ArtboardVectorViewProps> = ({
       const stroke = node.strokes?.[0];
       const strokeColor = stroke ? resolveColor(stroke.color, stroke.token) || stroke.color : undefined;
 
+      const hasSvg = Boolean(node.svg);
+      const radiusVal =
+        node.type === 'ELLIPSE' && node.radius === undefined
+          ? '50%'
+          : scaledRadius(node.radius, s);
+
       const style: React.CSSProperties = {
         position: 'absolute',
         left: (node.x - parentX) * s,
@@ -118,13 +124,14 @@ const ArtboardVectorViewInner: React.FC<ArtboardVectorViewProps> = ({
         width: node.width * s,
         height: node.height * s,
         boxSizing: 'border-box',
-        borderRadius: scaledRadius(node.radius, s),
+        borderRadius: radiusVal,
         opacity: node.opacity,
-        boxShadow: resolveShadow(node),
-        overflow: node.clipsContent ? 'hidden' : undefined
+        boxShadow: hasSvg ? undefined : resolveShadow(node),
+        overflow: hasSvg ? 'visible' : node.clipsContent ? 'hidden' : undefined
       };
 
-      if (stroke && strokeColor) {
+      // Never draw CSS box borders around exported vector SVGs — the SVG geometry already contains its exact strokes
+      if (!hasSvg && stroke && strokeColor) {
         style.border = `${Math.max(1, stroke.width * s)}px ${stroke.dash ? 'dashed' : 'solid'} ${strokeColor}`;
       }
 
@@ -166,6 +173,9 @@ const ArtboardVectorViewInner: React.FC<ArtboardVectorViewProps> = ({
           if (isSingleLine) {
             style.display = 'flex';
             style.alignItems = 'center';
+            style.whiteSpace = 'nowrap';
+            style.wordBreak = 'normal';
+            style.overflow = 'visible';
             if (t.textAlign === 'CENTER') {
               style.justifyContent = 'center';
               style.textAlign = 'center';
@@ -185,15 +195,7 @@ const ArtboardVectorViewInner: React.FC<ArtboardVectorViewProps> = ({
         );
       }
 
-      if (fill) {
-        if (fill.startsWith('linear-gradient')) {
-          style.background = fill;
-        } else {
-          style.backgroundColor = fill;
-        }
-      }
-
-      if (node.svg) {
+      if (hasSvg && node.svg) {
         return (
           <div
             key={node.id}
@@ -202,6 +204,14 @@ const ArtboardVectorViewInner: React.FC<ArtboardVectorViewProps> = ({
             dangerouslySetInnerHTML={{ __html: sanitizeSvg(node.svg) || '' }}
           />
         );
+      }
+
+      if (fill) {
+        if (fill.startsWith('linear-gradient')) {
+          style.background = fill;
+        } else {
+          style.backgroundColor = fill;
+        }
       }
 
       return (
