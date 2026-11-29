@@ -23,6 +23,7 @@ import {
   Plus,
   Search,
   Share2,
+  ShieldCheck,
   Sparkles,
   Star,
   Sun,
@@ -34,6 +35,7 @@ import type { DevReadyBundle, InspectLayer, ScreenStatus } from '../types';
 import { ArtboardVectorView } from './ArtboardVectorView';
 import { PopoverSelect } from './PopoverSelect';
 import type { ImportTab } from './TransferModal';
+import { TrustSecurityModal } from './TrustSecurityModal';
 import { fmtMod } from '../lib/platform';
 
 export type WorkspaceSection = 'recents' | 'pinned' | 'imports' | 'ready' | 'samples';
@@ -137,6 +139,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [heroUrl, setHeroUrl] = useState('');
   const [importMenuOpen, setImportMenuOpen] = useState(false);
+  const [showTrustModal, setShowTrustModal] = useState(false);
   const importMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -666,6 +669,15 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
           <button
             type="button"
             className="ws-foot-btn"
+            onClick={() => setShowTrustModal(true)}
+            title="Security & Privacy Architecture"
+            aria-label="Security and privacy"
+          >
+            <ShieldCheck size={13} />
+          </button>
+          <button
+            type="button"
+            className="ws-foot-btn"
             onClick={onOpenShortcuts}
             title="Keyboard shortcuts (?)"
             aria-label="Keyboard shortcuts"
@@ -999,6 +1011,8 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
           )}
         </div>
       </main>
+
+      {showTrustModal && <TrustSecurityModal onClose={() => setShowTrustModal(false)} />}
     </div>
   );
 };

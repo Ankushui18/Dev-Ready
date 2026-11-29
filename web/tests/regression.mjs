@@ -81,6 +81,7 @@ try {
       path.join(WEB_DIR, 'src/lib/livePreview.ts'),
       path.join(WEB_DIR, 'src/lib/tokenPack.ts'),
       path.join(WEB_DIR, 'src/components/ComponentPlaygroundModal.tsx'),
+      path.join(WEB_DIR, 'src/components/TrustSecurityModal.tsx'),
       path.join(WEB_DIR, 'src/components/RightInspector.tsx'),
       path.join(WEB_DIR, 'src/components/ShareModal.tsx'),
       path.join(WEB_DIR, 'src/components/TransferModal.tsx')
@@ -123,6 +124,7 @@ try {
   const livePreviewMod = await loadBuilt('lib/livePreview.js');
   const tokenPackMod = await loadBuilt('lib/tokenPack.js');
   const { ComponentPlaygroundModal } = await loadBuilt('components/ComponentPlaygroundModal.js');
+  const { TrustSecurityModal } = await loadBuilt('components/TrustSecurityModal.js');
 
   const runtimeMod = await loadApi('_lib/runtime.js');
   const { default: healthHandler } = await loadApi('health.js');
@@ -814,6 +816,14 @@ try {
     assert.equal(packBytes[0], 0x50);
     assert.equal(packBytes[1], 0x4b);
     assert.equal(tokenPack.fileCount, 11);
+
+    // Launch & Trust Kit: OG card asset, social meta tags, robots.txt & TrustSecurityModal SSR
+    assert.ok(fs.existsSync(path.join(WEB_DIR, 'public/og-card.png')), 'Missing public/og-card.png');
+    assert.ok(fs.existsSync(path.join(WEB_DIR, 'public/robots.txt')), 'Missing public/robots.txt');
+    const indexHtml = fs.readFileSync(path.join(WEB_DIR, 'index.html'), 'utf8');
+    assert.ok(indexHtml.includes('og:image') && indexHtml.includes('twitter:card'));
+    const trustHtml = renderToStaticMarkup(React.createElement(TrustSecurityModal, { onClose: noop }));
+    assert.ok(trustHtml.includes('Zero-Knowledge Share Encryption') && trustHtml.includes('AES-256-GCM'));
   });
 
   const failed = results.filter(r => !r.ok);

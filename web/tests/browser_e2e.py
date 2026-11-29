@@ -104,7 +104,15 @@ def run_suite() -> None:
             # Verify Escape closes the modal cleanly
             page.keyboard.press("Escape")
             import_dialog.wait_for(state="hidden", timeout=5000)
-            print("  ✓ Workspace Home, compact + Import popover & Import modal focus/Escape")
+
+            # Security & Privacy Trust modal
+            page.locator("button[aria-label='Security and privacy']").click()
+            trust_dialog = page.locator("[role='dialog'][aria-label='Security and privacy architecture']")
+            trust_dialog.wait_for(state="visible", timeout=5000)
+            assert "Zero-Knowledge Share Encryption" in trust_dialog.inner_text()
+            page.keyboard.press("Escape")
+            trust_dialog.wait_for(state="hidden", timeout=5000)
+            print("  ✓ Workspace Home, compact + Import popover, Import & Security/Privacy modals")
 
             # 2. Enter Inspect Editor + Layer Tree + Tokens / Variables Table / Assets / Code
             page.locator(".ws-card").first.click()
