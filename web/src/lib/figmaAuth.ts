@@ -12,6 +12,7 @@ export interface FigmaUserProfile {
 
 export interface FigmaAuthSession {
   token: string;
+  refreshToken?: string;
   authType: 'oauth' | 'pat';
   expiresAt?: number;
   user?: FigmaUserProfile;
@@ -91,11 +92,13 @@ export function saveFigmaPat(token: string): void {
 
 export function saveFigmaOAuthSession(session: {
   accessToken: string;
+  refreshToken?: string;
   expiresAt?: number;
   user?: FigmaUserProfile;
 }): FigmaAuthSession {
   const record: FigmaAuthSession = {
     token: session.accessToken,
+    refreshToken: session.refreshToken,
     authType: 'oauth',
     expiresAt: session.expiresAt,
     user: session.user
@@ -106,6 +109,33 @@ export function saveFigmaOAuthSession(session: {
     // ignore
   }
   return record;
+}
+
+/** Milestone 5B: Refresh an expiring Figma OAuth access token via /api/figma-auth?action=refresh */
+export async function refreshFigmaOAuthSession(): Promise<FigmaAuthSession | null> {
+  const current = getFigmaSession();
+  if (!current || current.authType !== 'oauth' || !current.refreshToken) return null;
+  try {
+    const res = await fetch('/api/figma-auth?action=refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: current.refreshToken })
+    });
+    if (!res.ok) {
+      if (res.status === 401) disconnectFigmaOAuth();
+      return null;
+    }
+    const data = (await res.json()) as { accessToken?: string; expiresAt?: number };
+    if (!data.accessToken) return null;
+    return saveFigmaOAuthSession({
+      accessToken: data.accessToken,
+      refreshToken: current.refreshToken,
+      expiresAt: data.expiresAt,
+      user: current.user
+    });
+  } catch {
+    return null;
+  }
 }
 
 export function disconnectFigmaOAuth(): void {
@@ -148,6 +178,7 @@ export function consumeFigmaOAuthCallbackFromUrl(): {
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       const json = JSON.parse(new TextDecoder().decode(bytes)) as {
         accessToken?: string;
+        refreshToken?: string;
         expiresAt?: number;
         user?: FigmaUserProfile;
       };
@@ -160,6 +191,7 @@ export function consumeFigmaOAuthCallbackFromUrl(): {
       if (json.accessToken) {
         const session = saveFigmaOAuthSession({
           accessToken: json.accessToken,
+          refreshToken: json.refreshToken,
           expiresAt: json.expiresAt,
           user: json.user
         });

@@ -8201,6 +8201,30 @@ button:focus-visible,
   color: var(--dev-green);
 }
 
+.live-mcp-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.live-mcp-rotate {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  color: var(--blue);
+  opacity: 0.9;
+  transition: opacity 0.12s;
+}
+.live-mcp-rotate:hover:not(:disabled) {
+  opacity: 1;
+  text-decoration: underline;
+}
+.live-mcp-rotate:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
 .live-mcp-revoke {
   font-size: 10px;
   color: var(--err-text);
@@ -8566,6 +8590,26 @@ button:focus-visible,
   border: 1px solid var(--border);
   padding: 2px 7px;
   border-radius: 5px;
+}
+
+.share-perm-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.share-perm-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.share-perm-lbl {
+  font-size: 10.5px;
+  color: var(--text-3);
 }
 
 

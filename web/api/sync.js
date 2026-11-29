@@ -1,39 +1,29 @@
 /**
  * Vercel Serverless Function: /api/sync
  *
- * Lightweight Team Sync API for shared screen handoff status (`ready` | `in-progress` | `done`)
- * and collaborative layer/screen review comments on shared links (?s=...) or synced rooms.
- *
- * Backed by Upstash Redis when UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN are configured
- * (30-day TTL), with automatic in-memory fallback for zero-config previews and local dev.
+ * Production-hardened Team Sync API:
+ * - 5A: Upstash Redis durable storage (30-day TTL) with graceful fallback
+ * - 5B: Rate limiting, room/status validation, comment length & count caps
+ * - 5C: Structured JSON logs, X-Request-Id tracing, and usage metrics
  */
 import crypto from 'node:crypto';
+import {
+  applyCommonHeaders,
+  checkRateLimit,
+  generateRequestId,
+  kvGetJson,
+  kvSetJson,
+  logEvent,
+  recordMetric,
+  TTL_POLICIES
+} from './_lib/runtime.js';
 
-const TTL_SECONDS = 30 * 24 * 60 * 60; // 30 days
 const ROOM_RE = /^[A-Za-z0-9_:-]{4,64}$/;
 const VALID_STATUSES = new Set(['ready', 'in-progress', 'done']);
 const MAX_COMMENTS = 100;
 
-const memoryStore = globalThis.__devreadySyncStore || new Map();
-globalThis.__devreadySyncStore = memoryStore;
-
-function pruneMemory() {
-  const now = Date.now();
-  for (const [k, v] of memoryStore.entries()) {
-    if (v.expiresAt <= now) memoryStore.delete(k);
-  }
-  while (memoryStore.size > 100) {
-    const oldest = memoryStore.keys().next().value;
-    if (oldest) memoryStore.delete(oldest);
-    else break;
-  }
-}
-
-function upstashConfig() {
-  const url = process.env.UPSTASH_REDIS_REST_URL;
-  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
-  if (url && token) return { url: url.replace(/\/+$/, ''), token };
-  return null;
+function keyFor(room) {
+  return `devready:sync:${room}`;
 }
 
 function defaultState(room) {
@@ -46,73 +36,49 @@ function defaultState(room) {
   };
 }
 
-async function readRoom(room) {
-  const cfg = upstashConfig();
-  if (cfg) {
-    const res = await fetch(`${cfg.url}/get/devready:sync:${encodeURIComponent(room)}`, {
-      headers: { Authorization: `Bearer ${cfg.token}` }
-    });
-    if (!res.ok) return { state: defaultState(room), backend: 'upstash' };
-    const json = await res.json();
-    if (!json || typeof json.result !== 'string') {
-      return { state: defaultState(room), backend: 'upstash' };
-    }
-    return { state: JSON.parse(json.result), backend: 'upstash' };
-  }
-  pruneMemory();
-  const hit = memoryStore.get(room);
-  if (!hit || hit.expiresAt <= Date.now()) {
-    return { state: defaultState(room), backend: 'memory' };
-  }
-  return { state: JSON.parse(hit.data), backend: 'memory' };
-}
-
-async function writeRoom(room, state) {
-  const cfg = upstashConfig();
-  const serialized = JSON.stringify(state);
-  if (cfg) {
-    const res = await fetch(`${cfg.url}/set/devready:sync:${encodeURIComponent(room)}?EX=${TTL_SECONDS}`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${cfg.token}`,
-        'Content-Type': 'text/plain; charset=utf-8'
-      },
-      body: serialized
-    });
-    if (!res.ok) throw new Error('Team sync write failed (' + res.status + ')');
-    return 'upstash';
-  }
-  pruneMemory();
-  memoryStore.set(room, { data: serialized, expiresAt: Date.now() + TTL_SECONDS * 1000 });
-  return 'memory';
-}
-
 function cleanText(val, maxLen) {
-  return typeof val === 'string' ? val.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').trim().slice(0, maxLen) : '';
+  return typeof val === 'string'
+    ? val.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').trim().slice(0, maxLen)
+    : '';
 }
 
 export default async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-  res.setHeader('Cache-Control', 'no-store');
-  res.setHeader('X-Content-Type-Options', 'nosniff');
+  const requestId = generateRequestId();
+  const startedAt = Date.now();
+  applyCommonHeaders(res, { methods: 'GET, POST, OPTIONS', requestId });
 
   if (req.method === 'OPTIONS') {
     return res.status(204).end();
   }
 
+  const rlCfg = req.method === 'POST' ? { limit: 60, windowSec: 60 } : { limit: 180, windowSec: 60 };
+  const rl = await checkRateLimit(req, res, `sync:${req.method}`, rlCfg);
+  if (!rl.allowed) {
+    logEvent('warn', '/api/sync', 'rate_limited', { requestId, method: req.method });
+    return res.status(429).json({
+      error: 'Too many sync requests — slow down slightly.',
+      retryAfterSec: rl.retryAfterSec,
+      requestId
+    });
+  }
+
   const room = typeof req.query?.room === 'string' ? req.query.room.trim() : '';
   if (!room || !ROOM_RE.test(room)) {
-    return res.status(400).json({ error: 'Invalid sync room ID' });
+    return res.status(400).json({ error: 'Invalid sync room ID', requestId });
   }
 
   if (req.method === 'GET') {
     try {
-      const { state, backend } = await readRoom(room);
-      return res.status(200).json({ ...state, backend });
+      const { value, backend, degraded } = await kvGetJson(keyFor(room), '/api/sync');
+      const state = value || defaultState(room);
+      return res.status(200).json({ ...state, backend, degraded, requestId });
     } catch (err) {
-      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load sync state' });
+      recordMetric('errors', 1).catch(() => {});
+      logEvent('error', '/api/sync', 'sync_read_error', {
+        requestId,
+        error: err instanceof Error ? err.message : 'unknown'
+      });
+      return res.status(500).json({ error: 'Failed to load sync state', requestId });
     }
   }
 
@@ -122,15 +88,16 @@ export default async function handler(req, res) {
       try {
         body = JSON.parse(body);
       } catch {
-        return res.status(400).json({ error: 'Invalid JSON body' });
+        return res.status(400).json({ error: 'Invalid JSON body', requestId });
       }
     }
     if (!body || typeof body !== 'object') {
-      return res.status(400).json({ error: 'Invalid JSON body' });
+      return res.status(400).json({ error: 'Invalid JSON body', requestId });
     }
 
     try {
-      const { state } = await readRoom(room);
+      const { value } = await kvGetJson(keyFor(room), '/api/sync');
+      const state = value || defaultState(room);
       const now = new Date().toISOString();
       const author = cleanText(body.author, 48) || 'Teammate';
       const action = body.action;
@@ -138,14 +105,14 @@ export default async function handler(req, res) {
       if (action === 'status') {
         const nextStatus = cleanText(body.status, 24);
         if (!VALID_STATUSES.has(nextStatus)) {
-          return res.status(400).json({ error: 'Invalid status (expected ready, in-progress, or done)' });
+          return res.status(400).json({ error: 'Invalid status (expected ready, in-progress, or done)', requestId });
         }
         state.status = nextStatus;
         state.updatedAt = now;
         state.updatedBy = author;
       } else if (action === 'comment') {
         const text = cleanText(body.text, 1000);
-        if (!text) return res.status(400).json({ error: 'Comment text is required' });
+        if (!text) return res.status(400).json({ error: 'Comment text is required', requestId });
         const comment = {
           id: `cmt-${crypto.randomBytes(6).toString('base64url')}`,
           author,
@@ -160,7 +127,7 @@ export default async function handler(req, res) {
         state.updatedBy = author;
       } else if (action === 'resolve') {
         const commentId = cleanText(body.commentId, 64);
-        if (!commentId) return res.status(400).json({ error: 'commentId is required' });
+        if (!commentId) return res.status(400).json({ error: 'commentId is required', requestId });
         state.comments = (Array.isArray(state.comments) ? state.comments : []).map(c =>
           c.id === commentId ? { ...c, resolved: !c.resolved } : c
         );
@@ -168,20 +135,38 @@ export default async function handler(req, res) {
         state.updatedBy = author;
       } else if (action === 'delete') {
         const commentId = cleanText(body.commentId, 64);
-        if (!commentId) return res.status(400).json({ error: 'commentId is required' });
+        if (!commentId) return res.status(400).json({ error: 'commentId is required', requestId });
         state.comments = (Array.isArray(state.comments) ? state.comments : []).filter(c => c.id !== commentId);
         state.updatedAt = now;
         state.updatedBy = author;
       } else {
-        return res.status(400).json({ error: 'Unsupported action (expected status, comment, resolve, or delete)' });
+        return res.status(400).json({
+          error: 'Unsupported action (expected status, comment, resolve, or delete)',
+          requestId
+        });
       }
 
-      const backend = await writeRoom(room, state);
-      return res.status(200).json({ ...state, backend });
+      const { backend, degraded } = await kvSetJson(keyFor(room), state, TTL_POLICIES.SYNC_SEC, '/api/sync');
+      recordMetric('sync_updates', 1).catch(() => {});
+      logEvent('info', '/api/sync', 'sync_updated', {
+        requestId,
+        room,
+        action,
+        backend,
+        degraded,
+        durationMs: Date.now() - startedAt
+      });
+
+      return res.status(200).json({ ...state, backend, degraded, requestId });
     } catch (err) {
-      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update sync state' });
+      recordMetric('errors', 1).catch(() => {});
+      logEvent('error', '/api/sync', 'sync_write_error', {
+        requestId,
+        error: err instanceof Error ? err.message : 'unknown'
+      });
+      return res.status(500).json({ error: 'Failed to update sync state', requestId });
     }
   }
 
-  return res.status(405).json({ error: 'Method not allowed' });
+  return res.status(405).json({ error: 'Method not allowed', requestId });
 }

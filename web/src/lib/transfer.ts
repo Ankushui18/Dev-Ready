@@ -292,8 +292,27 @@ export function removeSavedShareLink(id: string): void {
   }
 }
 
+export interface ShareLinkPermissions {
+  access?: 'view' | 'comment';
+  ttlDays?: 1 | 7 | 30;
+  maxViews?: number | null;
+}
+
+export interface ShareLinkAuditSummary {
+  id: string;
+  name: string;
+  permissions: { access: string; maxViews: number | null; ttlDays?: number };
+  viewCount: number;
+  lastAccessedAt: string | null;
+  createdAt: string;
+  expiresAt: string;
+  auditLog: Array<{ event: string; at: string; requestId: string; ipHash: string }>;
+  backend: string;
+}
+
 export async function createEncryptedShareLink(
-  bundle: DevReadyBundle
+  bundle: DevReadyBundle,
+  permissions?: ShareLinkPermissions
 ): Promise<{
   url: string;
   id: string;
@@ -311,6 +330,14 @@ export async function createEncryptedShareLink(
   let envelope: Record<string, unknown>;
   let keyFragment = '';
 
+  const permPayload = permissions
+    ? {
+        access: permissions.access || 'comment',
+        ttlDays: permissions.ttlDays || 7,
+        maxViews: permissions.maxViews ?? null
+      }
+    : undefined;
+
   if (canEncrypt) {
     const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
     const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -322,14 +349,16 @@ export async function createEncryptedShareLink(
       enc: true,
       name: bundle.name,
       iv: toBase64Url(iv),
-      ct: toBase64Url(new Uint8Array(ctBuf))
+      ct: toBase64Url(new Uint8Array(ctBuf)),
+      ...(permPayload ? { permissions: permPayload } : {})
     };
   } else {
     envelope = {
       v: 1,
       enc: false,
       name: bundle.name,
-      data: toBase64Url(compressed)
+      data: toBase64Url(compressed),
+      ...(permPayload ? { permissions: permPayload } : {})
     };
   }
 
@@ -422,6 +451,19 @@ export async function createEncryptedShareLink(
   }
 
   throw new Error('This screen is too large for a link — export Interactive HTML or .devready.json below.');
+}
+
+/** Fetch owner-only access audit summary for an active cloud share link */
+export async function fetchShareLinkAudit(id: string, revokeToken: string): Promise<ShareLinkAuditSummary> {
+  const res = await fetch(
+    `/api/handoff?id=${encodeURIComponent(id)}&audit=1&token=${encodeURIComponent(revokeToken)}`,
+    { cache: 'no-store' }
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error((err as { error?: string }).error || `Audit fetch failed (${res.status})`);
+  }
+  return (await res.json()) as ShareLinkAuditSummary;
 }
 
 /** Revoke a previously created cloud handoff link immediately */

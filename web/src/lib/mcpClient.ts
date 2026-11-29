@@ -109,6 +109,43 @@ export async function revokeLiveMcpEndpoint(id: string, revokeToken: string): Pr
   removeMcpEndpointRecord(id);
 }
 
+/** Milestone 5B: Atomically rotate an active Live MCP capability URL (invalidates the old URL immediately) */
+export async function rotateLiveMcpEndpoint(current: SavedMcpEndpoint): Promise<SavedMcpEndpoint> {
+  const res = await fetch('/api/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action: 'rotate',
+      id: current.id,
+      revokeToken: current.revokeToken
+    })
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error((err as { error?: string }).error || `Failed to rotate MCP URL (${res.status})`);
+  }
+  const data = (await res.json()) as {
+    id: string;
+    endpoint: string;
+    revokeToken: string;
+    backend: string;
+    expiresAt: string;
+  };
+  removeMcpEndpointRecord(current.id);
+  const rotated: SavedMcpEndpoint = {
+    id: data.id,
+    screenId: current.screenId,
+    screenName: current.screenName,
+    endpoint: data.endpoint,
+    revokeToken: data.revokeToken,
+    backend: data.backend,
+    expiresAt: data.expiresAt,
+    createdAt: new Date().toISOString()
+  };
+  saveMcpEndpointRecord(rotated);
+  return rotated;
+}
+
 export function buildCursorMcpConfig(endpoint: string, screenName: string): string {
   const slug =
     screenName

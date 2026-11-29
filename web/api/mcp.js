@@ -1,41 +1,31 @@
 /**
  * Vercel Serverless Function: /api/mcp
  *
- * Live read-only Model Context Protocol (MCP) Streamable HTTP endpoint (JSON-RPC 2.0)
- * + REST snapshot publisher for DevReady Web Studio.
- *
- * Allows Cursor, Claude Code, Windsurf, and Codex to query live Figma screen specs,
- * layer trees, CSS/Tailwind code, and design tokens directly — zero paid Figma Dev seat required.
- *
- * Routes:
- *   POST /api/mcp               (body.action === 'publish') -> stores read-only MCP snapshot (7d TTL)
- *   POST /api/mcp?id=<mcpId>    (JSON-RPC 2.0)              -> MCP Streamable HTTP endpoint
- *   GET  /api/mcp?id=<mcpId>                                -> human/REST inspection + setup snippets
- *   DELETE /api/mcp?id=<mcpId>&token=<revokeToken>          -> revokes endpoint immediately
+ * Production-hardened live Streamable HTTP MCP JSON-RPC 2.0 server:
+ * - 5A: Upstash Redis durable TTL storage with graceful fallback
+ * - 5B: Rate limiting, 128-bit capability tokens, 1-click capability ROTATION (action: 'rotate'),
+ *       SHA-256 timingSafeEqual revocation
+ * - 5C: Structured JSON logs, X-Request-Id tracing, and MCP RPC usage metrics
  */
 import crypto from 'node:crypto';
+import {
+  applyCommonHeaders,
+  checkRateLimit,
+  generateRequestId,
+  hashSecret,
+  kvDelete,
+  kvGetJson,
+  kvSetJson,
+  logEvent,
+  recordMetric,
+  safeEqual,
+  TTL_POLICIES
+} from './_lib/runtime.js';
 
 const MAX_BYTES = 2 * 1024 * 1024; // 2 MB ceiling for MCP design context JSON
-const TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days
 const PROTOCOL_VERSION = '2024-11-05';
 
-const memoryStore = globalThis.__devreadyMcpStore || new Map();
-globalThis.__devreadyMcpStore = memoryStore;
-
-function pruneMemory() {
-  const now = Date.now();
-  for (const [k, v] of memoryStore.entries()) {
-    if (v.expiresAt <= now) memoryStore.delete(k);
-  }
-  while (memoryStore.size > 40) {
-    const oldest = memoryStore.keys().next().value;
-    if (oldest) memoryStore.delete(oldest);
-    else break;
-  }
-}
-
 function makeMcpId() {
-  // 128-bit unguessable token so the live URL acts as a capability secret
   return crypto.randomBytes(16).toString('base64url');
 }
 
@@ -43,74 +33,8 @@ function makeRevokeToken() {
   return crypto.randomBytes(18).toString('base64url');
 }
 
-function hashToken(token) {
-  return crypto.createHash('sha256').update(String(token)).digest('hex');
-}
-
-function safeEqualHex(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
-  try {
-    return crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
-  } catch {
-    return false;
-  }
-}
-
-function upstashConfig() {
-  const url = process.env.UPSTASH_REDIS_REST_URL;
-  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
-  if (url && token) return { url: url.replace(/\/+$/, ''), token };
-  return null;
-}
-
-async function saveMcpRecord(id, record) {
-  const cfg = upstashConfig();
-  const serialized = JSON.stringify(record);
-  if (cfg) {
-    const res = await fetch(`${cfg.url}/set/devready:mcp:${encodeURIComponent(id)}?EX=${TTL_SECONDS}`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${cfg.token}`,
-        'Content-Type': 'text/plain; charset=utf-8'
-      },
-      body: serialized
-    });
-    if (!res.ok) throw new Error('MCP storage write failed (' + res.status + ')');
-    return 'upstash';
-  }
-  pruneMemory();
-  memoryStore.set(id, { data: serialized, expiresAt: Date.now() + TTL_SECONDS * 1000 });
-  return 'memory';
-}
-
-async function readMcpRecord(id) {
-  const cfg = upstashConfig();
-  if (cfg) {
-    const res = await fetch(`${cfg.url}/get/devready:mcp:${encodeURIComponent(id)}`, {
-      headers: { Authorization: `Bearer ${cfg.token}` }
-    });
-    if (!res.ok) return null;
-    const json = await res.json();
-    if (!json || typeof json.result !== 'string') return null;
-    return JSON.parse(json.result);
-  }
-  pruneMemory();
-  const hit = memoryStore.get(id);
-  if (!hit || hit.expiresAt <= Date.now()) return null;
-  return JSON.parse(hit.data);
-}
-
-async function deleteMcpRecord(id) {
-  const cfg = upstashConfig();
-  if (cfg) {
-    const res = await fetch(`${cfg.url}/del/devready:mcp:${encodeURIComponent(id)}`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${cfg.token}` }
-    });
-    return res.ok;
-  }
-  pruneMemory();
-  return memoryStore.delete(id);
+function keyFor(id) {
+  return `devready:mcp:${id}`;
 }
 
 function flattenLayers(node, out = [], depth = 0, limit = 600) {
@@ -342,14 +266,26 @@ function getOrigin(req) {
 }
 
 export default async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Accept, Authorization, Mcp-Session-Id');
-  res.setHeader('Cache-Control', 'no-store');
-  res.setHeader('X-Content-Type-Options', 'nosniff');
+  const requestId = generateRequestId();
+  const startedAt = Date.now();
+  applyCommonHeaders(res, {
+    methods: 'GET, POST, DELETE, OPTIONS',
+    allowHeaders: 'Content-Type, Accept, Authorization, Mcp-Session-Id',
+    requestId
+  });
 
   if (req.method === 'OPTIONS') {
     return res.status(204).end();
+  }
+
+  const rl = await checkRateLimit(req, res, `mcp:${req.method}`, { limit: 180, windowSec: 60 });
+  if (!rl.allowed) {
+    logEvent('warn', '/api/mcp', 'rate_limited', { requestId, method: req.method });
+    return res.status(429).json({
+      error: 'MCP rate limit exceeded — retry shortly.',
+      retryAfterSec: rl.retryAfterSec,
+      requestId
+    });
   }
 
   const id = typeof req.query?.id === 'string' ? req.query.id.trim() : '';
@@ -358,18 +294,25 @@ export default async function handler(req, res) {
   if (req.method === 'DELETE') {
     const token = typeof req.query?.token === 'string' ? req.query.token.trim() : '';
     if (!id || !/^[A-Za-z0-9_-]{8,48}$/.test(id) || !token) {
-      return res.status(400).json({ error: 'Missing id or revoke token' });
+      return res.status(400).json({ error: 'Missing id or revoke token', requestId });
     }
     try {
-      const record = await readMcpRecord(id);
-      if (!record) return res.status(200).json({ revoked: true, alreadyGone: true });
-      if (!record.revokeHash || !safeEqualHex(record.revokeHash, hashToken(token))) {
-        return res.status(403).json({ error: 'Invalid revoke token' });
+      const { value: record } = await kvGetJson(keyFor(id), '/api/mcp');
+      if (!record) return res.status(200).json({ revoked: true, alreadyGone: true, requestId });
+      if (!record.revokeHash || !safeEqual(record.revokeHash, hashSecret(token))) {
+        return res.status(403).json({ error: 'Invalid revoke token', requestId });
       }
-      await deleteMcpRecord(id);
-      return res.status(200).json({ revoked: true });
+      await kvDelete(keyFor(id), '/api/mcp');
+      recordMetric('mcp_revoked', 1).catch(() => {});
+      logEvent('info', '/api/mcp', 'mcp_revoked', { requestId, id, durationMs: Date.now() - startedAt });
+      return res.status(200).json({ revoked: true, requestId });
     } catch (err) {
-      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to revoke MCP endpoint' });
+      recordMetric('errors', 1).catch(() => {});
+      logEvent('error', '/api/mcp', 'mcp_revoke_error', {
+        requestId,
+        error: err instanceof Error ? err.message : 'unknown'
+      });
+      return res.status(500).json({ error: 'Failed to revoke MCP endpoint', requestId });
     }
   }
 
@@ -378,20 +321,25 @@ export default async function handler(req, res) {
     if (!id) {
       return res.status(200).json({
         name: 'devready-studio-mcp',
-        version: '1.0.0',
+        version: '1.1.0',
         protocolVersion: PROTOCOL_VERSION,
         transport: 'streamable-http',
         usage: 'Publish a screen from DevReady Studio (Code -> Live MCP URL) to obtain /api/mcp?id=<id>.',
-        tools: MCP_TOOLS.map(t => t.name)
+        tools: MCP_TOOLS.map(t => t.name),
+        requestId
       });
     }
     if (!/^[A-Za-z0-9_-]{8,48}$/.test(id)) {
-      return res.status(400).json({ error: 'Invalid MCP endpoint ID' });
+      return res.status(400).json({ error: 'Invalid MCP endpoint ID', requestId });
     }
     try {
-      const record = await readMcpRecord(id);
+      const { value: record, backend } = await kvGetJson(keyFor(id), '/api/mcp');
       if (!record) {
-        return res.status(404).json({ error: 'MCP endpoint expired or revoked' });
+        return res.status(404).json({ error: 'MCP endpoint expired or revoked', requestId });
+      }
+      if (record.expiresAt && new Date(record.expiresAt).getTime() <= Date.now()) {
+        await kvDelete(keyFor(id), '/api/mcp');
+        return res.status(404).json({ error: 'MCP endpoint expired', requestId });
       }
       const mcpUrl = `${getOrigin(req)}/api/mcp?id=${encodeURIComponent(id)}`;
       return res.status(200).json({
@@ -401,11 +349,20 @@ export default async function handler(req, res) {
         screen: record.context?.source || { screenName: record.name },
         layerCount: flattenLayers(record.context?.node, [], 0, 600).length,
         tokenCount: Array.isArray(record.context?.tokens) ? record.context.tokens.length : 0,
+        callCount: Number(record.callCount) || 0,
+        rotationCount: Number(record.rotationCount) || 0,
         tools: MCP_TOOLS.map(t => ({ name: t.name, description: t.description })),
-        expiresAt: record.expiresAt
+        backend,
+        expiresAt: record.expiresAt,
+        requestId
       });
     } catch (err) {
-      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to read MCP context' });
+      recordMetric('errors', 1).catch(() => {});
+      logEvent('error', '/api/mcp', 'mcp_read_error', {
+        requestId,
+        error: err instanceof Error ? err.message : 'unknown'
+      });
+      return res.status(500).json({ error: 'Failed to read MCP context', requestId });
     }
   }
 
@@ -416,21 +373,29 @@ export default async function handler(req, res) {
       try {
         body = JSON.parse(body);
       } catch {
-        return res.status(400).json({ error: 'Invalid JSON body' });
+        return res.status(400).json({ error: 'Invalid JSON body', requestId });
       }
     }
     if (!body || typeof body !== 'object') {
-      return res.status(400).json({ error: 'Invalid JSON body' });
+      return res.status(400).json({ error: 'Invalid JSON body', requestId });
     }
 
     // 1. Publish a new live MCP snapshot
     if (body.action === 'publish') {
+      const pubRl = await checkRateLimit(req, res, 'mcp:publish', { limit: 25, windowSec: 60 });
+      if (!pubRl.allowed) {
+        return res.status(429).json({
+          error: 'Publish rate limit reached — wait a moment.',
+          retryAfterSec: pubRl.retryAfterSec,
+          requestId
+        });
+      }
       if (!body.context || typeof body.context !== 'object' || body.context.schema !== 'devready.mcp.design-context/v1') {
-        return res.status(400).json({ error: 'Expected devready.mcp.design-context/v1 context payload' });
+        return res.status(400).json({ error: 'Expected devready.mcp.design-context/v1 context payload', requestId });
       }
       const serialized = JSON.stringify(body);
       if (Buffer.byteLength(serialized, 'utf8') > MAX_BYTES) {
-        return res.status(413).json({ error: 'MCP context exceeds 2 MB limit' });
+        return res.status(413).json({ error: 'MCP context exceeds 2 MB limit', requestId });
       }
 
       const newId = makeMcpId();
@@ -442,28 +407,105 @@ export default async function handler(req, res) {
           : 'Untitled Screen',
         context: body.context,
         promptMarkdown: typeof body.promptMarkdown === 'string' ? body.promptMarkdown.slice(0, 120000) : undefined,
-        revokeHash: hashToken(revokeToken),
+        revokeHash: hashSecret(revokeToken),
+        callCount: 0,
+        rotationCount: 0,
         createdAt: new Date().toISOString(),
-        expiresAt: new Date(Date.now() + TTL_SECONDS * 1000).toISOString()
+        expiresAt: new Date(Date.now() + TTL_POLICIES.MCP_SEC * 1000).toISOString()
       };
 
       try {
-        const backend = await saveMcpRecord(newId, record);
+        const { backend, degraded } = await kvSetJson(keyFor(newId), record, TTL_POLICIES.MCP_SEC, '/api/mcp');
         const endpoint = `${getOrigin(req)}/api/mcp?id=${encodeURIComponent(newId)}`;
+        recordMetric('mcp_published', 1).catch(() => {});
+        logEvent('info', '/api/mcp', 'mcp_published', {
+          requestId,
+          id: newId,
+          backend,
+          degraded,
+          durationMs: Date.now() - startedAt
+        });
         return res.status(201).json({
           id: newId,
           endpoint,
           revokeToken,
           backend,
+          degraded,
           ttlDays: 7,
-          expiresAt: record.expiresAt
+          expiresAt: record.expiresAt,
+          requestId
         });
       } catch (err) {
-        return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to publish MCP endpoint' });
+        recordMetric('errors', 1).catch(() => {});
+        logEvent('error', '/api/mcp', 'mcp_publish_error', {
+          requestId,
+          error: err instanceof Error ? err.message : 'unknown'
+        });
+        return res.status(500).json({ error: 'Failed to publish MCP endpoint', requestId });
       }
     }
 
-    // 2. JSON-RPC 2.0 Streamable HTTP MCP handler (?id=<mcpId>)
+    // 2. Milestone 5B: Rotate capability URL & revokeToken atomically (invalidates old URL immediately!)
+    if (body.action === 'rotate') {
+      const targetId = typeof body.id === 'string' ? body.id.trim() : id;
+      const revokeToken = typeof body.revokeToken === 'string' ? body.revokeToken.trim() : '';
+      if (!targetId || !/^[A-Za-z0-9_-]{8,48}$/.test(targetId) || !revokeToken) {
+        return res.status(400).json({ error: 'Missing id or revokeToken for rotation', requestId });
+      }
+      try {
+        const { value: existing } = await kvGetJson(keyFor(targetId), '/api/mcp');
+        if (!existing) {
+          return res.status(404).json({ error: 'MCP endpoint expired or already revoked', requestId });
+        }
+        if (!existing.revokeHash || !safeEqual(existing.revokeHash, hashSecret(revokeToken))) {
+          return res.status(403).json({ error: 'Invalid revokeToken for rotation', requestId });
+        }
+
+        const nextId = makeMcpId();
+        const nextRevokeToken = makeRevokeToken();
+        const rotatedRecord = {
+          ...existing,
+          revokeHash: hashSecret(nextRevokeToken),
+          rotationCount: (Number(existing.rotationCount) || 0) + 1,
+          rotatedAt: new Date().toISOString(),
+          expiresAt: new Date(Date.now() + TTL_POLICIES.MCP_SEC * 1000).toISOString()
+        };
+
+        const { backend, degraded } = await kvSetJson(keyFor(nextId), rotatedRecord, TTL_POLICIES.MCP_SEC, '/api/mcp');
+        await kvDelete(keyFor(targetId), '/api/mcp');
+
+        const endpoint = `${getOrigin(req)}/api/mcp?id=${encodeURIComponent(nextId)}`;
+        recordMetric('mcp_rotated', 1).catch(() => {});
+        logEvent('info', '/api/mcp', 'mcp_rotated', {
+          requestId,
+          previousId: targetId,
+          nextId,
+          rotationCount: rotatedRecord.rotationCount,
+          backend,
+          durationMs: Date.now() - startedAt
+        });
+
+        return res.status(200).json({
+          id: nextId,
+          endpoint,
+          revokeToken: nextRevokeToken,
+          backend,
+          degraded,
+          rotationCount: rotatedRecord.rotationCount,
+          expiresAt: rotatedRecord.expiresAt,
+          requestId
+        });
+      } catch (err) {
+        recordMetric('errors', 1).catch(() => {});
+        logEvent('error', '/api/mcp', 'mcp_rotate_error', {
+          requestId,
+          error: err instanceof Error ? err.message : 'unknown'
+        });
+        return res.status(500).json({ error: 'Failed to rotate MCP endpoint', requestId });
+      }
+    }
+
+    // 3. JSON-RPC 2.0 Streamable HTTP MCP handler (?id=<mcpId>)
     if (!id || !/^[A-Za-z0-9_-]{8,48}$/.test(id)) {
       return res.status(400).json({
         jsonrpc: '2.0',
@@ -472,7 +514,7 @@ export default async function handler(req, res) {
       });
     }
 
-    const record = await readMcpRecord(id);
+    const { value: record } = await kvGetJson(keyFor(id), '/api/mcp');
     if (!record) {
       return res.status(404).json({
         jsonrpc: '2.0',
@@ -480,9 +522,24 @@ export default async function handler(req, res) {
         error: { code: -32004, message: 'MCP endpoint expired or revoked' }
       });
     }
+    if (record.expiresAt && new Date(record.expiresAt).getTime() <= Date.now()) {
+      await kvDelete(keyFor(id), '/api/mcp');
+      return res.status(404).json({
+        jsonrpc: '2.0',
+        id: body.id ?? null,
+        error: { code: -32004, message: 'MCP endpoint expired' }
+      });
+    }
 
     const rpcId = body.id ?? null;
     const method = body.method;
+    recordMetric('mcp_rpc_calls', 1).catch(() => {});
+    logEvent('info', '/api/mcp', 'mcp_rpc', {
+      requestId,
+      id,
+      method: String(method || ''),
+      tool: method === 'tools/call' ? String(body.params?.name || '') : undefined
+    });
 
     if (method === 'notifications/initialized' || method === 'notifications/cancelled') {
       return res.status(202).end();
@@ -500,7 +557,7 @@ export default async function handler(req, res) {
           },
           serverInfo: {
             name: 'devready-studio-mcp',
-            version: '1.0.0'
+            version: '1.1.0'
           }
         }
       });
@@ -585,5 +642,5 @@ export default async function handler(req, res) {
     });
   }
 
-  return res.status(405).json({ error: 'Method not allowed' });
+  return res.status(405).json({ error: 'Method not allowed', requestId });
 }
