@@ -149,6 +149,8 @@ export function DevReadyScreen() {
 4. **Assets: different, both valid.** The plugin exports real files and renders `<img src="assets/x.svg">` (49 references, 14 inline); the web engine inlines sanitized `<svg>` (35) so a copy-pasted snippet carries its icons. Inline wins for the Code panel, files win for cacheability.
 5. **Markup size is a wash** (144.5 KB vs 173.1 KB over the 15 generations of the five HTML/JSX targets — 17% apart). The plugin is leaner per rule because it hoists `font-family` to the root and emits one `:where()` reset block per component (12 box-sizing declarations vs 75, which is the same rule expressed once for all descendants); the web engine repeats those per node so the rules survive CSS-Modules/scoped rewriting, and it shortens shorthand (`padding: 20px 14px` vs `20px 14px 20px 14px`).
 6. **Value agreement on paired nodes is ~93.3%.** 164 differing values over roughly 2464 declarations across 27 comparable generations; the residual `Δprops` column is inflated by pairing noise (a node the plugin rendered as an `<img>` asset has no CSS rule to pair with).
+7. **Two places the web engine is the more careful one.** The plugin gives every nav *item* row its own `<nav>` landmark (`…__overview`, `…__activity`, `…__cards` — a landmark per clickable row) where the web engine emits `<button type="button">` for the same layers, and it loads fonts with `@import url(…)` inside the component stylesheet (`withImport` in `code.js`), a render-blocking request, while the web engine puts a `<link>` in the page head and leaves a one-line comment for component targets. Both checked by grepping the generated files, not by reading the emitters.
+8. **Outdated-code lint: 0 outdated patterns in the web output vs 12 in the plugin's** (its `@import`s account for all of them) across 27 generations — no float layout, `!important`, legacy vendor prefix, `inline-block`/`vertical-align`/`text-indent` hack, table layout, `role="button"` div, giant `z-index` or inline `style` attribute on either side.
 
 ### Follow-ups this comparison produced (already applied to the web engine)
 
@@ -158,6 +160,45 @@ export function DevReadyScreen() {
 - **Token-aware colours with a literal fallback** — `var(--token, #HEX)` in CSS-class targets and `bg-[var(--token,#HEX)]` in Tailwind (verified to compile with the Tailwind v4 CLI); `border-radius` keeps the literal because Tailwind's `rounded-` namespace rejects a var-with-fallback arbitrary value.
 - **`<main>` landmark and block-level text** — a wide root frame becomes `<main>`, and a text layer becomes `<p>` unless it sits inside a control, matching the plugin's semantics instead of the old size-only heading guess.
 - **Fonts in the exported page** — `preview/index.html` (the `html-css` artifact) now loads the design's Google Fonts like the plugin's `index.html` does, instead of letting the text drop to Arial.
+
+## Old-style vs modern — lint over the same artifacts
+
+Every pattern below was counted over all 27 generations on both sides, so this is not a spot check.
+
+| Outdated pattern | Plugin | Web Studio |
+| --- | --- | --- |
+| float-based layout | 0 | 0 |
+| !important | 0 | 0 |
+| IE/legacy vendor prefix | 0 | 0 |
+| display:inline-block for layout | 0 | 0 |
+| vertical-align centring hack | 0 | 0 |
+| negative text-indent image hack | 0 | 0 |
+| zoom hack | 0 | 0 |
+| <br> in markup | 0 | 0 |
+| table layout | 0 | 0 |
+| @import in a component stylesheet | 12 | 0 |
+| div role="button" instead of <button> | 0 | 0 |
+| huge z-index | 0 | 0 |
+| absolute + negative margin centring | 0 | 0 |
+| inline `style="…"` attributes | 0 | 0 |
+
+| Modern marker | Plugin | Web Studio |
+| --- | --- | --- |
+| flex/grid gap for auto-layout | 121 | 130 |
+| CSS custom properties | 0 | 214 |
+| box-sizing guard | 12 | 75 |
+| scoped :where() reset | 48 | 6 |
+| logical / shorthand padding | 0 | 40 |
+| semantic landmarks | 35 | 20 |
+| real heading levels | 25 | 30 |
+| <button> for controls | 30 | 55 |
+| aria-label on icon-only layers | 0 | 35 |
+| inline <svg> for vectors | 0 | 35 |
+| CSS nesting / no style attr soup | 0 | 0 |
+
+Outdated patterns found: **plugin 12, web studio 0**. Neither engine emits float layouts, `!important`, legacy prefixes, table hacks or style-attribute soup; both drive spacing through `gap`, land on semantic landmarks and use real heading levels. The one structural style difference is asset handling (plugin `<img>` files vs inlined `<svg>`) and, on the web side, `var(--token, #HEX)` colour fallbacks, which the plugin does not emit for this fixture.
+
+One thing neither engine does, stated plainly: **neither output is responsive.** Both reproduce the fixed artboard geometry (the web engine offers `px` or `rem` units, the plugin the same); media queries, fluid type (`clamp()`) and container queries are left as the developer step, and the free-form `position:absolute` layers are the honest version of "this frame had no auto-layout" rather than a silently wrong flex guess.
 
 ## Capabilities only one engine has
 

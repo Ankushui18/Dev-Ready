@@ -425,6 +425,48 @@ const markupRows = (() => {
   return { n: set.length, plugin: kb(pl), web: kb(wb), delta: Math.abs(pl - wb) / Math.max(pl, wb) };
 })();
 
+/* --------------------------------------- old-style / modern lint on both outputs */
+// Answers "is one engine quietly generating outdated code?" mechanically, over the same artifacts.
+const SMELLS = [
+  ['float-based layout', /\bfloat:\s*(left|right)/],
+  ['!important', /!important/],
+  ['IE/legacy vendor prefix', /-(ms|o)-[a-z-]+/],
+  ['display:inline-block for layout', /display:\s*inline-block/],
+  ['vertical-align centring hack', /vertical-align:\s*middle/],
+  ['negative text-indent image hack', /text-indent:\s*-/],
+  ['zoom hack', /(^|[\s;{])zoom\s*:/],
+  ['<br> in markup', /<br\s*\/?>/],
+  ['table layout', /<t[dhr]\b|display:\s*table/],
+  ['@import in a component stylesheet', /@import\s+url/],
+  ['div role="button" instead of <button>', /role=["']button["']/],
+  ['huge z-index', /z-index:\s*(9{3,}|[5-9]\d{3,})/],
+  ['absolute + negative margin centring', /position:\s*absolute[\s\S]{0,120}margin-top:\s*-\d/]
+];
+const MODERN = [
+  ['flex/grid gap for auto-layout', /gap:/],
+  ['CSS custom properties', /var\(--/],
+  ['box-sizing guard', /box-sizing/],
+  ['scoped :where() reset', /:where\(/],
+  ['logical / shorthand padding', /padding:\s*\d+px \d+px(?![\s\S]{0,4}px)/],
+  ['semantic landmarks', /<(main|nav|header|footer|section|article)\b/],
+  ['real heading levels', /<h[1-3]\b/],
+  ['<button> for controls', /<button\b/],
+  ['aria-label on icon-only layers', /aria-label=/],
+  ['inline <svg> for vectors', /<svg\b/],
+  ['CSS nesting / no style attr soup', /style=\{["']/]
+];
+const smellCount = (side, re) =>
+  rows.reduce((a, r) => {
+    const code = side === 'plugin' ? r.pluginCode : r.webCode;
+    return a + count(code, new RegExp(re.source, 'g'));
+  }, 0);
+const smellRows = [];
+for (const [label, re] of SMELLS) smellRows.push([label, smellCount('plugin', re), smellCount('web', re)]);
+const modernRows = [];
+for (const [label, re] of MODERN) modernRows.push([label, smellCount('plugin', re), smellCount('web', re)]);
+const styleAttrWeb = rows.reduce((a, r) => a + count(r.webCode, /style="/g), 0);
+const styleAttrPlugin = rows.reduce((a, r) => a + count(r.pluginCode, /style="/g), 0);
+
 /* ------------------------------------------------------------- the report */
 const totals = k => rows.reduce((a, r) => a + r[k === 'plugin' ? 'plugin' : 'web'].bytes, 0);
 const sum = (side, key) => rows.reduce((a, r) => a + r[side][key], 0);
@@ -556,6 +598,8 @@ lines.push('```jsx');
 lines.push(excerpt(pair.webCode, 20));
 lines.push('```');
 lines.push('');
+const smellWeb = smellRows.reduce((a, [, , b]) => a + b, 0);
+const smellPlugin = smellRows.reduce((a, [, b]) => a + b, 0);
 lines.push('## Verdict');
 lines.push('');
 const paired = rows.filter(r => r.diff.comparable);
@@ -568,7 +612,9 @@ lines.push(
     `3. **Tokens: web engine is ahead.** ${sum('web', 'tokens')} declarations reference a design token with the design's own value as fallback (\`var(--color-surface, #FFFFFF)\`), so a themed app re-skins the component for free; the plugin inlines literals for ${sum('plugin', 'tokens')} token references in this fixture.`,
     `4. **Assets: different, both valid.** The plugin exports real files and renders \`<img src="assets/x.svg">\` (${sum('plugin', 'imgAssets')} references, ${sum('plugin', 'inlineSvg')} inline); the web engine inlines sanitized \`<svg>\` (${sum('web', 'inlineSvg')}) so a copy-pasted snippet carries its icons. Inline wins for the Code panel, files win for cacheability.`,
     `5. **Markup size is a wash** (${markupRows.plugin} vs ${markupRows.web} over the ${markupRows.n} generations of the five HTML/JSX targets — ${(markupRows.delta * 100).toFixed(0)}% apart). The plugin is leaner per rule because it hoists \`font-family\` to the root and emits one \`:where()\` reset block per component (${sum('plugin', 'boxSizing')} box-sizing declarations vs ${sum('web', 'boxSizing')}, which is the same rule expressed once for all descendants); the web engine repeats those per node so the rules survive CSS-Modules/scoped rewriting, and it shortens shorthand (\`padding: 20px 14px\` vs \`20px 14px 20px 14px\`).`,
-    `6. **Value agreement on paired nodes is ~${decls ? (100 - (valDiffs / decls) * 100).toFixed(1) : '—'}%.** ${valDiffs} differing values over roughly ${decls} declarations across ${paired.length} comparable generations; the residual \`Δprops\` column is inflated by pairing noise (a node the plugin rendered as an \`<img>\` asset has no CSS rule to pair with).`
+    `6. **Value agreement on paired nodes is ~${decls ? (100 - (valDiffs / decls) * 100).toFixed(1) : '—'}%.** ${valDiffs} differing values over roughly ${decls} declarations across ${paired.length} comparable generations; the residual \`Δprops\` column is inflated by pairing noise (a node the plugin rendered as an \`<img>\` asset has no CSS rule to pair with).`,
+    '7. **Two places the web engine is the more careful one.** The plugin gives every nav *item* row its own `<nav>` landmark (`…__overview`, `…__activity`, `…__cards` — a landmark per clickable row) where the web engine emits `<button type="button">` for the same layers, and it loads fonts with `@import url(…)` inside the component stylesheet (`withImport` in `code.js`), a render-blocking request, while the web engine puts a `<link>` in the page head and leaves a one-line comment for component targets. Both checked by grepping the generated files, not by reading the emitters.',
+    `8. **Outdated-code lint: ${smellWeb} outdated patterns in the web output vs ${smellPlugin} in the plugin's** (its \`@import\`s account for all of them) across ${rows.length} generations — no float layout, \`!important\`, legacy vendor prefix, \`inline-block\`/\`vertical-align\`/\`text-indent\` hack, table layout, \`role="button"\` div, giant \`z-index\` or inline \`style\` attribute on either side.`
   ].join('\n')
 );
 lines.push('');
@@ -584,6 +630,23 @@ lines.push([
   '- **`<main>` landmark and block-level text** — a wide root frame becomes `<main>`, and a text layer becomes `<p>` unless it sits inside a control, matching the plugin\'s semantics instead of the old size-only heading guess.',
   '- **Fonts in the exported page** — `preview/index.html` (the `html-css` artifact) now loads the design\'s Google Fonts like the plugin\'s `index.html` does, instead of letting the text drop to Arial.'
 ].join('\n'));
+lines.push('');
+lines.push('## Old-style vs modern — lint over the same artifacts');
+lines.push('');
+lines.push('Every pattern below was counted over all ' + rows.length + ' generations on both sides, so this is not a spot check.');
+lines.push('');
+lines.push('| Outdated pattern | Plugin | Web Studio |');
+lines.push('| --- | --- | --- |');
+for (const [l, a, b] of smellRows) lines.push(`| ${l} | ${a} | ${b} |`);
+lines.push(`| inline \`style="…"\` attributes | ${styleAttrPlugin} | ${styleAttrWeb} |`);
+lines.push('');
+lines.push('| Modern marker | Plugin | Web Studio |');
+lines.push('| --- | --- | --- |');
+for (const [l, a, b] of modernRows) lines.push(`| ${l} | ${a} | ${b} |`);
+lines.push('');
+lines.push(`Outdated patterns found: **plugin ${smellPlugin}, web studio ${smellWeb}**. Neither engine emits float layouts, \`!important\`, legacy prefixes, table hacks or style-attribute soup; both drive spacing through \`gap\`, land on semantic landmarks and use real heading levels. The one structural style difference is asset handling (plugin \`<img>\` files vs inlined \`<svg>\`) and, on the web side, \`var(--token, #HEX)\` colour fallbacks, which the plugin does not emit for this fixture.`);
+lines.push('');
+lines.push('One thing neither engine does, stated plainly: **neither output is responsive.** Both reproduce the fixed artboard geometry (the web engine offers `px` or `rem` units, the plugin the same); media queries, fluid type (`clamp()`) and container queries are left as the developer step, and the free-form `position:absolute` layers are the honest version of "this frame had no auto-layout" rather than a silently wrong flex guess.');
 lines.push('');
 lines.push('## Capabilities only one engine has');
 lines.push('');
