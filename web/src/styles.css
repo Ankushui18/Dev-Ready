@@ -8881,6 +8881,53 @@ button:focus-visible,
   }
 }
 
+/* W3C DTCG & Multi-Platform Token Pack Controls */
+.vars-quick-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.open-vars-table-btn.is-accent {
+  border-color: rgba(13, 153, 255, 0.3);
+  color: var(--blue);
+  background: var(--blue-soft);
+}
+.open-vars-table-btn.is-accent:hover {
+  background: var(--blue);
+  color: #ffffff;
+  border-color: var(--blue);
+}
+.tok-export-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.vars-sidebar-foot {
+  margin-top: auto;
+  padding: 10px;
+  border-top: 1px solid var(--border);
+}
+.vars-pack-btn {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--blue);
+  background: var(--blue-soft);
+  border: 1px solid rgba(13, 153, 255, 0.28);
+  transition: background 0.12s, color 0.12s;
+}
+.vars-pack-btn:hover {
+  background: var(--blue);
+  color: #ffffff;
+}
+
 
 
 

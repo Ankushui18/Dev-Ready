@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Archive,
   Check,
   Copy,
   Hash,
@@ -14,6 +15,9 @@ import {
 } from 'lucide-react';
 import type { CodeTarget, DevReadyBundle, InspectLayer, TokenEntry } from '../types';
 import { formatVariableSyntax } from '../lib/codegen';
+import { buildDesignTokenPackZip } from '../lib/tokenPack';
+import { triggerBlobDownload } from '../lib/assetExport';
+import { useFocusTrap } from '../lib/useFocusTrap';
 
 interface VariablesTableModalProps {
   bundle: DevReadyBundle;
@@ -54,6 +58,8 @@ export const VariablesTableModal: React.FC<VariablesTableModalProps> = ({
   onClose,
   onNotify
 }) => {
+  const modalRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(modalRef, onClose);
   const [category, setCategory] = useState<CategoryFilter>('all');
   const [query, setQuery] = useState('');
   const [syntaxTarget, setSyntaxTarget] = useState<CodeTarget>(
@@ -168,6 +174,8 @@ export const VariablesTableModal: React.FC<VariablesTableModalProps> = ({
   return createPortal(
     <div className="modal-backdrop" onClick={onClose}>
       <div
+        ref={modalRef}
+        tabIndex={-1}
         className="fig-modal fig-modal-vars"
         role="dialog"
         aria-modal="true"
@@ -194,6 +202,21 @@ export const VariablesTableModal: React.FC<VariablesTableModalProps> = ({
                     <span className="vars-cat-count mono">{categoryCounts[c.id]}</span>
                   </button>
                 ))}
+            </div>
+            <div className="vars-sidebar-foot">
+              <button
+                type="button"
+                className="vars-pack-btn"
+                onClick={() => {
+                  const pack = buildDesignTokenPackZip(bundle, activeMode);
+                  triggerBlobDownload(pack.blob, pack.filename);
+                  onNotify(`Downloaded ${pack.filename} (${pack.fileCount} files)`);
+                }}
+                title="Download W3C DTCG JSON, Style Dictionary, CSS, Tailwind v4, SCSS, TS, SwiftUI, Android XML & Compose (.zip)"
+              >
+                <Archive size={12} />
+                <span>Export Token Pack (.zip)</span>
+              </button>
             </div>
           </aside>
 
