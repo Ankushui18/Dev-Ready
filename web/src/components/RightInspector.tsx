@@ -51,7 +51,7 @@ import type {
   UnitMode
 } from '../types';
 import { formatRadius, formatUnit } from '../lib/measure';
-import { CODE_TARGETS, exportTokens, formatVariableSyntax, generateCode, layerToCssMap } from '../lib/codegen';
+import { CODE_TARGETS, formatVariableSyntax, generateCode, layerToCssMap } from '../lib/codegen';
 import { runA11yAudit } from '../lib/a11y';
 import { SyntaxCode } from '../lib/syntax';
 import { PopoverSelect } from './PopoverSelect';
@@ -60,6 +60,12 @@ import { buildLayerDiffCards, type DiffCodeLang } from '../lib/diff';
 import { fmtShift } from '../lib/platform';
 import { buildAiPrompt, buildMcpJson } from '../lib/aiContext';
 import { sanitizeSvg } from '../lib/transfer';
+import {
+  buildDesignTokenPackZip,
+  exportMultiPlatformTokens,
+  TOKEN_EXPORT_FORMATS,
+  type MultiTokenFormat
+} from '../lib/tokenPack';
 import {
   buildClaudeCodeMcpCommand,
   buildCursorMcpConfig,
@@ -267,7 +273,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   const [newCommentText, setNewCommentText] = useState('');
   const [pinCommentLayer, setPinCommentLayer] = useState(true);
   const [postingComment, setPostingComment] = useState(false);
-  const [tokenFmt, setTokenFmt] = useState<'css' | 'tailwind' | 'json' | 'scss'>('css');
+  const [tokenFmt, setTokenFmt] = useState<MultiTokenFormat>('css');
   const [colorFmt, setColorFmt] = useState<ColorFormat>('HEX');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
@@ -535,9 +541,25 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   const cssSnippet = useMemo(() => cssEntries.map(([k, v]) => `${k}: ${v};`).join('\n'), [cssEntries]);
   const generatedCode = useMemo(() => generateCode(layer, codeTarget, unit), [layer, codeTarget, unit]);
   const tokensOutput = useMemo(
-    () => exportTokens(bundle.tokens, tokenFmt, activeMode || undefined),
-    [bundle.tokens, tokenFmt, activeMode]
+    () =>
+      exportMultiPlatformTokens(bundle.tokens, tokenFmt, {
+        modes: bundle.tokenModes,
+        activeMode: activeMode || undefined
+      }),
+    [bundle.tokens, bundle.tokenModes, tokenFmt, activeMode]
   );
+  const handleDownloadTokenPackZip = () => {
+    const pack = buildDesignTokenPackZip(bundle, activeMode || undefined);
+    triggerBlobDownload(pack.blob, pack.filename);
+    onNotify(`Downloaded ${pack.filename} (${pack.fileCount} multi-platform files)`);
+  };
+  const handleDownloadSingleTokenFile = () => {
+    const meta = TOKEN_EXPORT_FORMATS.find(f => f.id === tokenFmt);
+    const slug = slugifyAssetName(bundle.name, 'design');
+    const filename = `${slug}.${meta?.ext || 'txt'}`;
+    downloadBlob(new Blob([tokensOutput], { type: 'text/plain;charset=utf-8' }), filename);
+    onNotify(`Downloaded ${filename}`);
+  };
   const a11yFindings = useMemo(
     () => runA11yAudit(bundle.root, bundle.backgroundColor),
     [bundle.root, bundle.backgroundColor]
@@ -2219,13 +2241,23 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 <span className="block-title">Variables</span>
                 <span className="block-sub mono">{bundle.tokens.length}</span>
               </div>
-              <button
-                className="open-vars-table-btn"
-                onClick={() => onOpenVariablesTable()}
-              >
-                <Table2 size={13} />
-                <span>Open variables table</span>
-              </button>
+              <div className="vars-quick-actions">
+                <button
+                  className="open-vars-table-btn"
+                  onClick={() => onOpenVariablesTable()}
+                >
+                  <Table2 size={13} />
+                  <span>Variables table</span>
+                </button>
+                <button
+                  className="open-vars-table-btn is-accent"
+                  onClick={handleDownloadTokenPackZip}
+                  title="Download W3C DTCG JSON, CSS, Tailwind v4, SCSS, TypeScript, iOS SwiftUI, Android XML & Compose (.zip)"
+                >
+                  <Archive size={13} />
+                  <span>Token Pack (.zip)</span>
+                </button>
+              </div>
             </div>
 
             {bundle.tokenModes && bundle.tokenModes.length > 0 && (
@@ -2278,23 +2310,28 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
             <div className="insp-block">
               <div className="block-head">
-                <div className="seg-inline">
-                  {(['css', 'tailwind', 'json', 'scss'] as const).map(fmt => (
-                    <button
-                      key={fmt}
-                      className={tokenFmt === fmt ? 'active' : ''}
-                      onClick={() => setTokenFmt(fmt)}
-                    >
-                      {fmt === 'tailwind' ? 'TW4' : fmt.toUpperCase()}
-                    </button>
-                  ))}
+                <PopoverSelect<MultiTokenFormat>
+                  compact
+                  ariaLabel="Token export format"
+                  value={tokenFmt}
+                  onChange={setTokenFmt}
+                  options={TOKEN_EXPORT_FORMATS.map(f => ({ value: f.id, label: f.label }))}
+                />
+                <div className="tok-export-btns">
+                  <button
+                    className="quiet-icon-btn"
+                    onClick={handleDownloadSingleTokenFile}
+                    title="Download current token file"
+                  >
+                    <Download size={12} />
+                  </button>
+                  <button
+                    className="text-action"
+                    onClick={() => copyText(tokensOutput, 'tok-all', 'tokens')}
+                  >
+                    {copiedKey === 'tok-all' ? 'Copied' : 'Copy'}
+                  </button>
                 </div>
-                <button
-                  className="text-action"
-                  onClick={() => copyText(tokensOutput, 'tok-all', 'tokens')}
-                >
-                  {copiedKey === 'tok-all' ? 'Copied' : 'Copy'}
-                </button>
               </div>
               <div className="code-well compact">
                 <SyntaxCode code={tokensOutput} showLineNumbers={false} />

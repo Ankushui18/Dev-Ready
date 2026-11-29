@@ -79,6 +79,7 @@ try {
       path.join(WEB_DIR, 'src/lib/figmaAuth.ts'),
       path.join(WEB_DIR, 'src/lib/mcpClient.ts'),
       path.join(WEB_DIR, 'src/lib/livePreview.ts'),
+      path.join(WEB_DIR, 'src/lib/tokenPack.ts'),
       path.join(WEB_DIR, 'src/components/ComponentPlaygroundModal.tsx'),
       path.join(WEB_DIR, 'src/components/RightInspector.tsx'),
       path.join(WEB_DIR, 'src/components/ShareModal.tsx'),
@@ -120,6 +121,7 @@ try {
   const authMod = await loadBuilt('lib/figmaAuth.js');
   const mcpClientMod = await loadBuilt('lib/mcpClient.js');
   const livePreviewMod = await loadBuilt('lib/livePreview.js');
+  const tokenPackMod = await loadBuilt('lib/tokenPack.js');
   const { ComponentPlaygroundModal } = await loadBuilt('components/ComponentPlaygroundModal.js');
 
   const runtimeMod = await loadApi('_lib/runtime.js');
@@ -793,6 +795,25 @@ try {
       })
     );
     assert.ok(pgHtml.includes('sandbox=""') && pgHtml.includes('Live Rendered HTML/CSS'));
+
+    // W3C Design Tokens (DTCG) + Multi-Platform Token Pack (.zip)
+    const dtcg = JSON.parse(
+      tokenPackMod.exportMultiPlatformTokens(screen.tokens, 'dtcg', {
+        modes: screen.tokenModes,
+        activeMode: 'Dark'
+      })
+    );
+    assert.ok(dtcg.$extensions?.['com.devready']?.schema === 'w3c-dtcg/2025.10');
+    assert.ok(dtcg.color && Object.values(dtcg.color)[0].$type === 'color');
+    assert.ok(tokenPackMod.exportMultiPlatformTokens(screen.tokens, 'swiftui').includes('enum DesignTokens'));
+    assert.ok(tokenPackMod.exportMultiPlatformTokens(screen.tokens, 'android-xml').includes('<resources>'));
+    assert.ok(tokenPackMod.exportMultiPlatformTokens(screen.tokens, 'compose').includes('object DesignTokens'));
+    assert.ok(tokenPackMod.exportMultiPlatformTokens(screen.tokens, 'ts').includes('as const'));
+    const tokenPack = tokenPackMod.buildDesignTokenPackZip(screen, 'Dark');
+    const packBytes = new Uint8Array(await tokenPack.blob.arrayBuffer());
+    assert.equal(packBytes[0], 0x50);
+    assert.equal(packBytes[1], 0x4b);
+    assert.equal(tokenPack.fileCount, 11);
   });
 
   const failed = results.filter(r => !r.ok);
