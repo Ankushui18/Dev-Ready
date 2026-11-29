@@ -86,7 +86,7 @@ interface FigmaNode {
     lineHeightPx?: number;
     letterSpacing?: number;
     textAlignHorizontal?: 'LEFT' | 'CENTER' | 'RIGHT' | 'JUSTIFIED';
-    textCase?: 'UPPER' | 'LOWER' | 'TITLE' | 'ORIGINAL';
+    textCase?: 'UPPER' | 'LOWER' | 'TITLE' | 'SMALL_CAPS' | 'SMALL_CAPS_FORCED' | 'ORIGINAL';
   };
   backgroundColor?: FigmaRGBA;
   children?: FigmaNode[];
@@ -290,7 +290,7 @@ function convertTypography(node: FigmaNode): TypographySpec | undefined {
   const st = node.style;
   const fontSize = Math.round((st.fontSize || 14) * 100) / 100;
   const textTransform =
-    st.textCase === 'UPPER'
+    st.textCase === 'UPPER' || st.textCase === 'SMALL_CAPS' || st.textCase === 'SMALL_CAPS_FORCED'
       ? 'UPPERCASE'
       : st.textCase === 'LOWER'
         ? 'LOWERCASE'

@@ -124,6 +124,9 @@ export function layerToCssMap(layer: InspectLayer, unit: UnitMode): Array<[strin
     props.push(['font-weight', String(t.fontWeight)]);
     props.push(['line-height', formatUnit(t.lineHeight, unit)]);
     if (t.letterSpacing) props.push(['letter-spacing', formatUnit(t.letterSpacing, unit)]);
+    if (t.textTransform && t.textTransform !== 'NONE') {
+      props.push(['text-transform', t.textTransform.toLowerCase()]);
+    }
     if (t.textAlign && t.textAlign !== 'LEFT') props.push(['text-align', t.textAlign.toLowerCase()]);
   }
 
@@ -584,6 +587,9 @@ export function buildPreviewHtml(bundle: DevReadyBundle, activeMode?: string): s
           'align-items:center'
         );
         if (node.typography.letterSpacing) styles.push(`letter-spacing:${Number(node.typography.letterSpacing) || 0}px`);
+        if (node.typography.textTransform && node.typography.textTransform !== 'NONE') {
+          styles.push(`text-transform:${node.typography.textTransform.toLowerCase()}`);
+        }
         if (node.typography.textAlign === 'CENTER') styles.push('justify-content:center;text-align:center');
         if (node.typography.textAlign === 'RIGHT') styles.push('justify-content:flex-end;text-align:right');
       }
