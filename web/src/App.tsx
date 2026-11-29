@@ -77,14 +77,28 @@ const ReadyForDevFeed = lazy(() =>
   import('./components/ReadyForDevFeed').then(m => ({ default: m.ReadyForDevFeed }))
 );
 
+function hasIncomingUrlBundle(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const url = new URL(window.location.href);
+    if (/^\/s\/[A-Za-z0-9_-]{4,32}$/.test(url.pathname)) return true;
+    if (url.searchParams.has('s')) return true;
+    const hashParams = new URLSearchParams(url.hash.replace(/^#/, ''));
+    if (hashParams.has('b')) return true;
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 function shouldStartInEditor(): boolean {
   if (typeof window === 'undefined') return false;
   try {
     const url = new URL(window.location.href);
-    if (url.pathname === '/inspect' || /^\/s\/[A-Za-z0-9_-]{4,32}$/.test(url.pathname)) return true;
-    if (url.searchParams.has('s') || url.searchParams.get('from') === 'figma') return true;
+    if (url.pathname === '/inspect' || url.searchParams.get('from') === 'figma') return true;
+    if (hasIncomingUrlBundle()) return true;
     const hashParams = new URLSearchParams(url.hash.replace(/^#/, ''));
-    if (hashParams.has('b') || hashParams.has('k')) return true;
+    if (hashParams.has('k')) return true;
   } catch {
     return false;
   }
@@ -143,7 +157,7 @@ export const App: React.FC = () => {
   const [figmaBanner, setFigmaBanner] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [toast, setToast] = useState<{ msg: string; onUndo?: () => void } | null>(null);
-  const [loadingCloud, setLoadingCloud] = useState(false);
+  const [loadingCloud, setLoadingCloud] = useState<boolean>(() => hasIncomingUrlBundle());
   const [activeShareId, setActiveShareId] = useState<string | null>(null);
   const [teamSync, setTeamSync] = useState<TeamSyncState | null>(null);
   const [teamAuthor, setTeamAuthor] = useState<string>(() => getSavedAuthorName());
@@ -153,6 +167,20 @@ export const App: React.FC = () => {
     () => screens.find(s => s.id === activeScreenId) || screens[0],
     [screens, activeScreenId]
   );
+
+  // Scope the Inspect Editor sidebar & Ready-for-dev feed strictly to the active project:
+  // Real imported files NEVER mix built-in sample files into their sidebar.
+  const editorScreens = useMemo(() => {
+    if (activeScreen.source === 'demo') {
+      return screens.filter(s => s.source === 'demo');
+    }
+    const realScreens = screens.filter(s => s.source !== 'demo');
+    if (activeScreen.fileName) {
+      const sameFile = realScreens.filter(s => s.fileName === activeScreen.fileName);
+      if (sameFile.length > 0) return sameFile;
+    }
+    return realScreens.length > 0 ? realScreens : [activeScreen];
+  }, [screens, activeScreen]);
 
   useEffect(() => {
     setActiveTokenMode(activeScreen.tokenModes?.[0] || '');
@@ -456,12 +484,15 @@ export const App: React.FC = () => {
         }
       } else if (inlineBundle) {
         setShowSamplePill(false);
+        setLoadingCloud(true);
         try {
           const loaded = await decodeHashBundle(inlineBundle);
           if (!alive) return;
           await upsertScreen(loaded, `Imported "${loaded.name}"`);
         } catch {
           if (alive) notify('Invalid bundle in URL');
+        } finally {
+          if (alive) setLoadingCloud(false);
         }
       }
     })();
@@ -795,9 +826,22 @@ export const App: React.FC = () => {
     await deleteScreen(id);
     setScreens(prev => {
       const next = prev.filter(s => s.id !== id);
-      if (id === activeScreenId && next[0]) {
-        setActiveScreenId(next[0].id);
-        setSelectedLayerId(next[0].root.id);
+      if (id === activeScreenId) {
+        const fallback =
+          removed?.source !== 'demo'
+            ? next.find(s => s.source !== 'demo' && s.fileName === removed?.fileName) ||
+              next.find(s => s.source !== 'demo')
+            : next[0];
+        if (fallback) {
+          setActiveScreenId(fallback.id);
+          setSelectedLayerId(fallback.root.id);
+        } else {
+          setActiveView('home');
+          if (next[0]) {
+            setActiveScreenId(next[0].id);
+            setSelectedLayerId(next[0].root.id);
+          }
+        }
       }
       return next;
     });
@@ -889,7 +933,7 @@ export const App: React.FC = () => {
             }
           }}
         />
-      ) : (
+      ) : loadingCloud ? null : (
         <>
           <InspectCanvas
             bundle={activeScreen}
@@ -969,7 +1013,7 @@ export const App: React.FC = () => {
           {!hidePanels ? (
             <LeftSidebar
               width={leftWidth}
-              screens={screens}
+              screens={editorScreens}
               activeScreen={activeScreen}
               selectedId={selectedLayer.id}
               hoveredId={hoveredLayerId}
@@ -1007,7 +1051,7 @@ export const App: React.FC = () => {
           {showReadyFeed ? (
             <Suspense fallback={null}>
               <ReadyForDevFeed
-                screens={screens}
+                screens={editorScreens}
                 leftOffset={hidePanels ? 54 : leftWidth + 24}
                 onInspectScreen={handleSelectScreen}
                 onStatusChange={handleStatusChange}
@@ -1099,7 +1143,7 @@ export const App: React.FC = () => {
       {loadingCloud && (
         <div className="global-drop-overlay">
           <div className="drop-card">
-            <strong>Decrypting shared Figma screen…</strong>
+            <strong>Decrypting shared design…</strong>
           </div>
         </div>
       )}
@@ -1123,7 +1167,7 @@ export const App: React.FC = () => {
         )}
         {showCmdK && (
           <CommandPalette
-            screens={screens}
+            screens={activeView === 'editor' ? editorScreens : screens}
             activeScreen={activeScreen}
             theme={theme}
             onClose={() => setShowCmdK(false)}

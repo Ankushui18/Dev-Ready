@@ -182,19 +182,24 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
   }, [screens]);
 
   const counts = useMemo(() => {
-    const pinned = screens.filter(s => pinnedSet.has(s.id)).length;
     const imports = screens.filter(s => s.source !== 'demo').length;
-    const ready = screens.filter(s => s.status === 'ready').length;
+    const hasReal = imports > 0;
+    const primaryPool = hasReal ? screens.filter(s => s.source !== 'demo') : screens;
+    const pinned = screens.filter(s => pinnedSet.has(s.id)).length;
+    const ready = primaryPool.filter(s => s.status === 'ready').length;
     const samples = screens.filter(s => s.source === 'demo').length;
-    return { all: screens.length, pinned, imports, ready, samples };
+    return { all: primaryPool.length, pinned, imports, ready, samples };
   }, [screens, pinnedSet]);
 
   const visibleScreens = useMemo(() => {
     const q = query.trim().toLowerCase();
+    const hasReal = counts.imports > 0;
     let list = screens.filter(sc => {
+      // Once the user has imported real designs, keep sample files strictly in the "Sample files" section
+      if (section === 'recents' && hasReal && sc.source === 'demo') return false;
       if (section === 'pinned' && !pinnedSet.has(sc.id)) return false;
       if (section === 'imports' && sc.source === 'demo') return false;
-      if (section === 'ready' && sc.status !== 'ready') return false;
+      if (section === 'ready' && (sc.status !== 'ready' || (hasReal && sc.source === 'demo'))) return false;
       if (section === 'samples' && sc.source !== 'demo') return false;
       if (statusFilter !== 'all' && sc.status !== statusFilter) return false;
       if (!q) return true;
@@ -225,7 +230,7 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
       return 0;
     });
     return list;
-  }, [screens, section, statusFilter, query, sortMode, recentsMap, layerCounts, pinnedSet]);
+  }, [screens, counts.imports, section, statusFilter, query, sortMode, recentsMap, layerCounts, pinnedSet]);
 
   const groupedScreens = useMemo(() => {
     if (!groupByFile) return null;
