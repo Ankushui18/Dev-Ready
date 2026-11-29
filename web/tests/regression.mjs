@@ -80,10 +80,12 @@ try {
       path.join(WEB_DIR, 'src/lib/mcpClient.ts'),
       path.join(WEB_DIR, 'src/lib/livePreview.ts'),
       path.join(WEB_DIR, 'src/lib/tokenPack.ts'),
+      path.join(WEB_DIR, 'src/lib/pageLayout.ts'),
       path.join(WEB_DIR, 'src/components/ComponentPlaygroundModal.tsx'),
       path.join(WEB_DIR, 'src/components/TrustSecurityModal.tsx'),
       path.join(WEB_DIR, 'src/components/WorkspaceHome.tsx'),
       path.join(WEB_DIR, 'src/components/ArtboardVectorView.tsx'),
+      path.join(WEB_DIR, 'src/components/InspectCanvas.tsx'),
       path.join(WEB_DIR, 'src/components/RightInspector.tsx'),
       path.join(WEB_DIR, 'src/components/ShareModal.tsx'),
       path.join(WEB_DIR, 'src/components/TransferModal.tsx')
@@ -125,6 +127,8 @@ try {
   const mcpClientMod = await loadBuilt('lib/mcpClient.js');
   const livePreviewMod = await loadBuilt('lib/livePreview.js');
   const tokenPackMod = await loadBuilt('lib/tokenPack.js');
+  const pageLayoutMod = await loadBuilt('lib/pageLayout.js');
+  const { InspectCanvas } = await loadBuilt('components/InspectCanvas.js');
   const { ComponentPlaygroundModal } = await loadBuilt('components/ComponentPlaygroundModal.js');
   const { TrustSecurityModal } = await loadBuilt('components/TrustSecurityModal.js');
   const { WorkspaceHome } = await loadBuilt('components/WorkspaceHome.js');
@@ -982,12 +986,14 @@ try {
     );
 
     // Multi-artboard devready-pack decode (4 artboards synced together from Figma)
-    const packScreens = [1, 2, 3, 4].map(n => ({
+    const packScreens = [1, 2, 3, 4].map((n, idx) => ({
       ...fidelityBundle,
       id: `figma-pup-screen-${n}`,
       name: `Artboard ${n}`,
       fileName: 'Pup Collar App',
       pluginVersion: '2.3.0',
+      canvasX: 100 + idx * 455,
+      canvasY: 200,
       root: { ...fidelityBundle.root, id: `root-${n}` }
     }));
     const packPayload = JSON.stringify({ version: 1, kind: 'devready-pack', screens: packScreens });
@@ -996,6 +1002,58 @@ try {
     assert.equal(decodedPack[0].name, 'Artboard 1');
     assert.equal(decodedPack[3].name, 'Artboard 4');
     assert.equal(decodedPack[0].pluginVersion, '2.3.0');
+    assert.equal(decodedPack[1].canvasX, 555);
+    assert.equal(decodedPack[1].canvasY, 200);
+
+    // Figma-style Multi-Artboard Page Layout (exact Figma coords + row fallback)
+    const figmaLayout = pageLayoutMod.computePageArtboardLayout(decodedPack);
+    assert.equal(figmaLayout.usedFigmaCoords, true);
+    assert.equal(figmaLayout.items[0].x, 0);
+    assert.equal(figmaLayout.items[1].x, 455);
+    assert.equal(figmaLayout.items[3].x, 1365);
+
+    const noCoordPack = decodedPack.map(({ canvasX: _x, canvasY: _y, ...rest }) => rest);
+    const fallbackLayout = pageLayoutMod.computePageArtboardLayout(noCoordPack);
+    assert.equal(fallbackLayout.usedFigmaCoords, false);
+    assert.equal(fallbackLayout.items[1].x, 375 + 80);
+
+    // Multi-Artboard InspectCanvas SSR renders all 3 sibling artboards + All (4) / Focus toggle
+    const multiCanvasHtml = renderToStaticMarkup(
+      React.createElement(InspectCanvas, {
+        bundle: decodedPack[0],
+        pageScreens: decodedPack,
+        canvasLayout: 'page',
+        onCanvasLayoutChange: () => {},
+        selectedId: decodedPack[0].root.id,
+        hoveredId: null,
+        highlightPadSide: null,
+        unit: 'px',
+        viewMode: 'inspect',
+        zoom: 0.5,
+        pan: { x: 0, y: 0 },
+        animateTransform: false,
+        showRulers: false,
+        showOutlines: false,
+        showPadding: false,
+        showAnnotations: false,
+        activeMode: '',
+        onModeChange: () => {},
+        onZoomChange: () => {},
+        onPanChange: () => {},
+        onViewModeChange: () => {},
+        onToggleAnnotations: () => {},
+        onAnnotationsChange: () => {},
+        onMeasurementsChange: () => {},
+        onStatusChange: () => {},
+        onNotify: () => {},
+        onViewportResize: () => {},
+        onSelect: () => {},
+        onHover: () => {}
+      })
+    );
+    const siblingCount = (multiCanvasHtml.match(/class="sibling-artboard-wrap"/g) || []).length;
+    assert.equal(siblingCount, 3, 'Expected 3 sibling artboards rendered alongside the active artboard');
+    assert.ok(multiCanvasHtml.includes('All (4)') && multiCanvasHtml.includes('Focus'), 'Expected All (4) / Focus dock toggle');
   });
 
   const failed = results.filter(r => !r.ok);

@@ -1815,6 +1815,32 @@ button {
   transition: border-radius 0.18s, box-shadow 0.18s;
 }
 
+.sibling-artboard-wrap {
+  position: absolute;
+  z-index: 0;
+}
+
+.sibling-artboard-frame {
+  cursor: pointer;
+  opacity: 0.96;
+  transition: box-shadow 0.14s ease, opacity 0.14s ease, outline-color 0.14s ease;
+  outline: 1.5px solid transparent;
+  outline-offset: 0;
+}
+
+.sibling-artboard-frame:hover {
+  opacity: 1;
+  outline-color: rgba(13, 153, 255, 0.72);
+}
+
+.artboard-label.is-sibling .artboard-name {
+  opacity: 0.78;
+}
+
+.artboard-label.is-sibling .artboard-name:hover {
+  opacity: 1;
+}
+
 .artboard-frame.has-device-bezel {
   border-radius: 44px;
   overflow: hidden;
