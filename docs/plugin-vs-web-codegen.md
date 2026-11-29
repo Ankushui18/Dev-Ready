@@ -198,7 +198,24 @@ Every pattern below was counted over all 27 generations on both sides, so this i
 
 Outdated patterns found: **plugin 12, web studio 0**. Neither engine emits float layouts, `!important`, legacy prefixes, table hacks or style-attribute soup; both drive spacing through `gap`, land on semantic landmarks and use real heading levels. The one structural style difference is asset handling (plugin `<img>` files vs inlined `<svg>`) and, on the web side, `var(--token, #HEX)` colour fallbacks, which the plugin does not emit for this fixture.
 
-One thing neither engine does, stated plainly: **neither output is responsive.** Both reproduce the fixed artboard geometry (the web engine offers `px` or `rem` units, the plugin the same); media queries, fluid type (`clamp()`) and container queries are left as the developer step, and the free-form `position:absolute` layers are the honest version of "this frame had no auto-layout" rather than a silently wrong flex guess.
+Both engines default to the artboard: every box carries the px size Figma measured (the web engine offers `px` or `rem`, the plugin the same), and the free-form `position:absolute` layers are the honest version of "this frame had no auto-layout" rather than a silently wrong flex guess. The web engine additionally has a **Responsive switch the plugin does not have**, measured in the next section.
+
+## Responsive mode — measured, web engine only
+
+The plugin has no fluid output, so this is the web engine compared with itself: the same 27 generations, `responsive: true`.
+
+
+| Metric | Web, fixed | Web, responsive |
+| --- | --- | --- |
+| Output size (all 27 generations) | 256.4 KB | 279.8 KB |
+| Fluid values (`clamp()`) | 0 | 350 |
+| Boxes sized from their parent (`width: 100%` / `w-full`) | 0 | 130 |
+| `max-width` holding the design width | 0 | 430 |
+| Wrapping rows (`flex-wrap`) | 0 | 75 |
+| Breakpoint blocks (`@media`) | 0 | 0 |
+| `position: absolute` declarations | 80 | 80 |
+
+Reading it: fluid output replaces fixed geometry with intrinsic sizing — `clamp()` on type, `width: 100%` with the design width kept as `max-width`, rows that wrap — **without a single media query**, so there is no breakpoint table for a developer to maintain or forget. The surviving `position:absolute` count is the honest part: a free-form frame whose children overlap in two dimensions is left exactly as drawn and the stylesheet says why. The markup never changes; only the class values do.
 
 ## Capabilities only one engine has
 
@@ -209,6 +226,7 @@ One thing neither engine does, stated plainly: **neither output is responsive.**
 | Real `getCSSAsync` values, so line-height/letter-spacing come from Figma itself | `mcp-context.json` + `HANDOFF.md` with a Codegen Notes section for AI agents |
 | Variable *themes* → generated `:root`/`[data-theme]` blocks from Figma mode ids | `preview/index.html` + `preview/styles.css` and an offline `preview/inspect.html` inspector |
 | `figma.exportAsync` for real PNG/SVG bytes | WCAG contrast lint, multi-artboard canvas, live srcdoc preview, team handoff |
+| — | **Responsive (fluid) code mode**: intrinsic boxes, `clamp()` type and wrapping rows, opt-in per panel and honoured by the ZIP, the AI prompt and the MCP context |
 
 ## Reading of the numbers
 

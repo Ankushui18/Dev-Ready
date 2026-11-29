@@ -330,6 +330,11 @@ for (const screen of screens) {
 
     const webFiles = cg.generateCodeFiles(layer, target, 'px', 'DevReadyScreen').map(f => ({ name: f.name, code: f.code }));
     const webCode = webFiles.map(f => f.code).join('\n\n');
+    // The same engine with its fluid switch on — the plugin has no equivalent mode to compare to.
+    const webFluidCode = cg
+      .generateCodeFiles(layer, target, 'px', 'DevReadyScreen', { responsive: true })
+      .map(f => f.code)
+      .join('\n\n');
 
     const pm = metricsFor(pluginCode, pluginFiles, layer);
     const wm = metricsFor(webCode, webFiles, layer);
@@ -383,6 +388,8 @@ for (const screen of screens) {
       target,
       pluginCode,
       webCode,
+      webFluidCode,
+      webFluidBytes: webFluidCode.length,
       plugin: { ...pm, error: plugin.error, note: plugin.note || '', bytes: pm.bytes },
       web: wm,
       diff: {
@@ -646,7 +653,38 @@ for (const [l, a, b] of modernRows) lines.push(`| ${l} | ${a} | ${b} |`);
 lines.push('');
 lines.push(`Outdated patterns found: **plugin ${smellPlugin}, web studio ${smellWeb}**. Neither engine emits float layouts, \`!important\`, legacy prefixes, table hacks or style-attribute soup; both drive spacing through \`gap\`, land on semantic landmarks and use real heading levels. The one structural style difference is asset handling (plugin \`<img>\` files vs inlined \`<svg>\`) and, on the web side, \`var(--token, #HEX)\` colour fallbacks, which the plugin does not emit for this fixture.`);
 lines.push('');
-lines.push('One thing neither engine does, stated plainly: **neither output is responsive.** Both reproduce the fixed artboard geometry (the web engine offers `px` or `rem` units, the plugin the same); media queries, fluid type (`clamp()`) and container queries are left as the developer step, and the free-form `position:absolute` layers are the honest version of "this frame had no auto-layout" rather than a silently wrong flex guess.');
+lines.push('Both engines default to the artboard: every box carries the px size Figma measured (the web engine offers `px` or `rem`, the plugin the same), and the free-form `position:absolute` layers are the honest version of "this frame had no auto-layout" rather than a silently wrong flex guess. The web engine additionally has a **Responsive switch the plugin does not have**, measured in the next section.');
+lines.push('');
+lines.push('## Responsive mode — measured, web engine only');
+lines.push('');
+lines.push('The plugin has no fluid output, so this is the web engine compared with itself: the same 27 generations, `responsive: true`.');
+lines.push('');
+const fluidTotal = { fixed: 0, fluid: 0, clamp: 0, pct: 0, maxw: 0, wrap: 0, media: 0, absFixed: 0, absFluid: 0 };
+const allFixed = rows.map(r => r.webCode).join('\n');
+const allFluid = rows.map(r => r.webFluidCode).join('\n');
+for (const r of rows) {
+  fluidTotal.fixed += r.web.bytes;
+  fluidTotal.fluid += r.webFluidBytes;
+  fluidTotal.absFixed += count(r.webCode, /position:\s*absolute/g);
+  fluidTotal.absFluid += count(r.webFluidCode, /position:\s*absolute/g);
+}
+fluidTotal.clamp = count(allFluid, /clamp\(/g);
+fluidTotal.pct = count(allFluid, /width: 100%|w-full/g);
+fluidTotal.maxw = count(allFluid, /max-width|max-w-\[/g);
+fluidTotal.wrap = count(allFluid, /flex-wrap/g);
+fluidTotal.media = count(allFluid, /@media/g);
+lines.push('');
+lines.push('| Metric | Web, fixed | Web, responsive |');
+lines.push('| --- | --- | --- |');
+lines.push(`| Output size (all 27 generations) | ${(fluidTotal.fixed / 1024).toFixed(1)} KB | ${(fluidTotal.fluid / 1024).toFixed(1)} KB |`);
+lines.push(`| Fluid values (\`clamp()\`) | ${count(allFixed, /clamp\(/g)} | ${fluidTotal.clamp} |`);
+lines.push(`| Boxes sized from their parent (\`width: 100%\` / \`w-full\`) | ${count(allFixed, /width: 100%|w-full/g)} | ${fluidTotal.pct} |`);
+lines.push(`| \`max-width\` holding the design width | ${count(allFixed, /max-width|max-w-\[/g)} | ${fluidTotal.maxw} |`);
+lines.push(`| Wrapping rows (\`flex-wrap\`) | ${count(allFixed, /flex-wrap/g)} | ${fluidTotal.wrap} |`);
+lines.push(`| Breakpoint blocks (\`@media\`) | ${count(allFixed, /@media/g)} | ${fluidTotal.media} |`);
+lines.push(`| \`position: absolute\` declarations | ${fluidTotal.absFixed} | ${fluidTotal.absFluid} |`);
+lines.push('');
+lines.push('Reading it: fluid output replaces fixed geometry with intrinsic sizing — `clamp()` on type, `width: 100%` with the design width kept as `max-width`, rows that wrap — **without a single media query**, so there is no breakpoint table for a developer to maintain or forget. The surviving `position:absolute` count is the honest part: a free-form frame whose children overlap in two dimensions is left exactly as drawn and the stylesheet says why. The markup never changes; only the class values do.');
 lines.push('');
 lines.push('## Capabilities only one engine has');
 lines.push('');
@@ -657,6 +695,7 @@ lines.push('| Code Connect-style component mapping (`ctx.mappings`) → renders 
 lines.push('| Real `getCSSAsync` values, so line-height/letter-spacing come from Figma itself | \`mcp-context.json\` + \`HANDOFF.md\` with a Codegen Notes section for AI agents |');
 lines.push('| Variable *themes* → generated `:root`/`[data-theme]` blocks from Figma mode ids | \`preview/index.html\` + \`preview/styles.css\` and an offline \`preview/inspect.html\` inspector |');
 lines.push('| `figma.exportAsync` for real PNG/SVG bytes | WCAG contrast lint, multi-artboard canvas, live srcdoc preview, team handoff |');
+lines.push(`| — | **Responsive (fluid) code mode**: intrinsic boxes, \`clamp()\` type and wrapping rows, opt-in per panel and honoured by the ZIP, the AI prompt and the MCP context |`);
 lines.push('');
 lines.push('## Reading of the numbers');
 lines.push('');

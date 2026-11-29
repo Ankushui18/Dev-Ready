@@ -52,6 +52,10 @@ import type {
 } from '../types';
 import { formatRadius, formatUnit } from '../lib/measure';
 import { CODE_TARGETS, formatVariableSyntax, generateCode, layerToCssMap } from '../lib/codegen';
+import { loadCodegenResponsive, saveCodegenResponsive } from '../lib/storage';
+
+/** Native targets already lay out with their own system, so the fluid switch is a web-CSS one. */
+const MOBILE_CODE_TARGETS = new Set(['react-native', 'swiftui', 'compose', 'flutter']);
 import { runA11yAudit } from '../lib/a11y';
 import { SyntaxCode } from '../lib/syntax';
 import { PopoverSelect } from './PopoverSelect';
@@ -266,6 +270,12 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   const [exportingAssetsZip, setExportingAssetsZip] = useState(false);
   const [exportingPngId, setExportingPngId] = useState<string | null>(null);
   const [codeTarget, setCodeTarget] = useState<CodeTarget>('react-tailwind-ts');
+  // 'fixed' reproduces the artboard's px boxes; 'responsive' emits fluid CSS (lib/responsive.ts).
+  const [responsiveCode, setResponsiveCode] = useState<boolean>(() => loadCodegenResponsive());
+  const sizingMode = useMemo(
+    () => ({ responsive: responsiveCode && !MOBILE_CODE_TARGETS.has(codeTarget) }),
+    [responsiveCode, codeTarget]
+  );
   const [liveMcp, setLiveMcp] = useState<SavedMcpEndpoint | null>(() => getSavedMcpEndpoints(bundle.id)[0] || null);
   const [publishingMcp, setPublishingMcp] = useState(false);
   const [rotatingMcp, setRotatingMcp] = useState(false);
@@ -316,7 +326,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     if (publishingMcp) return;
     setPublishingMcp(true);
     try {
-      const created = await publishLiveMcpEndpoint(bundle, layer, unit, codeTarget, aiScope);
+      const created = await publishLiveMcpEndpoint(bundle, layer, unit, codeTarget, aiScope, sizingMode.responsive);
       setLiveMcp(created);
       await navigator.clipboard.writeText(created.endpoint).catch(() => {});
       onNotify('Live MCP URL published & copied');
@@ -432,7 +442,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     }
   };
 
-  const cssEntries = useMemo(() => layerToCssMap(layer, unit), [layer, unit]);
+  const cssEntries = useMemo(
+    () => layerToCssMap(layer, unit, { responsive: sizingMode.responsive, isRoot: true }),
+    [layer, unit, sizingMode.responsive]
+  );
   const inspectCards = useMemo(
     () => buildLayerDiffCards(layer, layer, inspectLang, unit),
     [layer, inspectLang, unit]
@@ -539,7 +552,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     return renderInspectValue(text);
   };
   const cssSnippet = useMemo(() => cssEntries.map(([k, v]) => `${k}: ${v};`).join('\n'), [cssEntries]);
-  const generatedCode = useMemo(() => generateCode(layer, codeTarget, unit), [layer, codeTarget, unit]);
+  const generatedCode = useMemo(
+    () => generateCode(layer, codeTarget, unit, sizingMode),
+    [layer, codeTarget, unit, sizingMode]
+  );
   const tokensOutput = useMemo(
     () =>
       exportMultiPlatformTokens(bundle.tokens, tokenFmt, {
@@ -707,6 +723,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
       const { blob, filename, fileCount } = await buildDevStarterPackZip(bundle, {
         codeTarget,
         unit,
+        responsive: sizingMode.responsive,
         activeMode: activeMode || undefined,
         includePngs: true,
         pngScale
@@ -2048,6 +2065,32 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 className="flex-1"
                 ariaLabel="Code language"
               />
+              {MOBILE_CODE_TARGETS.has(codeTarget) ? null : (
+                <div className="seg-inline" role="group" aria-label="Generated code sizing">
+                  <button
+                    type="button"
+                    className={!responsiveCode ? 'active' : ''}
+                    onClick={() => {
+                      setResponsiveCode(false);
+                      saveCodegenResponsive(false);
+                    }}
+                    title="Fixed: every box keeps the artboard's px size — pixel-exact against the design"
+                  >
+                    Fixed
+                  </button>
+                  <button
+                    type="button"
+                    className={responsiveCode ? 'active' : ''}
+                    onClick={() => {
+                      setResponsiveCode(true);
+                      saveCodegenResponsive(true);
+                    }}
+                    title="Responsive: width:100% + max-width, wrapping rows, min-height and clamp() type — fluid values, no breakpoint blocks to keep in sync. A frame whose children overlap in two dimensions keeps its geometry, and the stylesheet says why."
+                  >
+                    Responsive
+                  </button>
+                </div>
+              )}
               <button
                 className="quiet-icon-btn"
                 onClick={() => setShowPlayground(true)}
@@ -2104,7 +2147,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   className="ai-mcp-btn primary"
                   onClick={() =>
                     copyText(
-                      buildAiPrompt(bundle, layer, unit, codeTarget, aiScope),
+                      buildAiPrompt(bundle, layer, unit, codeTarget, aiScope, sizingMode.responsive),
                       'ai-prompt',
                       `AI prompt (${aiScope})`
                     )
@@ -2118,7 +2161,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   className="ai-mcp-btn"
                   onClick={() =>
                     copyText(
-                      buildMcpJson(bundle, layer, unit, aiScope),
+                      buildMcpJson(bundle, layer, unit, aiScope, sizingMode.responsive),
                       'ai-mcp-json',
                       `MCP JSON (${aiScope})`
                     )
@@ -2282,7 +2325,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             <div className="insp-block">
               <div className="block-head">
                 <span className="block-title">Code syntax</span>
-                <span className="block-sub mono">{codeTarget}</span>
+                <span className="block-sub mono">
+                  {codeTarget}
+                  {sizingMode.responsive ? ' · fluid' : ''}
+                </span>
               </div>
               <div className="flat-list">
                 {bundle.tokens.map(t => {
@@ -2560,6 +2606,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               initialMode={activeMode}
               codeTarget={codeTarget}
               unit={unit}
+              responsive={sizingMode.responsive}
               connectedEntry={connectedEntry}
               onClose={() => setShowPlayground(false)}
               onNotify={onNotify}

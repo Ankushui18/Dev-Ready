@@ -45,7 +45,8 @@ export function buildAiPrompt(
   layer: InspectLayer,
   unit: UnitMode,
   codeTarget: CodeTarget,
-  scope: AiExportScope = 'layer'
+  scope: AiExportScope = 'layer',
+  responsive = false
 ): string {
   const targetNode = scope === 'screen' ? bundle.root : layer;
   const targetMeta = CODE_TARGETS.find(t => t.id === codeTarget);
@@ -189,8 +190,16 @@ export function buildAiPrompt(
 
   lines.push('');
   lines.push(`## Reference Starter (${langLabel})`);
+  // The prompt is only useful if it matches what the panel showed: an agent handed fixed-px output
+  // will faithfully reproduce fixed-px output on a page the developer asked to be fluid.
+  if (responsive) {
+    lines.push(
+      'Sizing mode: **fluid**. Containers that span a parent use `width: 100%` with the design width as `max-width`, rows wrap, heights are `min-height`, and type uses `clamp(min, vw, design size)`. Keep that behaviour — do not reintroduce fixed px widths on containers.'
+    );
+    lines.push('');
+  }
   lines.push(`\`\`\`${fence}`);
-  lines.push(generateCode(targetNode, codeTarget, unit));
+  lines.push(generateCode(targetNode, codeTarget, unit, { responsive }));
   lines.push('```');
 
   return lines.join('\n');
@@ -204,7 +213,8 @@ export function buildMcpJson(
   bundle: DevReadyBundle,
   layer: InspectLayer,
   unit: UnitMode,
-  scope: AiExportScope = 'layer'
+  scope: AiExportScope = 'layer',
+  responsive = false
 ): string {
   const targetNode = scope === 'screen' ? bundle.root : layer;
   const usedTokens = collectUsedTokenNames(targetNode);
@@ -220,6 +230,9 @@ export function buildMcpJson(
     schema: 'devready.mcp.design-context/v1',
     scope,
     unit,
+    // 'fluid' = the reference code sizes boxes from their parent and type from clamp(); 'fixed' =
+    // artboard px. Consumers generating code themselves need to know which one they are matching.
+    sizing: responsive ? ('fluid' as const) : ('fixed' as const),
     source: {
       fileName: bundle.fileName || 'DevReady Studio',
       pageName: bundle.pageName || 'Page 1',

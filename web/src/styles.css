@@ -1029,6 +1029,10 @@ button {
   display: flex;
   align-items: center;
   gap: 4px;
+  /* The sizing switch shares this row with the target picker: on a narrow inspector it wraps
+     instead of squeezing the picker's label into an ellipsis. */
+  flex-wrap: wrap;
+  row-gap: 5px;
 }
 
 .ai-mcp-bar {

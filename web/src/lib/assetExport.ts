@@ -1,6 +1,7 @@
 import type { AssetEntry, CodeTarget, DevReadyBundle, InspectLayer, UnitMode } from '../types';
 import { buildAiPrompt, buildMcpJson } from './aiContext';
 import { buildStandaloneHtml, exportTokens, generateCode, generateCodeFiles, makeZip, MAX_CODEGEN_NODES } from './codegen';
+import { countResponsive } from './responsive';
 
 export type PngScale = 1 | 2 | 3;
 
@@ -12,6 +13,8 @@ export interface ZipFileEntry {
 export interface DevStarterPackOptions {
   codeTarget?: CodeTarget;
   unit?: UnitMode;
+  /** Fluid output: `width: 100%` + `max-width`, wrapping rows, `clamp()` type (see lib/responsive.ts). */
+  responsive?: boolean;
   activeMode?: string;
   includePngs?: boolean;
   pngScale?: PngScale;
@@ -391,9 +394,12 @@ export function buildHandoffMarkdown(
   bundle: DevReadyBundle,
   unit: UnitMode,
   codeTarget: CodeTarget,
-  assets: AssetEntry[]
+  assets: AssetEntry[],
+  responsive = false
 ): string {
-  const sections: string[] = [buildAiPrompt(bundle, bundle.root, unit, codeTarget, 'screen')];
+  const sections: string[] = [buildAiPrompt(bundle, bundle.root, unit, codeTarget, 'screen', responsive)];
+  // Free-form frames are the one thing neither mode can invent layout for — count them honestly.
+  const anchoredFrames = countResponsive(bundle.root).anchored;
 
   const checklist = bundle.checklist || [];
   if (checklist.length > 0) {
@@ -414,16 +420,19 @@ export function buildHandoffMarkdown(
   sections.push('## Codegen Notes');
   sections.push(
     [
-      `- Frames without auto-layout keep their exact geometry via \`position: absolute\` + \`left/top\` inside a \`position: relative\` root — swap them to flex/grid when you want responsiveness.`,
+      responsive
+        ? `- **Sizing mode: fluid.** Boxes are sized from their parent (\`width: 100%\`, the design width kept as \`max-width\`), heights became \`min-height\`, and type uses \`clamp(min, vw, design size)\` — deliberately with **no media queries**, so one rule set works at every width and there is no breakpoint table to keep in sync.`
+        : '- **Sizing mode: fixed artboard px.** Every box carries the size Figma measured. The Code panel has a **Responsive** switch for intrinsic sizing (fluid boxes, wrapping rows, `clamp()` type) with no breakpoint blocks to maintain.',
+      `- ${anchoredFrames} frame(s) in this screen have no auto-layout, so they keep their geometry via \`position: absolute\` + \`left/top\` inside a \`position: relative\` root${responsive ? ' — in fluid mode too: their children overlap in two dimensions, and inventing a flow layout there is worse than not trying' : ''}. A free-form frame whose children merely stack *is* reflowed into a flex column in fluid mode, with gap and padding measured from the geometry.`,
       '- Every selector is scoped under the component block (`.revenue-overview__sidebar`), so a generated stylesheet cannot restyle the host app by accident.',
-      '- Colours that came from a design variable are emitted as `var(--token, #HEX)`: they follow the host app\'s theme when it defines the token and still render the design\'s own value when it does not.',
+      "- Colours that came from a design variable are emitted as `var(--token, #HEX)`: they follow the host app's theme when it defines the token and still render the design's own value when it does not.",
       `- A selection larger than ${MAX_CODEGEN_NODES} layers is capped and the output says how many were left out — nothing is dropped silently.`,
       '- Every generated rule includes `box-sizing: border-box`, so `padding` never resizes a fixed layer.',
       '- Vector layers are inlined as sanitized `<svg>` markup sized to the layer box (`width="100%" height="100%"`); the standalone `.svg` files in `assets/` stay available for `<img>` usage.',
-      '- `preview/index.html` loads the design\'s webfont; component targets (React/Vue/Svelte) only note which `<link>` to add, because an `@import` in a component stylesheet blocks first paint.',
-      `- Text levels are semantic: one \`<h1>\`/\`<h2>\` per screen, \`<h3>\` for section titles, \`<p>\` for prose, \`<span>\` for labels and numeric values.`,
-      `- Tailwind output uses arbitrary values (\`text-[11px]\`, \`gap-[9px]\`) where the design falls between scale steps, to keep Figma metrics exact; replace them with theme steps if your system requires it.`,
-      `- Mobile targets (SwiftUI / Compose / Flutter / React Native) get the layer tree with numeric sizes; inline \`<svg>\` is not available in React Native, so \`react-native-svg\` plus the exported asset is referenced instead.`
+      "- `preview/index.html` loads the design's webfont; component targets (React/Vue/Svelte) only note which `<link>` to add, because an `@import` in a component stylesheet blocks first paint.",
+      '- Text levels are semantic: one `<h1>`/`<h2>` per screen, `<h3>` for section titles, `<p>` for prose, `<span>` for labels and numeric values.',
+      '- Tailwind output uses arbitrary values (`text-[11px]`, `gap-[9px]`) where the design falls between scale steps, to keep Figma metrics exact; in fluid mode also `text-[clamp(…)]`, `flex-[1_1_…px]` and `px-[clamp(…)]`, which Tailwind v4 compiles (verified in CI-adjacent checks). Replace them with theme steps if your system requires it.',
+      '- Mobile targets (SwiftUI / Compose / Flutter / React Native) get the layer tree with numeric sizes; the sizing switch is a web-CSS one and leaves them alone. Inline `<svg>` is not available in React Native, so `react-native-svg` plus the exported asset is referenced instead.'
     ].join('\n')
   );
 
@@ -454,6 +463,7 @@ export function buildDevStarterPackFiles(
 ): { files: ZipFileEntry[]; slug: string; assets: AssetEntry[] } {
   const codeTarget: CodeTarget = options.codeTarget || 'react-tailwind-ts';
   const unit: UnitMode = options.unit || 'px';
+  const responsive = Boolean(options.responsive);
   const activeMode = options.activeMode || undefined;
   const slug = slugifyAssetName(bundle.name, 'devready-screen');
   const screenCompName = toPascalComponentName(bundle.name, 'DevReadyScreen');
@@ -476,7 +486,7 @@ export function buildDevStarterPackFiles(
   });
 
   // 2. Generated React + Tailwind TypeScript screen component (always included)
-  const reactTsxCode = generateCode(bundle.root, 'react-tailwind-ts', unit);
+  const reactTsxCode = generateCode(bundle.root, 'react-tailwind-ts', unit, { responsive });
   files.push({
     name: `src/${screenCompName}.tsx`,
     content: reactTsxCode
@@ -491,7 +501,7 @@ export function buildDevStarterPackFiles(
     // React + CSS embeds `import './<Name>.css'`, so the pair must be named from one identifier or
     // the downloaded project fails to resolve it.
     const altCompName = toPascalComponentName(`${slug}-${codeTarget}`, screenCompName);
-    const generated = generateCodeFiles(bundle.root, codeTarget, unit, altCompName);
+    const generated = generateCodeFiles(bundle.root, codeTarget, unit, altCompName, { responsive });
     for (const file of generated) {
       const name = isStaticPage ? `preview/${file.name}` : `src/${file.name}`;
       altFilePaths.push(name);
@@ -535,7 +545,7 @@ export function buildDevStarterPackFiles(
   // 4. Handoff Documentation + AI/MCP Context + Offline Interactive Inspector
   files.push({
     name: 'HANDOFF.md',
-    content: buildHandoffMarkdown(bundle, unit, codeTarget, assets)
+    content: buildHandoffMarkdown(bundle, unit, codeTarget, assets, responsive)
   });
   files.push({
     name: 'mcp-context.json',

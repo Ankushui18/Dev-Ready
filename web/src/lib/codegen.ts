@@ -1,8 +1,21 @@
-import type { CodeTarget, DevReadyBundle, InspectLayer, TokenEntry, UnitMode } from '../types';
+import type { AutoLayoutSpec, CodeTarget, DevReadyBundle, InspectLayer, TokenEntry, UnitMode } from '../types';
 import { formatRadius, formatUnit } from './measure';
 import { sanitizeSvg } from './transfer';
 import { resolveSvgRenderBox } from './livePreview';
 import { buildGoogleFontsHref } from './googleFonts';
+import {
+  countResponsive,
+  derivedAutoLayout,
+  fillsParentWidth,
+  fluidBox,
+  fluidFontSize,
+  fluidLineHeight,
+  fluidPaddingX,
+  isWrapRow,
+  responsiveNote,
+  fluidTypeClasses,
+  FIXED_BOX_PX
+} from './responsive';
 
 export const CODE_TARGETS: Array<{ id: CodeTarget; label: string; ext: string; group: string }> = [
   { id: 'react-tailwind-ts', label: 'React + TS + Tailwind', ext: 'tsx', group: 'Web' },
@@ -184,8 +197,7 @@ function hasAbsoluteChildren(layer: InspectLayer): boolean {
 }
 
 /** border-box only matters when the box paints padding or a border on top of its fixed size. */
-function needsBorderBox(layer: InspectLayer): boolean {
-  const al = layer.autoLayout;
+function needsBorderBox(layer: InspectLayer, al: AutoLayoutSpec | null | undefined = layer.autoLayout): boolean {
   return Boolean(
     (al && (al.paddingTop || al.paddingRight || al.paddingBottom || al.paddingLeft)) ||
       layer.strokes?.[0] ||
@@ -257,6 +269,34 @@ function shadowCss(layer: InspectLayer): string | null {
     .join(', ');
 }
 
+/**
+ * Padding for a box. A container that goes edge to edge also loses its horizontal air first on a
+ * phone, so in fluid mode its inline padding gets a `clamp()` floor while the vertical rhythm — a
+ * design decision that survives any width — stays exactly as drawn.
+ */
+function pushPadding(
+  props: Array<[string, string]>,
+  pad: [number, number, number, number],
+  unit: UnitMode,
+  fluid: boolean
+): void {
+  const [pt, pr, pb, pl] = pad.map(v => v || 0) as [number, number, number, number];
+  if (!pt && !pr && !pb && !pl) return;
+  if (fluid && (pr > 16 || pl > 16)) {
+    if (pt) props.push(['padding-top', formatUnit(pt, unit)]);
+    if (pb) props.push(['padding-bottom', formatUnit(pb, unit)]);
+    if (pl === pr) props.push(['padding-inline', fluidPaddingX(pl, unit)]);
+    else {
+      if (pl) props.push(['padding-left', fluidPaddingX(pl, unit)]);
+      if (pr) props.push(['padding-right', fluidPaddingX(pr, unit)]);
+    }
+    return;
+  }
+  if (pt === pr && pr === pb && pb === pl) props.push(['padding', formatUnit(pt, unit)]);
+  else if (pt === pb && pl === pr) props.push(['padding', `${formatUnit(pt, unit)} ${formatUnit(pr, unit)}`]);
+  else props.push(['padding', `${formatUnit(pt, unit)} ${formatUnit(pr, unit)} ${formatUnit(pb, unit)} ${formatUnit(pl, unit)}`]);
+}
+
 export function layerToCssMap(
   layer: InspectLayer,
   unit: UnitMode,
@@ -265,9 +305,14 @@ export function layerToCssMap(
     skipBoxSizing?: boolean;
     uaReset?: boolean;
     tag?: string;
+    /** Fluid output: intrinsic sizes instead of the artboard's fixed px (see lib/responsive.ts). */
+    responsive?: boolean;
+    isRoot?: boolean;
   }
 ): Array<[string, string]> {
   const parent = opts?.parent ?? null;
+  const responsive = Boolean(opts?.responsive);
+  const isRoot = Boolean(opts?.isRoot);
   const props: Array<[string, string]> = [];
   const tag = opts?.tag ?? semanticTag(layer);
   // Component-scoped styles must fix the UA defaults themselves: a pasted <h2>/<p> arrives with
@@ -287,9 +332,11 @@ export function layerToCssMap(
   } else if (layer.type === 'TEXT' && /^h[1-6]$|^p$/.test(tag)) {
     props.push(['margin', '0']);
   }
-  if (needsBorderBox(layer) && !opts?.skipBoxSizing) props.push(['box-sizing', 'border-box']);
-  if (layer.autoLayout) {
-    const al = layer.autoLayout;
+  const al = derivedAutoLayout(layer, responsive);
+  const parentAl = parent ? derivedAutoLayout(parent, responsive) : null;
+  const edgeToEdge = isRoot || fillsParentWidth(layer, parent);
+  if (needsBorderBox(layer, al) && !opts?.skipBoxSizing) props.push(['box-sizing', 'border-box']);
+  if (al) {
     props.push(['display', 'flex']);
     props.push(['flex-direction', al.direction === 'HORIZONTAL' ? 'row' : 'column']);
     if (al.alignItems && al.alignItems !== 'STRETCH') {
@@ -301,28 +348,34 @@ export function layerToCssMap(
       props.push(['justify-content', map[al.justifyContent]]);
     }
     if (al.gap > 0) props.push(['gap', formatUnit(al.gap, unit)]);
-    const { paddingTop: pt, paddingRight: pr, paddingBottom: pb, paddingLeft: pl } = al;
-    if (pt || pr || pb || pl) {
-      if (pt === pr && pr === pb && pb === pl) props.push(['padding', formatUnit(pt, unit)]);
-      else if (pt === pb && pl === pr) props.push(['padding', `${formatUnit(pt, unit)} ${formatUnit(pr, unit)}`]);
-      else props.push(['padding', `${formatUnit(pt, unit)} ${formatUnit(pr, unit)} ${formatUnit(pb, unit)} ${formatUnit(pl, unit)}`]);
-    }
+    // `wrap` is the designer's own instruction and always ships; fluid mode adds the rows that a
+    // narrow screen has to wrap even though nobody ticked the box.
+    if (al.wrap || (responsive && isWrapRow(layer))) props.push(['flex-wrap', 'wrap']);
+    pushPadding(props, [al.paddingTop, al.paddingRight, al.paddingBottom, al.paddingLeft], unit, responsive && edgeToEdge);
   }
 
-  props.push(['width', formatUnit(layer.width, unit)]);
-  if (layer.type !== 'TEXT') props.push(['height', formatUnit(layer.height, unit)]);
+  if (responsive) {
+    props.push(...fluidBox(layer, parent, unit, isRoot).props);
+  } else {
+    props.push(['width', formatUnit(layer.width, unit)]);
+    if (layer.type !== 'TEXT') props.push(['height', formatUnit(layer.height, unit)]);
+  }
 
   // Freeform frames keep their Figma geometry: a child of a frame without auto-layout has to be
-  // positioned absolutely or the whole exported page collapses into a vertical stack.
-  if (parent && !parent.autoLayout) {
+  // positioned absolutely or the whole exported page collapses into a vertical stack. Responsive
+  // output is the exception it earns — a frame whose children merely stack gets a real flow layout.
+  if (parent && !parentAl) {
     props.push(['position', 'absolute']);
     const dx = Math.round((layer.x - parent.x) * 100) / 100;
     const dy = Math.round((layer.y - parent.y) * 100) / 100;
     if (dx !== 0) props.push(['left', formatUnit(dx, unit)]);
     if (dy !== 0) props.push(['top', formatUnit(dy, unit)]);
   } else {
-    if (parent?.autoLayout) props.push(['flex-shrink', '0']);
-    if (hasAbsoluteChildren(layer)) props.push(['position', 'relative']);
+    // A box that can be given room must not be told to refuse to shrink; only art and controls
+    // (icons, chips, buttons) keep `flex-shrink: 0`, and only when it is not growing anyway.
+    const grows = responsive && parentAl?.direction === 'HORIZONTAL' && layer.width > FIXED_BOX_PX;
+    if (parentAl && !grows) props.push(['flex-shrink', '0']);
+    if (hasAbsoluteChildren(layer) && !al) props.push(['position', 'relative']);
   }
 
   const fill = primaryFillCss(layer, true);
@@ -372,10 +425,13 @@ export function layerToCssMap(
 
   if (layer.typography) {
     const t = layer.typography;
+    const ratio = responsive ? fluidLineHeight(t.lineHeight, t.fontSize) : null;
     props.push(['font-family', `'${t.fontFamily}', sans-serif`]);
-    props.push(['font-size', formatUnit(t.fontSize, unit)]);
+    // The design size is the ceiling of a clamp(), and line-height a unitless ratio: px leading
+    // would hold the text box open while the type shrinks, which is the classic "responsive" bug.
+    props.push(['font-size', responsive ? fluidFontSize(t.fontSize, unit) : formatUnit(t.fontSize, unit)]);
     props.push(['font-weight', String(t.fontWeight)]);
-    props.push(['line-height', formatUnit(t.lineHeight, unit)]);
+    props.push(['line-height', ratio || formatUnit(t.lineHeight, unit)]);
     if (t.letterSpacing) props.push(['letter-spacing', formatUnit(t.letterSpacing, unit)]);
     if (t.textTransform && t.textTransform !== 'NONE') {
       props.push(['text-transform', t.textTransform.toLowerCase()]);
@@ -455,16 +511,24 @@ function twRadius(r: number): string {
   return map[Math.round(r)] ?? `rounded-[${Math.round(r)}px]`;
 }
 
+/**
+ * Tailwind mirror of {@link layerToCssMap}. `responsive` swaps the arbitrary fixed sizes for
+ * intrinsic utilities (`w-full`, `max-w-[…]`, `flex-[1_1_240px]`, `text-[clamp(…)]`) so the class
+ * list and the stylesheet describe the same fluid box.
+ */
 export function layerToTailwind(
   layer: InspectLayer,
-  opts?: { parent?: InspectLayer | null }
+  opts?: { parent?: InspectLayer | null; responsive?: boolean; isRoot?: boolean }
 ): string {
   const parent = opts?.parent ?? null;
+  const responsive = Boolean(opts?.responsive);
+  const isRoot = Boolean(opts?.isRoot);
   const cls: string[] = [];
-  if (layer.autoLayout) {
-    const al = layer.autoLayout;
+  const al = derivedAutoLayout(layer, responsive);
+  const parentAl = parent ? derivedAutoLayout(parent, responsive) : null;
+  if (al) {
     cls.push('flex', al.direction === 'HORIZONTAL' ? 'flex-row' : 'flex-col');
-    if (al.wrap) cls.push('flex-wrap');
+    if (al.wrap || (responsive && isWrapRow(layer))) cls.push('flex-wrap');
     if (al.alignItems === 'CENTER') cls.push('items-center');
     else if (al.alignItems === 'END') cls.push('items-end');
     else if (al.alignItems === 'START') cls.push('items-start');
@@ -476,7 +540,11 @@ export function layerToTailwind(
 
     if (al.gap > 0) cls.push(`gap-${pxToTwSpacing(al.gap)}`);
     const { paddingTop: pt, paddingRight: pr, paddingBottom: pb, paddingLeft: pl } = al;
-    if (pt === pr && pr === pb && pb === pl && pt > 0) cls.push(`p-${pxToTwSpacing(pt)}`);
+    if (responsive && (pr > 16 || pl > 16) && (isRoot || fillsParentWidth(layer, parent))) {
+      if (pt > 0) cls.push(`pt-${pxToTwSpacing(pt)}`);
+      if (pb > 0) cls.push(`pb-${pxToTwSpacing(pb)}`);
+      cls.push(`px-[${fluidPaddingX(pl === pr ? pl : Math.max(pl, pr), 'px').replace(/\s+/g, '')}]`);
+    } else if (pt === pr && pr === pb && pb === pl && pt > 0) cls.push(`p-${pxToTwSpacing(pt)}`);
     else {
       if (pt === pb && pt > 0) cls.push(`py-${pxToTwSpacing(pt)}`);
       else {
@@ -492,7 +560,9 @@ export function layerToTailwind(
   }
 
   // Only emit explicit width/height when meaningful (skip fixed height on auto-growing text)
-  if (layer.type !== 'TEXT') {
+  if (responsive) {
+    cls.push(...fluidBox(layer, parent, 'px', isRoot).classes);
+  } else if (layer.type !== 'TEXT') {
     cls.push(`w-[${Math.round(layer.width)}px]`, `h-[${Math.round(layer.height)}px]`);
   } else {
     // Fixed text width decides where the label wraps/centres — dropping it changes the layout.
@@ -500,15 +570,16 @@ export function layerToTailwind(
   }
 
   // Freeform frames keep their Figma geometry, exactly like the CSS target does.
-  if (parent && !parent.autoLayout) {
+  if (parent && !parentAl) {
     cls.push(
       'absolute',
       `left-[${Math.round(layer.x - parent.x)}px]`,
       `top-[${Math.round(layer.y - parent.y)}px]`
     );
   } else {
-    if (parent?.autoLayout) cls.push('shrink-0');
-    if (hasAbsoluteChildren(layer)) cls.push('relative');
+    const grows = responsive && parentAl?.direction === 'HORIZONTAL' && layer.width > FIXED_BOX_PX;
+    if (parentAl && !grows) cls.push('shrink-0');
+    if (hasAbsoluteChildren(layer) && !al) cls.push('relative');
   }
 
   const layerImageUrl = imageLayerUrl(layer, 300);
@@ -556,7 +627,11 @@ export function layerToTailwind(
 
   if (layer.typography) {
     const t = layer.typography;
-    cls.push(twFontSize(t.fontSize), twLineHeight(t.lineHeight));
+    cls.push(
+      ...(responsive
+        ? fluidTypeClasses(t.fontSize, t.lineHeight, 'px')
+        : [twFontSize(t.fontSize), twLineHeight(t.lineHeight)])
+    );
     const wMap: Record<number, string> = {
       100: 'font-thin', 200: 'font-extralight', 300: 'font-light',
       400: 'font-normal', 500: 'font-medium', 600: 'font-semibold',
@@ -659,6 +734,8 @@ interface TreeOpts {
   tags?: Map<string, string>;
   /** Nodes that survived planNodeBudget(); everything else is dropped from markup and CSS alike. */
   keep?: Set<string>;
+  /** Fluid output (see lib/responsive.ts) — only the class list changes, never the markup. */
+  responsive?: boolean;
   /** Skip per-rule box-sizing because the stylesheet carries a scoped reset instead. */
   skipBoxSizing?: boolean;
 }
@@ -676,7 +753,7 @@ function renderTree(
   const typeAttr = tag === 'button' ? ' type="button"' : '';
   const clsAttrName = html ? 'class' : 'className';
   const attr = opts.useTw
-    ? `${clsAttrName}="${layerToTailwind(layer, { parent })}"`
+    ? `${clsAttrName}="${layerToTailwind(layer, { parent, responsive: opts.responsive, isRoot: path === '0' })}"`
     : `${clsAttrName}="${classForNode(opts.classes, path, layer.name)}"`;
 
   if (layer.type === 'TEXT') {
@@ -742,6 +819,7 @@ function collectCssRules(
     keep?: Set<string>;
     skipBoxSizing?: boolean;
     uaReset?: boolean;
+    responsive?: boolean;
   },
   out: string[],
   path = '0',
@@ -753,7 +831,9 @@ function collectCssRules(
     parent,
     skipBoxSizing: opts.skipBoxSizing,
     uaReset: opts.uaReset,
-    tag: opts.tags?.get(path)
+    tag: opts.tags?.get(path),
+    responsive: opts.responsive,
+    isRoot: path === '0'
   })
     .map(([k, v]) => `  ${k}: ${v};`)
     .join('\n');
@@ -768,7 +848,8 @@ function renderMarkupWithCss(
   indentDepth: number,
   mode: 'jsx' | 'html',
   scopedReset = false,
-  keep?: Set<string>
+  keep?: Set<string>,
+  responsive = false
 ): { markup: string; css: string; rootClass: string } {
   const classes = assignClassNames(layer, keep);
   const tags = assignSemanticTags(layer, layer.width, keep);
@@ -779,24 +860,35 @@ function renderMarkupWithCss(
   const cssRules: string[] = [];
   collectCssRules(
     layer,
-    { unit, classes, tags, keep, skipBoxSizing: scopedReset, uaReset: !scopedReset },
+    { unit, classes, tags, keep, skipBoxSizing: scopedReset, uaReset: !scopedReset, responsive },
     cssRules
   );
+  // Fluid output says in the file what it reflowed and what it deliberately could not.
+  const fluidNote = responsive ? `${responsiveNote(countResponsive(layer, keep))}\n` : '';
   return {
-    markup: renderTree(layer, { mode, useTw: false, unit, classes, tags, keep }, indentDepth, '0', null),
+    markup: renderTree(layer, { mode, useTw: false, unit, classes, tags, keep, responsive }, indentDepth, '0', null),
     // A standalone page loads its fonts; a component cannot, so its stylesheet says what to add.
     css: scopedReset
-      ? [scopedComponentReset(rootClass), cssRules.join('\n\n')].join('\n\n')
-      : [fontNoteFor(layer).trim(), cssRules.join('\n\n')].filter(Boolean).join('\n\n'),
+      ? [scopedComponentReset(rootClass), `${fluidNote}${cssRules.join('\n\n')}`].join('\n\n')
+      : [fontNoteFor(layer).trim(), `${fluidNote}${cssRules.join('\n\n')}`.trim(), '']
+          .filter(Boolean)
+          .join('\n\n'),
     rootClass
   };
 }
 
 /** JSX (React) tree for the Tailwind / React+CSS targets. */
-function jsxTree(layer: InspectLayer, unit: UnitMode, useTw: boolean, depth: number, keep?: Set<string>): string {
+function jsxTree(
+  layer: InspectLayer,
+  unit: UnitMode,
+  useTw: boolean,
+  depth: number,
+  keep?: Set<string>,
+  responsive = false
+): string {
   return renderTree(
     layer,
-    { mode: 'jsx', useTw, unit, tags: assignSemanticTags(layer, layer.width, keep), keep },
+    { mode: 'jsx', useTw, unit, tags: assignSemanticTags(layer, layer.width, keep), keep, responsive },
     depth
   );
 }
@@ -815,17 +907,25 @@ export interface GeneratedCodeFile {
  * The Code panel can show one readable blob; a downloaded component cannot — a .tsx file with a
  * stylesheet appended to it is a syntax error the moment it is compiled.
  */
+/** Options shared by both code entry points. `responsive` is the fluid-output switch. */
+export interface CodegenOptions {
+  /** Intrinsic sizes, `clamp()` type, wrapping rows — see `web/src/lib/responsive.ts`. */
+  responsive?: boolean;
+}
+
 export function generateCodeFiles(
   layer: InspectLayer,
   target: CodeTarget,
   unit: UnitMode,
-  componentName?: string
+  componentName?: string,
+  opts?: CodegenOptions
 ): GeneratedCodeFile[] {
   const compName = componentName || toPascal(layer.componentName || layer.name);
+  const responsive = Boolean(opts?.responsive);
   const budget = planNodeBudget(layer);
   const note = truncationNote(budget.dropped, budget.total);
   if (target === 'react-css') {
-    const { markup, css } = renderMarkupWithCss(layer, unit, 2, 'jsx', false, budget.keep);
+    const { markup, css } = renderMarkupWithCss(layer, unit, 2, 'jsx', false, budget.keep, responsive);
     return [
       { name: `${compName}.tsx`, code: `${note}${reactCssComponent(compName, markup)}\n` },
       { name: `${compName}.css`, code: `${css}\n` }
@@ -835,7 +935,7 @@ export function generateCodeFiles(
     return [{ name: `${compName}.tsx`, code: `${note}${buildReactNative(layer, compName, budget.keep)}` }];
   }
   if (target === 'html-css') {
-    const { markup, css } = renderMarkupWithCss(layer, unit, 0, 'html', true, budget.keep);
+    const { markup, css } = renderMarkupWithCss(layer, unit, 0, 'html', true, budget.keep, responsive);
     return [
       {
         name: 'index.html',
@@ -850,7 +950,7 @@ export function generateCodeFiles(
   return [
     {
       name: `${compName}.${CODE_TARGETS.find(t => t.id === target)?.ext || 'txt'}`,
-      code: generateCode(layer, target, unit)
+      code: generateCode(layer, target, unit, opts)
     }
   ];
 }
@@ -1060,42 +1160,53 @@ function renderFlutter(layer: InspectLayer, depth: number, keep?: Set<string>, p
   ].filter(Boolean).join('\n');
 }
 
-export function generateCode(layer: InspectLayer, target: CodeTarget, unit: UnitMode): string {
+export function generateCode(
+  layer: InspectLayer,
+  target: CodeTarget,
+  unit: UnitMode,
+  opts?: CodegenOptions
+): string {
   const compName = toPascal(layer.componentName || layer.name);
+  const responsive = Boolean(opts?.responsive);
   const budget = planNodeBudget(layer);
   const keep = budget.keep;
   const note = truncationNote(budget.dropped, budget.total);
+  // Tailwind targets have no stylesheet to carry the note, so the comment goes above the component.
+  const fluidNote =
+    responsive && (target === 'react-tailwind' || target === 'react-tailwind-ts')
+      ? `${responsiveNote(countResponsive(layer, keep))}\n`
+      : '';
 
   switch (target) {
     case 'css':
-      return `.${toKebab(layer.name)} {\n${layerToCssMap(layer, unit).map(([k, v]) => `  ${k}: ${v};`).join('\n')}\n}`;
+      return `.${toKebab(layer.name)} {\n${layerToCssMap(layer, unit, { responsive, isRoot: true }).map(([k, v]) => `  ${k}: ${v};`).join('\n')}\n}`;
 
     case 'tailwind':
-      return layerToTailwind(layer);
+      return responsive ? layerToTailwind(layer, { responsive, isRoot: true }) : layerToTailwind(layer);
 
     case 'react-tailwind-ts':
-      return `${note}export interface ${compName}Props {\n  className?: string;\n}\n\nexport function ${compName}({ className = '' }: ${compName}Props) {\n  return (\n${jsxTree(layer, unit, true, 2, keep)}\n  );\n}\n`;
+      return `${note}${fluidNote}export interface ${compName}Props {\n  className?: string;\n}\n\nexport function ${compName}({ className = '' }: ${compName}Props) {\n  return (\n${jsxTree(layer, unit, true, 2, keep, responsive)}\n  );\n}\n`;
 
     case 'react-tailwind':
-      return `${note}export function ${compName}() {\n  return (\n${jsxTree(layer, unit, true, 2, keep)}\n  );\n}\n`;
+      return `${note}${fluidNote}export function ${compName}() {\n  return (\n${jsxTree(layer, unit, true, 2, keep, responsive)}\n  );\n}\n`;
 
     case 'react-css': {
-      const { markup, css } = renderMarkupWithCss(layer, unit, 2, 'jsx', false, keep);
+      const { markup, css } = renderMarkupWithCss(layer, unit, 2, 'jsx', false, keep, responsive);
       return `${note}${reactCssComponent(compName, markup)}\n\n/* ${compName}.css */\n${css}\n`;
     }
 
     case 'html-css': {
-      const { markup, css } = renderMarkupWithCss(layer, unit, 1, 'html', true, keep);
+      const { markup, css } = renderMarkupWithCss(layer, unit, 1, 'html', true, keep, responsive);
       return `${note}<!-- ${layer.name} -->\n${markup}\n\n<style>\n${css}\n</style>\n`;
     }
 
     case 'vue': {
-      const { markup, css } = renderMarkupWithCss(layer, unit, 1, 'html', false, keep);
+      const { markup, css } = renderMarkupWithCss(layer, unit, 1, 'html', false, keep, responsive);
       return `${note}<!-- ${compName} -->\n<template>\n${markup}\n</template>\n\n<style scoped>\n${css}\n</style>\n`;
     }
 
     case 'svelte': {
-      const { markup, css } = renderMarkupWithCss(layer, unit, 0, 'html', false, keep);
+      const { markup, css } = renderMarkupWithCss(layer, unit, 0, 'html', false, keep, responsive);
       return `${note}<!-- ${compName} -->\n${markup}\n\n<style>\n${css}\n</style>\n`;
     }
 

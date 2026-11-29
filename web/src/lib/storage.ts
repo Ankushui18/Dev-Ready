@@ -6,6 +6,24 @@ const STORE_NAME = 'screens';
 const FALLBACK_KEY = 'devready-studio-screens-v1';
 const RECENTS_KEY = 'devready-studio-recents-v1';
 const PINNED_KEY = 'devready-studio-pinned-v1';
+const CODEGEN_KEY = 'devready-studio-codegen-sizing-v1';
+
+/** The Code panel's sizing mode, kept next to the other panel preferences. */
+export function loadCodegenResponsive(): boolean {
+  try {
+    return localStorage.getItem(CODEGEN_KEY) === 'responsive';
+  } catch {
+    return false;
+  }
+}
+
+export function saveCodegenResponsive(responsive: boolean): void {
+  try {
+    localStorage.setItem(CODEGEN_KEY, responsive ? 'responsive' : 'fixed');
+  } catch {
+    // ignore quota / private-mode error
+  }
+}
 
 export function loadRecentsMap(): Record<string, number> {
   try {

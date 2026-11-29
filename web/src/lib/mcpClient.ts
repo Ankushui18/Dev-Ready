@@ -54,10 +54,11 @@ export async function publishLiveMcpEndpoint(
   layer: InspectLayer,
   unit: UnitMode,
   codeTarget: CodeTarget,
-  scope: AiExportScope = 'screen'
+  scope: AiExportScope = 'screen',
+  responsive = false
 ): Promise<SavedMcpEndpoint> {
-  const context = JSON.parse(buildMcpJson(bundle, layer, unit, scope));
-  const promptMarkdown = buildAiPrompt(bundle, layer, unit, codeTarget, scope);
+  const context = JSON.parse(buildMcpJson(bundle, layer, unit, scope, responsive));
+  const promptMarkdown = buildAiPrompt(bundle, layer, unit, codeTarget, scope, responsive);
 
   const res = await fetch('/api/mcp', {
     method: 'POST',

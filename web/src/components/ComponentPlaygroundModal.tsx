@@ -24,6 +24,8 @@ interface ComponentPlaygroundModalProps {
   initialMode: string;
   codeTarget: CodeTarget;
   unit: UnitMode;
+  /** Show the same fluid output the Code panel is showing. */
+  responsive?: boolean;
   connectedEntry?: CodeConnectEntry;
   onClose: () => void;
   onNotify: (msg: string) => void;
@@ -36,6 +38,7 @@ export const ComponentPlaygroundModal: React.FC<ComponentPlaygroundModalProps> =
   initialMode,
   codeTarget,
   unit,
+  responsive,
   connectedEntry,
   onClose,
   onNotify
@@ -133,8 +136,8 @@ export const ComponentPlaygroundModal: React.FC<ComponentPlaygroundModalProps> =
     if (connectedEntry) {
       return `${connectedEntry.importPath}\n\n${connectedEntry.snippet}`;
     }
-    return generateCode(layer, codeTarget, unit);
-  }, [connectedEntry, layer, codeTarget, unit]);
+    return generateCode(layer, codeTarget, unit, { responsive });
+  }, [connectedEntry, layer, codeTarget, unit, responsive]);
 
   // A srcdoc iframe is an opaque-origin document: it cannot inherit the studio's own <link>,
   // so every family used by this layer (plus the Inter body default) has to be re-declared.
