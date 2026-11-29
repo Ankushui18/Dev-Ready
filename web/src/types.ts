@@ -202,6 +202,7 @@ export interface DevReadyBundle {
   status: ScreenStatus;
   updatedAt: string;
   source: 'demo' | 'figma-plugin' | 'figma-api' | 'file' | 'cloud-link';
+  pluginVersion?: string;
   width: number;
   height: number;
   backgroundColor: string;

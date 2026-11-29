@@ -573,7 +573,11 @@ export const App: React.FC = () => {
         }
         isRelayingRef.current = false;
         if (incomingShareId) setActiveShareId(incomingShareId);
-        await upsertScreen(loaded, `Loaded "${loaded.name}"`);
+        const outdatedPluginHint =
+          loaded.source === 'figma-plugin' && loaded.pluginVersion !== '2.2.0'
+            ? `Loaded "${loaded.name}" — re-download Bridge Plugin v2.2 (.zip) in Import for UPPERCASE textCase & unified vector icons`
+            : `Loaded "${loaded.name}"`;
+        await upsertScreen(loaded, outdatedPluginHint);
         // Clean the query/hash payload from the address bar so refreshes never duplicate or re-import
         if (window.location.search || window.location.hash) {
           window.history.replaceState(null, '', '/inspect');

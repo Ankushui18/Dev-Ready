@@ -926,6 +926,17 @@ try {
             svg: '<svg viewBox="0 0 24 24"><path d="M12 2L4 6v6c0 5 3.5 9 8 10 4.5-1 8-5 8-10V6l-8-4z" stroke="#1F6B52" fill="none"/></svg>'
           },
           {
+            id: 'arrow-shaft',
+            name: 'Vector',
+            type: 'VECTOR',
+            x: 32,
+            y: 80,
+            width: 12,
+            height: 1,
+            strokes: [{ color: '#111827', width: 1.6 }],
+            svg: '<svg width="14" height="2" viewBox="0 0 14 2" fill="none"><path d="M1 1H13" stroke="#111827" stroke-width="1.6"/></svg>'
+          },
+          {
             id: 'eyebrow-upper',
             name: 'Eyebrow',
             type: 'TEXT',
@@ -953,11 +964,20 @@ try {
     assert.ok(svgHostMatch, 'Expected .vector-svg-host to render');
     assert.ok(!svgHostMatch[1].includes('border:'), 'SVG vector host must NOT render a CSS border box around icon SVGs');
     assert.ok(!svgHostMatch[1].includes('background'), 'SVG vector host must NOT render a CSS background fill box');
+    assert.ok(
+      artHtml.includes('class="vector-svg-inner"') && artHtml.includes('width:14px;height:2px'),
+      '1D stroked vector SVG must expand inner slot to intrinsic width/height (14x2) instead of shrinking 50% inside height:1px'
+    );
     assert.ok(artHtml.includes('text-transform:uppercase'), 'UPPERCASE textTransform must render as CSS uppercase');
     assert.ok(artHtml.includes('white-space:nowrap'), 'Single-line text must use nowrap to avoid spurious wrapping');
 
     const bridgeCode = fs.readFileSync(path.join(WEB_DIR, 'figma-bridge-plugin/code.js'), 'utf8');
-    assert.ok(bridgeCode.includes('node.textCase') && bridgeCode.includes('isPureIconContainer'));
+    assert.ok(
+      bridgeCode.includes('node.textCase') &&
+        bridgeCode.includes('getRangeTextCase') &&
+        bridgeCode.includes('isPureIconContainer') &&
+        bridgeCode.includes("pluginVersion: '2.2.0'")
+    );
   });
 
   const failed = results.filter(r => !r.ok);

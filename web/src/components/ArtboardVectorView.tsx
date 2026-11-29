@@ -33,6 +33,22 @@ function scaledRadius(radius: number | [number, number, number, number] | undefi
   return radius.map(r => (r >= 900 ? '9999px' : `${r * scale}px`)).join(' ');
 }
 
+function parseSvgIntrinsicSize(svg: string): { w: number; h: number } | null {
+  const tagMatch = svg.match(/<svg\b[^>]*>/i);
+  if (!tagMatch) return null;
+  const tag = tagMatch[0];
+  const wMatch = tag.match(/\bwidth\s*=\s*["']\s*([0-9]+(?:\.[0-9]+)?)(?:px)?\s*["']/i);
+  const hMatch = tag.match(/\bheight\s*=\s*["']\s*([0-9]+(?:\.[0-9]+)?)(?:px)?\s*["']/i);
+  if (wMatch && hMatch) {
+    const w = parseFloat(wMatch[1]);
+    const h = parseFloat(hMatch[1]);
+    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+      return { w, h };
+    }
+  }
+  return null;
+}
+
 const MAX_RENDER_NODES = 1800;
 
 /**
@@ -196,13 +212,40 @@ const ArtboardVectorViewInner: React.FC<ArtboardVectorViewProps> = ({
       }
 
       if (hasSvg && node.svg) {
+        const cleanSvg = sanitizeSvg(node.svg) || '';
+        const intrinsic = parseSvgIntrinsicSize(cleanSvg);
+        // Figma's absoluteBoundingBox excludes stroke overhang (and collapses 1D lines to height=0 -> 1px),
+        // while exportAsync({ format: 'SVG' }) emits the exact rendered pixel width/height including strokes.
+        // Without expanding the inner SVG slot to its intrinsic size, CSS width:100%/height:100% + preserveAspectRatio="meet"
+        // shrinks horizontal arrows/lines by ~50% and thins strokes on vector icons.
+        let svgRenderW = node.width;
+        let svgRenderH = node.height;
+        if (
+          intrinsic &&
+          (intrinsic.w > node.width || intrinsic.h > node.height) &&
+          intrinsic.w - node.width <= 16 &&
+          intrinsic.h - node.height <= 16
+        ) {
+          svgRenderW = Math.max(node.width, intrinsic.w);
+          svgRenderH = Math.max(node.height, intrinsic.h);
+        }
+        const needsExpandedSlot = svgRenderW > node.width + 0.05 || svgRenderH > node.height + 0.05;
         return (
           <div
             key={node.id}
             className="vector-svg-host"
             style={{ ...style, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-            dangerouslySetInnerHTML={{ __html: sanitizeSvg(node.svg) || '' }}
-          />
+          >
+            <span
+              className="vector-svg-inner"
+              style={
+                needsExpandedSlot
+                  ? { width: svgRenderW * s, height: svgRenderH * s, flexShrink: 0, display: 'block' }
+                  : { width: '100%', height: '100%', display: 'block' }
+              }
+              dangerouslySetInnerHTML={{ __html: cleanSvg }}
+            />
+          </div>
         );
       }
 

@@ -184,37 +184,74 @@ function parseFontWeight(styleName) {
 
 function extractTypography(node) {
   if (node.type !== 'TEXT') return undefined;
-  var fontSize = typeof node.fontSize === 'number' ? round(node.fontSize) : 14;
+  var chars = typeof node.characters === 'string' ? node.characters : '';
+  var sampleIdx = 0;
+  if (chars.length > 0) {
+    var letterMatch = chars.search(/[A-Za-z]/);
+    if (letterMatch >= 0) sampleIdx = letterMatch;
+  }
+
+  var safeRange = function (fnName) {
+    try {
+      if (chars.length > 0 && typeof node[fnName] === 'function') {
+        return node[fnName](sampleIdx, Math.min(chars.length, sampleIdx + 1));
+      }
+    } catch (_) {}
+    return undefined;
+  };
+
+  var rawFontSize = typeof node.fontSize === 'number' ? node.fontSize : safeRange('getRangeFontSize');
+  var fontSize = typeof rawFontSize === 'number' ? round(rawFontSize) : 14;
+
+  var rawFontName =
+    node.fontName && typeof node.fontName === 'object' ? node.fontName : safeRange('getRangeFontName');
   var fontName =
-    node.fontName && typeof node.fontName === 'object'
-      ? node.fontName
+    rawFontName && typeof rawFontName === 'object'
+      ? rawFontName
       : { family: 'Inter', style: 'Regular' };
-  var weight =
+
+  var rawWeight =
     typeof node.fontWeight === 'number' && node.fontWeight >= 100
       ? node.fontWeight
+      : safeRange('getRangeFontWeight');
+  var weight =
+    typeof rawWeight === 'number' && rawWeight >= 100
+      ? rawWeight
       : parseFontWeight(fontName.style);
+
+  var rawLineHeight =
+    node.lineHeight && typeof node.lineHeight === 'object'
+      ? node.lineHeight
+      : safeRange('getRangeLineHeight');
   var lineHeight = Math.round(fontSize * 1.4);
-  if (node.lineHeight && typeof node.lineHeight === 'object') {
-    if (node.lineHeight.unit === 'PIXELS') {
-      lineHeight = round(node.lineHeight.value);
-    } else if (node.lineHeight.unit === 'PERCENT') {
-      lineHeight = round((fontSize * node.lineHeight.value) / 100);
+  if (rawLineHeight && typeof rawLineHeight === 'object') {
+    if (rawLineHeight.unit === 'PIXELS') {
+      lineHeight = round(rawLineHeight.value);
+    } else if (rawLineHeight.unit === 'PERCENT') {
+      lineHeight = round((fontSize * rawLineHeight.value) / 100);
     }
   }
+
+  var rawLetterSpacing =
+    node.letterSpacing && typeof node.letterSpacing === 'object'
+      ? node.letterSpacing
+      : safeRange('getRangeLetterSpacing');
   var letterSpacing;
-  if (node.letterSpacing && typeof node.letterSpacing === 'object') {
-    if (node.letterSpacing.unit === 'PIXELS' && node.letterSpacing.value !== 0) {
-      letterSpacing = round(node.letterSpacing.value);
-    } else if (node.letterSpacing.unit === 'PERCENT' && node.letterSpacing.value !== 0) {
-      letterSpacing = round((fontSize * node.letterSpacing.value) / 100);
+  if (rawLetterSpacing && typeof rawLetterSpacing === 'object') {
+    if (rawLetterSpacing.unit === 'PIXELS' && rawLetterSpacing.value !== 0) {
+      letterSpacing = round(rawLetterSpacing.value);
+    } else if (rawLetterSpacing.unit === 'PERCENT' && rawLetterSpacing.value !== 0) {
+      letterSpacing = round((fontSize * rawLetterSpacing.value) / 100);
     }
   }
+
+  var rawTextCase = typeof node.textCase === 'string' ? node.textCase : safeRange('getRangeTextCase');
   var textTransform;
-  if (node.textCase === 'UPPER' || node.textCase === 'SMALL_CAPS' || node.textCase === 'SMALL_CAPS_FORCED') {
+  if (rawTextCase === 'UPPER' || rawTextCase === 'SMALL_CAPS' || rawTextCase === 'SMALL_CAPS_FORCED') {
     textTransform = 'UPPERCASE';
-  } else if (node.textCase === 'LOWER') {
+  } else if (rawTextCase === 'LOWER') {
     textTransform = 'LOWERCASE';
-  } else if (node.textCase === 'TITLE') {
+  } else if (rawTextCase === 'TITLE') {
     textTransform = 'CAPITALIZE';
   }
   return {
@@ -362,10 +399,16 @@ function isPureIconContainer(node, box) {
     return false;
   }
   // If container itself has a visible fill or stroke (e.g. circular button wrapper), keep it as a container and export its inner icon instead
-  if (Array.isArray(node.fills) && node.fills.some(function (f) { return f && f.visible !== false; })) {
+  if (
+    Array.isArray(node.fills) &&
+    node.fills.some(function (f) { return f && f.visible !== false && f.opacity !== 0; })
+  ) {
     return false;
   }
-  if (Array.isArray(node.strokes) && node.strokes.some(function (s) { return s && s.visible !== false; })) {
+  if (
+    Array.isArray(node.strokes) &&
+    node.strokes.some(function (s) { return s && s.visible !== false && s.opacity !== 0; })
+  ) {
     return false;
   }
   var hasVector = false;
@@ -404,10 +447,13 @@ async function extractLayerTree(node, rootOrigin, state, varMap, skipSvgExport) 
     height: node.height || 0
   };
   var renderBox = node.absoluteRenderBounds;
-  var box =
-    mappedType === 'VECTOR' && renderBox && renderBox.width > 0 && renderBox.height > 0
-      ? renderBox
-      : rawBox;
+  var iconContainerPre = !skipSvgExport && isPureIconContainer(node, rawBox);
+  var useRenderBounds =
+    (mappedType === 'VECTOR' || (iconContainerPre && (node.type === 'GROUP' || !node.clipsContent))) &&
+    renderBox &&
+    renderBox.width > 0 &&
+    renderBox.height > 0;
+  var box = useRenderBounds ? renderBox : rawBox;
 
   var fills = extractFills(node, varMap);
   if (fills) {
@@ -450,7 +496,7 @@ async function extractLayerTree(node, rootOrigin, state, varMap, skipSvgExport) 
   }
 
   var svg;
-  var iconContainer = !skipSvgExport && isPureIconContainer(node, rawBox);
+  var iconContainer = iconContainerPre;
   if (
     !skipSvgExport &&
     (iconContainer || mappedType === 'VECTOR') &&
@@ -652,6 +698,7 @@ figma.ui.onmessage = async function (msg) {
         status: 'ready',
         updatedAt: new Date().toISOString(),
         source: 'figma-plugin',
+        pluginVersion: '2.2.0',
         width: Math.max(1, round(rootBox.width)),
         height: Math.max(1, round(rootBox.height)),
         backgroundColor: bgColor,
