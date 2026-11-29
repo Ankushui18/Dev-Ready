@@ -18,7 +18,10 @@ import {
   GitBranch,
   GitCompareArrows,
   History,
+  Image as ImageIcon,
   Link2,
+  Loader2,
+  Package,
   Play,
   Plus,
   RefreshCw,
@@ -30,6 +33,7 @@ import {
 } from 'lucide-react';
 import type {
   AnnotationCategory,
+  AssetEntry,
   AutoLayoutSpec,
   ChecklistItem,
   CodeConnectEntry,
@@ -43,7 +47,7 @@ import type {
   UnitMode
 } from '../types';
 import { formatRadius, formatUnit } from '../lib/measure';
-import { CODE_TARGETS, exportTokens, formatVariableSyntax, generateCode, layerToCssMap, makeZip } from '../lib/codegen';
+import { CODE_TARGETS, exportTokens, formatVariableSyntax, generateCode, layerToCssMap } from '../lib/codegen';
 import { runA11yAudit } from '../lib/a11y';
 import { SyntaxCode } from '../lib/syntax';
 import { PopoverSelect } from './PopoverSelect';
@@ -51,6 +55,17 @@ import { findSuggestedToken, findTokenByRef } from '../lib/tokens';
 import { buildLayerDiffCards, type DiffCodeLang } from '../lib/diff';
 import { fmtShift } from '../lib/platform';
 import { buildAiPrompt, buildMcpJson } from '../lib/aiContext';
+import {
+  buildAssetsOnlyZip,
+  buildDevStarterPackZip,
+  collectScreenAssets,
+  downloadAssetPng,
+  slugifyAssetName,
+  svgToReactTsx,
+  toPascalComponentName,
+  triggerBlobDownload,
+  type PngScale
+} from '../lib/assetExport';
 import type { PadSide } from './InspectCanvas';
 
 const CodeConnectModal = lazy(() =>
@@ -207,7 +222,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   onSelectLayer,
   onNotify
 }) => {
-  const [tab, setTab] = useState<'inspect' | 'code' | 'tokens' | 'a11y'>('inspect');
+  const [tab, setTab] = useState<'inspect' | 'code' | 'tokens' | 'assets' | 'a11y'>('inspect');
+  const [pngScale, setPngScale] = useState<PngScale>(2);
+  const [exportingStarter, setExportingStarter] = useState(false);
+  const [exportingAssetsZip, setExportingAssetsZip] = useState(false);
+  const [exportingPngId, setExportingPngId] = useState<string | null>(null);
   const [codeTarget, setCodeTarget] = useState<CodeTarget>('react-tailwind-ts');
   const [tokenFmt, setTokenFmt] = useState<'css' | 'tailwind' | 'json' | 'scss'>('css');
   const [colorFmt, setColorFmt] = useState<ColorFormat>('HEX');
@@ -421,6 +440,30 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     () => runA11yAudit(bundle.root, bundle.backgroundColor),
     [bundle.root, bundle.backgroundColor]
   );
+  const screenAssets = useMemo(() => collectScreenAssets(bundle), [bundle]);
+  const selectedLayerAsset = useMemo<AssetEntry | null>(() => {
+    if (layer.svg) {
+      return {
+        id: `sel-${layer.id}`,
+        name: slugifyAssetName(layer.name, 'icon'),
+        format: 'SVG',
+        width: Math.max(1, Math.round(layer.width || 24)),
+        height: Math.max(1, Math.round(layer.height || 24)),
+        svg: layer.svg
+      };
+    }
+    if (layer.imageUrl) {
+      return {
+        id: `sel-${layer.id}`,
+        name: slugifyAssetName(layer.name, 'image'),
+        format: 'PNG',
+        width: Math.max(1, Math.round(layer.width || 64)),
+        height: Math.max(1, Math.round(layer.height || 64)),
+        dataUrl: layer.imageUrl
+      };
+    }
+    return null;
+  }, [layer]);
 
   const a11yIssues = a11yFindings.filter(f => f.severity !== 'pass').length;
   const checklist = bundle.checklist || [];
@@ -533,20 +576,50 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     onNotify(`Saved ${slug}.${ext}`);
   };
 
-  const handleDownloadProjectZip = () => {
-    const meta = CODE_TARGETS.find(t => t.id === codeTarget);
-    const ext = meta?.ext || 'tsx';
-    const slug = bundle.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'devready-screen';
-    const files: Array<{ name: string; content: string }> = [
-      { name: `src/${slug}.${ext}`, content: generateCode(bundle.root, codeTarget, unit) },
-      { name: 'src/tokens.css', content: exportTokens(bundle.tokens, 'css', activeMode || undefined) },
-      { name: 'src/tokens.json', content: exportTokens(bundle.tokens, 'json', activeMode || undefined) }
-    ];
-    for (const asset of bundle.assets || []) {
-      if (asset.svg) files.push({ name: `assets/${asset.name}.svg`, content: asset.svg });
+  const handleDownloadProjectZip = async () => {
+    if (exportingStarter) return;
+    setExportingStarter(true);
+    try {
+      const { blob, filename, fileCount } = await buildDevStarterPackZip(bundle, {
+        codeTarget,
+        unit,
+        activeMode: activeMode || undefined,
+        includePngs: true,
+        pngScale
+      });
+      triggerBlobDownload(blob, filename);
+      onNotify(`Downloaded ${filename} (${fileCount} files)`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Failed to build starter pack ZIP');
+    } finally {
+      setExportingStarter(false);
     }
-    downloadBlob(makeZip(files), `${slug}-devready.zip`);
-    onNotify(`Downloaded ${slug}-devready.zip`);
+  };
+
+  const handleDownloadAssetsZip = async () => {
+    if (exportingAssetsZip || screenAssets.length === 0) return;
+    setExportingAssetsZip(true);
+    try {
+      const { blob, filename, fileCount } = await buildAssetsOnlyZip(bundle, pngScale);
+      triggerBlobDownload(blob, filename);
+      onNotify(`Downloaded ${filename} (${fileCount} files)`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Failed to export assets ZIP');
+    } finally {
+      setExportingAssetsZip(false);
+    }
+  };
+
+  const handleExportAssetPng = async (asset: AssetEntry, scale: PngScale = pngScale) => {
+    setExportingPngId(asset.id);
+    try {
+      const filename = await downloadAssetPng(asset, scale);
+      onNotify(`Exported ${filename}`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'PNG rasterization failed');
+    } finally {
+      setExportingPngId(prev => (prev === asset.id ? null : prev));
+    }
   };
 
   const addChecklistItem = (e: React.FormEvent) => {
@@ -655,6 +728,9 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
         <button className={`p-tab ${tab === 'tokens' ? 'active' : ''}`} onClick={() => setTab('tokens')}>
           Tokens
         </button>
+        <button className={`p-tab ${tab === 'assets' ? 'active' : ''}`} onClick={() => setTab('assets')}>
+          Assets{screenAssets.length > 0 ? ` (${screenAssets.length})` : ''}
+        </button>
         <button className={`p-tab ${tab === 'a11y' ? 'active' : ''}`} onClick={() => setTab('a11y')}>
           A11y{a11yIssues > 0 ? ` (${a11yIssues})` : ''}
         </button>
@@ -721,6 +797,65 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       title={connectedEntry ? 'Edit Code Connect mapping' : 'Map to real codebase component'}
                     >
                       {connectedEntry ? 'Connected' : '+ Connect'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {selectedLayerAsset && (
+                <div className="layer-quick-export">
+                  <span className="lqe-label">
+                    <ImageIcon size={11} />
+                    <span>Export asset</span>
+                  </span>
+                  <div className="lqe-actions">
+                    {selectedLayerAsset.svg && (
+                      <>
+                        <button
+                          type="button"
+                          className="asset-act-btn primary"
+                          onClick={() =>
+                            copyText(
+                              svgToReactTsx(selectedLayerAsset.svg!, selectedLayerAsset.name),
+                              `lqe-tsx-${selectedLayerAsset.id}`,
+                              `${toPascalComponentName(selectedLayerAsset.name)}.tsx`
+                            )
+                          }
+                          title="Copy typed React TSX component"
+                        >
+                          {copiedKey === `lqe-tsx-${selectedLayerAsset.id}` ? <Check size={10} /> : <FileCode2 size={10} />}
+                          <span>TSX</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="asset-act-btn"
+                          onClick={() =>
+                            copyText(
+                              selectedLayerAsset.svg!,
+                              `lqe-svg-${selectedLayerAsset.id}`,
+                              `${selectedLayerAsset.name}.svg`
+                            )
+                          }
+                          title="Copy raw SVG"
+                        >
+                          {copiedKey === `lqe-svg-${selectedLayerAsset.id}` ? <Check size={10} /> : <Copy size={10} />}
+                          <span>SVG</span>
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      className="asset-act-btn"
+                      disabled={exportingPngId === selectedLayerAsset.id}
+                      onClick={() => handleExportAssetPng(selectedLayerAsset, pngScale)}
+                      title={`Rasterize & download ${pngScale}× PNG`}
+                    >
+                      {exportingPngId === selectedLayerAsset.id ? (
+                        <Loader2 size={10} className="spin" />
+                      ) : (
+                        <Download size={10} />
+                      )}
+                      <span>{pngScale}× PNG</span>
                     </button>
                   </div>
                 </div>
@@ -1637,8 +1772,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               <button className="quiet-icon-btn" onClick={handleDownloadCodeFile} title="Download file">
                 <Download size={13} />
               </button>
-              <button className="quiet-icon-btn" onClick={handleDownloadProjectZip} title="Download project ZIP">
-                <Archive size={13} />
+              <button
+                className="quiet-icon-btn"
+                onClick={handleDownloadProjectZip}
+                disabled={exportingStarter}
+                title="Download 1-Click Dev Starter Pack (.zip)"
+              >
+                {exportingStarter ? <Loader2 size={13} className="spin" /> : <Archive size={13} />}
               </button>
             </div>
 
@@ -1796,75 +1936,198 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           </>
         )}
 
-        {/* ================= A11Y & ASSETS TAB ================= */}
-        {tab === 'a11y' && (
+        {/* ================= ASSETS TAB (Pro Asset Exporter + 1-Click Dev Starter Pack) ================= */}
+        {tab === 'assets' && (
           <>
+            {/* 1-Click Dev Starter Pack .zip */}
             <div className="insp-block">
-              <div className="block-head">
-                <span className="block-title">Accessibility</span>
-                <span className="block-sub mono">{a11yIssues} issues</span>
-              </div>
-              <div className="a11y-flat-list">
-                {a11yFindings.map(f => (
-                  <button
-                    key={f.id}
-                    className="a11y-flat-row"
-                    onClick={() => onSelectLayer(f.layerId)}
-                  >
-                    {f.severity === 'error' ? (
-                      <XCircle size={13} className="ic-err" />
-                    ) : f.severity === 'warning' ? (
-                      <AlertTriangle size={13} className="ic-warn" />
-                    ) : (
-                      <CheckCircle2 size={13} className="ic-ok" />
-                    )}
-                    <div className="a11y-row-body">
-                      <div className="a11y-row-title">{f.title}</div>
-                      <div className="a11y-row-layer">{f.layerName}</div>
+              <div className="starter-pack-card">
+                <div className="starter-pack-head">
+                  <div className="starter-pack-icon">
+                    <Package size={14} />
+                  </div>
+                  <div className="starter-pack-copy">
+                    <div className="starter-pack-title">Dev Starter Pack (.zip)</div>
+                    <div className="starter-pack-sub">
+                      Drop-in bundle ready for Vite, Next.js, or React
                     </div>
-                  </button>
-                ))}
+                  </div>
+                </div>
+                <div className="starter-pack-pills mono">
+                  <span>tokens.css</span>
+                  <span>tailwind.theme.css</span>
+                  <span>{toPascalComponentName(bundle.name, 'Screen')}.tsx</span>
+                  {screenAssets.some(a => a.svg) && <span>icons/*.tsx</span>}
+                  <span>HANDOFF.md</span>
+                </div>
+                <button
+                  type="button"
+                  className="starter-pack-btn"
+                  onClick={handleDownloadProjectZip}
+                  disabled={exportingStarter}
+                >
+                  {exportingStarter ? (
+                    <Loader2 size={13} className="spin" />
+                  ) : (
+                    <Download size={13} />
+                  )}
+                  <span>{exportingStarter ? 'Packaging starter pack…' : 'Download Starter Pack .zip'}</span>
+                </button>
               </div>
             </div>
 
-            <div className="insp-block">
+            {/* Pro Asset Exporter */}
+            <div className="insp-block borderless">
               <div className="block-head">
-                <span className="block-title">Assets ({bundle.assets?.length || 0})</span>
+                <span className="block-title">Assets ({screenAssets.length})</span>
+                <div className="asset-head-controls">
+                  <div className="seg-inline" role="group" aria-label="PNG export scale">
+                    {([1, 2, 3] as const).map(s => (
+                      <button
+                        key={s}
+                        type="button"
+                        className={pngScale === s ? 'active' : ''}
+                        onClick={() => setPngScale(s)}
+                        title={`Export PNGs at ${s}× resolution`}
+                      >
+                        {s}×
+                      </button>
+                    ))}
+                  </div>
+                  {screenAssets.length > 0 && (
+                    <button
+                      type="button"
+                      className="text-action"
+                      onClick={handleDownloadAssetsZip}
+                      disabled={exportingAssetsZip}
+                      title={`Download all SVGs, React TSX icons & ${pngScale}× PNGs as ZIP`}
+                    >
+                      {exportingAssetsZip ? 'Packing…' : 'All .zip'}
+                    </button>
+                  )}
+                </div>
               </div>
-              {bundle.assets && bundle.assets.length > 0 ? (
-                <div className="asset-flat-list">
-                  {bundle.assets.map(a => (
-                    <div key={a.id} className="asset-flat-row">
-                      <div className="asset-mini-prev" dangerouslySetInnerHTML={{ __html: a.svg || '' }} />
-                      <span className="asset-flat-name">{a.name}.svg</span>
-                      {a.svg && (
-                        <>
+
+              {screenAssets.length > 0 ? (
+                <div className="asset-pro-list">
+                  {screenAssets.map(a => {
+                    const compName = toPascalComponentName(a.name, 'IconAsset');
+                    const isPngBusy = exportingPngId === a.id;
+                    return (
+                      <div key={a.id} className="asset-pro-card">
+                        <div className="asset-pro-top">
+                          <div className="asset-pro-prev">
+                            {a.svg ? (
+                              <div className="asset-pro-svg" dangerouslySetInnerHTML={{ __html: a.svg }} />
+                            ) : a.dataUrl ? (
+                              <img src={a.dataUrl} alt={a.name} />
+                            ) : (
+                              <ImageIcon size={12} />
+                            )}
+                          </div>
+                          <div className="asset-pro-meta">
+                            <div className="asset-pro-name" title={`${a.name}.${a.format.toLowerCase()}`}>
+                              {a.name}
+                            </div>
+                            <div className="asset-pro-dim mono">
+                              {a.width}×{a.height}px · {a.format}
+                              {a.svg ? ` · <${compName} />` : ''}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="asset-pro-actions">
+                          {a.svg && (
+                            <button
+                              type="button"
+                              className="asset-act-btn primary"
+                              onClick={() =>
+                                copyText(svgToReactTsx(a.svg!, a.name), `tsx-${a.id}`, `${compName}.tsx`)
+                              }
+                              title={`Copy React TypeScript component <${compName} />`}
+                            >
+                              {copiedKey === `tsx-${a.id}` ? <Check size={10} /> : <FileCode2 size={10} />}
+                              <span>{copiedKey === `tsx-${a.id}` ? 'Copied' : 'React TSX'}</span>
+                            </button>
+                          )}
+                          {a.svg && (
+                            <button
+                              type="button"
+                              className="asset-act-btn"
+                              onClick={() => copyText(a.svg!, `svg-${a.id}`, `${a.name}.svg`)}
+                              title="Copy clean SVG markup"
+                            >
+                              {copiedKey === `svg-${a.id}` ? <Check size={10} /> : <Copy size={10} />}
+                              <span>SVG</span>
+                            </button>
+                          )}
                           <button
-                            className="quiet-icon-btn"
-                            onClick={() => copyText(a.svg!, `svg-${a.id}`, `${a.name}.svg`)}
-                            title="Copy SVG"
+                            type="button"
+                            className="asset-act-btn"
+                            disabled={isPngBusy}
+                            onClick={() => handleExportAssetPng(a, pngScale)}
+                            title={`Render & download ${a.width * pngScale}×${a.height * pngScale}px PNG (${pngScale}×)`}
                           >
-                            {copiedKey === `svg-${a.id}` ? <Check size={12} /> : <Copy size={12} />}
+                            {isPngBusy ? <Loader2 size={10} className="spin" /> : <Download size={10} />}
+                            <span>{pngScale}× PNG</span>
                           </button>
-                          <button
-                            className="quiet-icon-btn"
-                            onClick={() =>
-                              downloadBlob(new Blob([a.svg!], { type: 'image/svg+xml' }), `${a.name}.svg`)
-                            }
-                            title="Download SVG"
-                          >
-                            <Download size={12} />
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  ))}
+                          {a.svg && (
+                            <button
+                              type="button"
+                              className="quiet-icon-btn asset-dl-svg"
+                              onClick={() => {
+                                downloadBlob(new Blob([a.svg!], { type: 'image/svg+xml;charset=utf-8' }), `${a.name}.svg`);
+                                onNotify(`Downloaded ${a.name}.svg`);
+                              }}
+                              title={`Download ${a.name}.svg`}
+                              aria-label={`Download ${a.name}.svg`}
+                            >
+                              <Download size={11} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               ) : (
-                <div className="quiet-empty">No vector assets in this screen.</div>
+                <div className="quiet-empty">
+                  No vector or image assets detected in this screen. Use the Starter Pack above to export tokens, React TSX, and HANDOFF.md.
+                </div>
               )}
             </div>
           </>
+        )}
+
+        {/* ================= A11Y TAB ================= */}
+        {tab === 'a11y' && (
+          <div className="insp-block borderless">
+            <div className="block-head">
+              <span className="block-title">Accessibility</span>
+              <span className="block-sub mono">{a11yIssues} issues</span>
+            </div>
+            <div className="a11y-flat-list">
+              {a11yFindings.map(f => (
+                <button
+                  key={f.id}
+                  className="a11y-flat-row"
+                  onClick={() => onSelectLayer(f.layerId)}
+                >
+                  {f.severity === 'error' ? (
+                    <XCircle size={13} className="ic-err" />
+                  ) : f.severity === 'warning' ? (
+                    <AlertTriangle size={13} className="ic-warn" />
+                  ) : (
+                    <CheckCircle2 size={13} className="ic-ok" />
+                  )}
+                  <div className="a11y-row-body">
+                    <div className="a11y-row-title">{f.title}</div>
+                    <div className="a11y-row-layer">{f.layerName}</div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
         )}
       </div>
 
