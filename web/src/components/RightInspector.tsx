@@ -969,6 +969,15 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               <div className="block-head">
                 <span className="block-title">Code</span>
                 <div className="insp-code-controls">
+                  <button
+                    type="button"
+                    className="live-preview-pill"
+                    onClick={() => setShowPlayground(true)}
+                    title="Open Live Interactive Code Preview (Design ↔ Live Rendered HTML/CSS)"
+                  >
+                    <Play size={9} />
+                    <span>Live</span>
+                  </button>
                   <div className="seg-inline">
                     <button
                       className={inspectDisplayMode === 'list' ? 'active' : ''}
@@ -2019,6 +2028,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               />
               <button
                 className="quiet-icon-btn"
+                onClick={() => setShowPlayground(true)}
+                title="Live Interactive Code Preview (Design ↔ Rendered Code)"
+              >
+                <Play size={13} />
+              </button>
+              <button
+                className="quiet-icon-btn"
                 onClick={() => copyText(activeCodeText, 'gen-code', connectedEntry && codeSourceMode === 'connect' ? 'Code Connect snippet' : 'code')}
                 title="Copy code"
               >
@@ -2498,13 +2514,12 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
         )}
 
       {showPlayground &&
-        compKey &&
         createPortal(
           <Suspense fallback={null}>
             <ComponentPlaygroundModal
               bundle={bundle}
               layer={layer}
-              componentName={compKey}
+              componentName={compKey || layer.name}
               initialMode={activeMode}
               codeTarget={codeTarget}
               unit={unit}
