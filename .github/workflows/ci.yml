@@ -95,6 +95,12 @@ jobs:
       - name: Panel render and preview isolation
         run: python3 tests/browser.py
 
+      - name: Build Web Studio for browser E2E
+        run: npm --prefix web ci && npm --prefix web run build
+
+      - name: Web Studio real-browser E2E (Playwright Chromium)
+        run: python3 web/tests/browser_e2e.py
+
   release:
     name: Release ZIP
     if: startsWith(github.ref, 'refs/tags/v')
