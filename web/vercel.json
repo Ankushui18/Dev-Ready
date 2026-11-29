@@ -6,6 +6,15 @@
   "functions": {
     "api/handoff.js": {
       "maxDuration": 10
+    },
+    "api/mcp.js": {
+      "maxDuration": 10
+    },
+    "api/sync.js": {
+      "maxDuration": 10
+    },
+    "api/figma-auth.js": {
+      "maxDuration": 10
     }
   },
   "rewrites": [
@@ -36,7 +45,7 @@
       "headers": [
         { "key": "Access-Control-Allow-Origin", "value": "*" },
         { "key": "Access-Control-Allow-Methods", "value": "GET, POST, DELETE, OPTIONS" },
-        { "key": "Access-Control-Allow-Headers", "value": "Content-Type" },
+        { "key": "Access-Control-Allow-Headers", "value": "Content-Type, Accept, Authorization, Mcp-Session-Id" },
         { "key": "Cache-Control", "value": "no-store" }
       ]
     }

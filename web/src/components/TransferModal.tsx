@@ -8,10 +8,13 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Figma,
   Frame,
   Link2,
   Lock,
+  LogOut,
   Search,
+  Sparkles,
   Trash2,
   Upload,
   X
@@ -24,6 +27,16 @@ import {
   parseFigmaUrl,
   type FigmaFrameCandidate
 } from '../lib/figmaApi';
+import {
+  disconnectFigmaOAuth,
+  fetchFigmaOAuthStatus,
+  getFigmaSession,
+  PAT_STORAGE_KEY,
+  saveFigmaPat,
+  startFigmaOAuthLogin,
+  type FigmaAuthSession,
+  type FigmaOAuthStatus
+} from '../lib/figmaAuth';
 import { downloadBridgePluginZip } from '../lib/pluginZip';
 import { fmtMod } from '../lib/platform';
 
@@ -38,7 +51,7 @@ interface TransferModalProps {
 }
 
 const MANIFEST_PATH = 'web/figma-bridge-plugin/manifest.json';
-export const PAT_STORAGE_KEY = 'devready-figma-pat-v1';
+export { PAT_STORAGE_KEY };
 
 export const TransferModal: React.FC<TransferModalProps> = ({
   initialTab = 'figma-url',
@@ -54,19 +67,20 @@ export const TransferModal: React.FC<TransferModalProps> = ({
   const [tab, setTab] = useState<ImportTab>(initialTab);
   const [pasteVal, setPasteVal] = useState('');
   const [figmaUrl, setFigmaUrl] = useState(initialFigmaUrl);
+  const [oauthSession, setOauthSession] = useState<FigmaAuthSession | null>(() => {
+    const s = getFigmaSession();
+    return s?.authType === 'oauth' ? s : null;
+  });
+  const [oauthStatus, setOauthStatus] = useState<FigmaOAuthStatus | null>(null);
+  const [showOAuthGuide, setShowOAuthGuide] = useState(false);
+  const [copiedCallback, setCopiedCallback] = useState(false);
   const [figmaToken, setFigmaToken] = useState(() => {
-    try {
-      return localStorage.getItem(PAT_STORAGE_KEY) || '';
-    } catch {
-      return '';
-    }
+    const s = getFigmaSession();
+    return s?.authType === 'pat' ? s.token : '';
   });
   const [rememberToken, setRememberToken] = useState(() => {
-    try {
-      return Boolean(localStorage.getItem(PAT_STORAGE_KEY));
-    } catch {
-      return false;
-    }
+    const s = getFigmaSession();
+    return s?.authType === 'pat' && Boolean(s.token);
   });
   const [showToken, setShowToken] = useState(false);
   const [stageMsg, setStageMsg] = useState<string | null>(null);
@@ -115,26 +129,39 @@ export const TransferModal: React.FC<TransferModalProps> = ({
     setError(null);
   }, [tab]);
 
-  const persistTokenPreference = (token: string, save: boolean) => {
-    try {
-      if (save && token.trim()) {
-        localStorage.setItem(PAT_STORAGE_KEY, token.trim());
-      } else {
-        localStorage.removeItem(PAT_STORAGE_KEY);
-      }
-    } catch {
-      // ignore storage errors
+  useEffect(() => {
+    let alive = true;
+    fetchFigmaOAuthStatus().then(st => {
+      if (alive) setOauthStatus(st);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const activeCredential = useMemo(() => {
+    if (oauthSession?.token) {
+      return { token: oauthSession.token, authType: 'oauth' as const };
     }
+    if (figmaToken.trim()) {
+      return { token: figmaToken.trim(), authType: 'pat' as const };
+    }
+    return null;
+  }, [oauthSession, figmaToken]);
+
+  const persistTokenPreference = (token: string, save: boolean) => {
+    saveFigmaPat(save && token.trim() ? token.trim() : '');
   };
 
   const handleClearSavedToken = () => {
     setFigmaToken('');
     setRememberToken(false);
-    try {
-      localStorage.removeItem(PAT_STORAGE_KEY);
-    } catch {
-      // ignore
-    }
+    saveFigmaPat('');
+  };
+
+  const handleDisconnectOAuth = () => {
+    disconnectFigmaOAuth();
+    setOauthSession(null);
   };
 
   const handleDecodeText = async (raw: string) => {
@@ -185,16 +212,20 @@ export const TransferModal: React.FC<TransferModalProps> = ({
     fileName?: string,
     pageName?: string
   ) => {
+    if (!activeCredential) return;
     setError(null);
     setBusy(true);
     try {
-      persistTokenPreference(figmaToken, rememberToken);
+      if (activeCredential.authType === 'pat') {
+        persistTokenPreference(figmaToken, rememberToken);
+      }
       const bundle = await fetchFigmaBundle({
         fileKey,
         nodeId,
         fileName,
         pageName,
-        token: figmaToken,
+        token: activeCredential.token,
+        authType: activeCredential.authType,
         onStage: setStageMsg
       });
       onImport(bundle);
@@ -208,10 +239,12 @@ export const TransferModal: React.FC<TransferModalProps> = ({
   };
 
   const handleBatchImport = async () => {
-    if (!framePicker || selectedFrameIds.size === 0) return;
+    if (!framePicker || selectedFrameIds.size === 0 || !activeCredential) return;
     setError(null);
     setBusy(true);
-    persistTokenPreference(figmaToken, rememberToken);
+    if (activeCredential.authType === 'pat') {
+      persistTokenPreference(figmaToken, rememberToken);
+    }
 
     const targets = framePicker.frames.filter(f => selectedFrameIds.has(f.id)).slice(0, 12);
     const imported: DevReadyBundle[] = [];
@@ -224,7 +257,8 @@ export const TransferModal: React.FC<TransferModalProps> = ({
           nodeId: fr.id,
           fileName: framePicker.fileName,
           pageName: fr.pageName,
-          token: figmaToken
+          token: activeCredential.token,
+          authType: activeCredential.authType
         });
         imported.push(bundle);
       }
@@ -270,12 +304,14 @@ export const TransferModal: React.FC<TransferModalProps> = ({
       setError('Paste a valid Figma link (e.g. https://www.figma.com/design/FILE_KEY/...).');
       return;
     }
-    if (!figmaToken.trim()) {
-      setError('Enter your read-only Figma Personal Access Token (starts with figd_).');
+    if (!activeCredential) {
+      setError('Connect Figma or enter your read-only Personal Access Token (starts with figd_).');
       return;
     }
 
-    persistTokenPreference(figmaToken, rememberToken);
+    if (activeCredential.authType === 'pat') {
+      persistTokenPreference(figmaToken, rememberToken);
+    }
 
     if (parsedUrl.nodeId) {
       await handleImportFigmaFrame(parsedUrl.fileKey, parsedUrl.nodeId);
@@ -286,7 +322,11 @@ export const TransferModal: React.FC<TransferModalProps> = ({
     setBusy(true);
     setStageMsg('Listing frames in Figma file…');
     try {
-      const { fileName, frames } = await listFigmaFrames(parsedUrl.fileKey, figmaToken);
+      const { fileName, frames } = await listFigmaFrames(
+        parsedUrl.fileKey,
+        activeCredential.token,
+        activeCredential.authType
+      );
       if (frames.length === 0) {
         setError('No top-level frames found in this Figma file. Right-click a frame → Copy link to selection.');
       } else if (frames.length === 1) {
@@ -476,6 +516,58 @@ export const TransferModal: React.FC<TransferModalProps> = ({
                 </div>
               ) : (
                 <form className="fig-url-form" onSubmit={handleFigmaUrlSubmit}>
+                  {/* Milestone 4C: 1-Click Figma OAuth Connection Bar */}
+                  {oauthSession ? (
+                    <div className="fig-oauth-connected">
+                      <div className="fig-oauth-user">
+                        {oauthSession.user?.img_url ? (
+                          <img
+                            src={oauthSession.user.img_url}
+                            alt={oauthSession.user.handle}
+                            className="fig-oauth-avatar"
+                          />
+                        ) : (
+                          <span className="fig-oauth-avatar-fallback">
+                            {(oauthSession.user?.handle || 'F').charAt(0).toUpperCase()}
+                          </span>
+                        )}
+                        <div className="fig-oauth-meta">
+                          <div className="fig-oauth-handle">
+                            {oauthSession.user?.handle || 'Figma Account'}
+                            <span className="fig-oauth-pill">Connected</span>
+                          </div>
+                          <div className="fig-oauth-sub">
+                            OAuth read-only ({oauthStatus?.scopes || 'files:read'}) · No PAT needed
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="fig-clear-token"
+                        onClick={handleDisconnectOAuth}
+                        title="Disconnect Figma OAuth session"
+                      >
+                        <LogOut size={11} />
+                        <span>Disconnect</span>
+                      </button>
+                    </div>
+                  ) : oauthStatus?.oauthConfigured ? (
+                    <div className="fig-oauth-cta-wrap">
+                      <button
+                        type="button"
+                        className="fig-oauth-btn"
+                        onClick={startFigmaOAuthLogin}
+                        disabled={busy}
+                      >
+                        <Figma size={13} />
+                        <span>Continue with Figma OAuth</span>
+                      </button>
+                      <div className="fig-oauth-divider">
+                        <span>or paste a read-only Personal Access Token</span>
+                      </div>
+                    </div>
+                  ) : null}
+
                   <div className="fig-field-block">
                     <div className="fig-label-row">
                       <label className="fig-field-label" htmlFor="fig-url-input">
@@ -502,77 +594,114 @@ export const TransferModal: React.FC<TransferModalProps> = ({
                     />
                   </div>
 
-                  <div className="fig-field-block">
-                    <div className="fig-label-row">
-                      <label className="fig-field-label" htmlFor="fig-token-input">
-                        Figma Personal Access Token
-                      </label>
-                      <a
-                        className="fig-token-help-link"
-                        href="https://www.figma.com/settings"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        <span>Create token</span>
-                        <ExternalLink size={10} />
-                      </a>
-                    </div>
-                    <div className="fig-token-wrap">
-                      <input
-                        id="fig-token-input"
-                        type={showToken ? 'text' : 'password'}
-                        className="fig-input fig-token-input mono"
-                        placeholder="figd_••••••••••••••••••••"
-                        value={figmaToken}
-                        onChange={e => setFigmaToken(e.target.value)}
-                        disabled={busy}
-                        autoComplete="off"
-                      />
-                      <button
-                        type="button"
-                        className="fig-token-eye"
-                        onClick={() => setShowToken(v => !v)}
-                        aria-label={showToken ? 'Hide token' : 'Show token'}
-                      >
-                        {showToken ? <EyeOff size={13} /> : <Eye size={13} />}
-                      </button>
-                    </div>
-                  </div>
+                  {!oauthSession && (
+                    <>
+                      <div className="fig-field-block">
+                        <div className="fig-label-row">
+                          <label className="fig-field-label" htmlFor="fig-token-input">
+                            Figma Personal Access Token
+                          </label>
+                          <a
+                            className="fig-token-help-link"
+                            href="https://www.figma.com/settings"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            <span>Create token</span>
+                            <ExternalLink size={10} />
+                          </a>
+                        </div>
+                        <div className="fig-token-wrap">
+                          <input
+                            id="fig-token-input"
+                            type={showToken ? 'text' : 'password'}
+                            className="fig-input fig-token-input mono"
+                            placeholder="figd_••••••••••••••••••••"
+                            value={figmaToken}
+                            onChange={e => setFigmaToken(e.target.value)}
+                            disabled={busy}
+                            autoComplete="off"
+                          />
+                          <button
+                            type="button"
+                            className="fig-token-eye"
+                            onClick={() => setShowToken(v => !v)}
+                            aria-label={showToken ? 'Hide token' : 'Show token'}
+                          >
+                            {showToken ? <EyeOff size={13} /> : <Eye size={13} />}
+                          </button>
+                        </div>
+                      </div>
 
-                  <div className="fig-url-options">
-                    <label className="fig-check-row">
-                      <input
-                        type="checkbox"
-                        checked={rememberToken}
-                        onChange={e => {
-                          setRememberToken(e.target.checked);
-                          persistTokenPreference(figmaToken, e.target.checked);
-                        }}
-                      />
-                      <span>Remember token on this browser</span>
-                    </label>
-                    {figmaToken && (
-                      <button
-                        type="button"
-                        className="fig-clear-token"
-                        onClick={handleClearSavedToken}
-                      >
-                        <Trash2 size={11} />
-                        <span>Clear</span>
-                      </button>
-                    )}
-                  </div>
+                      <div className="fig-url-options">
+                        <label className="fig-check-row">
+                          <input
+                            type="checkbox"
+                            checked={rememberToken}
+                            onChange={e => {
+                              setRememberToken(e.target.checked);
+                              persistTokenPreference(figmaToken, e.target.checked);
+                            }}
+                          />
+                          <span>Remember token on this browser</span>
+                        </label>
+                        {figmaToken && (
+                          <button
+                            type="button"
+                            className="fig-clear-token"
+                            onClick={handleClearSavedToken}
+                          >
+                            <Trash2 size={11} />
+                            <span>Clear</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {oauthStatus && !oauthStatus.oauthConfigured && (
+                        <div className="fig-oauth-setup-hint">
+                          <button
+                            type="button"
+                            className="fig-oauth-setup-toggle"
+                            onClick={() => setShowOAuthGuide(v => !v)}
+                          >
+                            <Sparkles size={11} />
+                            <span>Enable 1-click Figma OAuth on this deployment</span>
+                          </button>
+                          {showOAuthGuide && (
+                            <div className="fig-oauth-guide-body">
+                              Add <code>FIGMA_CLIENT_ID</code> and <code>FIGMA_CLIENT_SECRET</code> in Vercel Project Settings with callback URL:
+                              <button
+                                type="button"
+                                className="fig-path-pill"
+                                onClick={() => {
+                                  const cb = oauthStatus.callbackUrl || `${window.location.origin}/api/figma-auth?action=callback`;
+                                  navigator.clipboard.writeText(cb).catch(() => {});
+                                  setCopiedCallback(true);
+                                  setTimeout(() => setCopiedCallback(false), 1600);
+                                }}
+                              >
+                                <code className="fig-path-text">
+                                  {oauthStatus.callbackUrl || `${typeof window !== 'undefined' ? window.location.origin : ''}/api/figma-auth?action=callback`}
+                                </code>
+                                {copiedCallback ? <Check size={11} className="ic-ok" /> : <Copy size={11} />}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  )}
 
                   <button
                     type="submit"
                     className="fig-btn-primary fig-btn-full"
-                    disabled={!figmaUrl.trim() || !figmaToken.trim() || busy}
+                    disabled={!figmaUrl.trim() || !activeCredential || busy}
                   >
                     {busy ? stageMsg || 'Importing from Figma…' : 'Fetch & Inspect Frame'}
                   </button>
 
                   <p className="fig-hint-line">
-                    Calls <code>api.figma.com</code> directly from your browser — your token never touches our server or share links.
+                    Calls <code>api.figma.com</code> directly from your browser — your credentials never touch share links.
                   </p>
                 </form>
               )}
@@ -673,9 +802,12 @@ export const TransferModal: React.FC<TransferModalProps> = ({
             <div className="fig-plugin-tab">
               <div className="fig-plugin-dl-card">
                 <div className="fig-plugin-dl-copy">
-                  <div className="fig-plugin-dl-title">DevReady Web Bridge Plugin</div>
+                  <div className="fig-plugin-dl-title">
+                    DevReady Web Bridge Plugin
+                    <span className="fig-plugin-badge">Free · v1.0</span>
+                  </div>
                   <div className="fig-plugin-dl-sub">
-                    Sync selected Figma frames, Local Variables, SVG icons &amp; PNGs in 1 click.
+                    Export exact Figma layers, Local Variables, SVG icons &amp; 2× PNGs directly into DevReady Web Studio — zero paid Dev seat needed.
                   </div>
                 </div>
                 <button
@@ -686,6 +818,13 @@ export const TransferModal: React.FC<TransferModalProps> = ({
                   {downloadedZip ? <Check size={12} /> : <Download size={12} />}
                   <span>{downloadedZip ? 'Downloaded!' : 'Download .zip'}</span>
                 </button>
+              </div>
+
+              <div className="fig-plugin-caps mono">
+                <span>1:1 Auto-Layout</span>
+                <span>Local Variables</span>
+                <span>SVG + 2× PNG</span>
+                <span>Works on Figma Free</span>
               </div>
 
               <div className="fig-steps">
@@ -713,7 +852,7 @@ export const TransferModal: React.FC<TransferModalProps> = ({
                 <div className="fig-step">
                   <span className="fig-step-num">3</span>
                   <div className="fig-step-text">
-                    Select any frame and click <strong>Open in Web Dev Mode ↗</strong>.
+                    Select any frame in Figma and click <strong>Open in Web Dev Mode ↗</strong> to launch full-screen inspection immediately.
                   </div>
                 </div>
               </div>

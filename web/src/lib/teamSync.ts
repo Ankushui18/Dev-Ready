@@ -1,0 +1,214 @@
+import type { ScreenStatus, TeamComment } from '../types';
+
+export interface TeamSyncState {
+  room: string;
+  status: ScreenStatus | null;
+  updatedAt: string | null;
+  updatedBy: string | null;
+  comments: TeamComment[];
+  backend: 'upstash' | 'memory' | 'local';
+}
+
+const AUTHOR_STORAGE_KEY = 'devready-team-author-v1';
+const LOCAL_COMMENTS_PREFIX = 'devready-sync-cache:';
+
+export function getSavedAuthorName(): string {
+  try {
+    return localStorage.getItem(AUTHOR_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveAuthorName(name: string): void {
+  try {
+    const clean = name.trim().slice(0, 48);
+    if (clean) localStorage.setItem(AUTHOR_STORAGE_KEY, clean);
+    else localStorage.removeItem(AUTHOR_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+/** Stable sync room key for a screen or shared ?s= link */
+export function makeSyncRoomId(screenId: string, shareId?: string | null): string {
+  if (shareId && /^[A-Za-z0-9_-]{4,32}$/.test(shareId)) {
+    return `share-${shareId}`;
+  }
+  const clean = screenId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 52);
+  return `scr-${clean || 'default'}`;
+}
+
+function readLocalCache(room: string): TeamSyncState {
+  try {
+    const raw = localStorage.getItem(LOCAL_COMMENTS_PREFIX + room);
+    if (raw) {
+      const parsed = JSON.parse(raw) as TeamSyncState;
+      return { ...parsed, room, backend: 'local' };
+    }
+  } catch {
+    // ignore
+  }
+  return {
+    room,
+    status: null,
+    updatedAt: null,
+    updatedBy: null,
+    comments: [],
+    backend: 'local'
+  };
+}
+
+function writeLocalCache(state: TeamSyncState): void {
+  try {
+    localStorage.setItem(LOCAL_COMMENTS_PREFIX + state.room, JSON.stringify(state));
+  } catch {
+    // ignore
+  }
+}
+
+export async function fetchTeamSync(room: string): Promise<TeamSyncState> {
+  try {
+    const res = await fetch(`/api/sync?room=${encodeURIComponent(room)}`, {
+      cache: 'no-store'
+    });
+    if (!res.ok) throw new Error(`Sync read failed (${res.status})`);
+    const data = (await res.json()) as TeamSyncState;
+    const normalized: TeamSyncState = {
+      room,
+      status: data.status || null,
+      updatedAt: data.updatedAt || null,
+      updatedBy: data.updatedBy || null,
+      comments: Array.isArray(data.comments) ? data.comments : [],
+      backend: data.backend === 'upstash' ? 'upstash' : 'memory'
+    };
+    writeLocalCache(normalized);
+    return normalized;
+  } catch {
+    return readLocalCache(room);
+  }
+}
+
+async function postTeamSyncAction(
+  room: string,
+  payload: Record<string, unknown>,
+  fallbackMutate: (prev: TeamSyncState) => TeamSyncState
+): Promise<TeamSyncState> {
+  try {
+    const res = await fetch(`/api/sync?room=${encodeURIComponent(room)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok) throw new Error(`Sync write failed (${res.status})`);
+    const data = (await res.json()) as TeamSyncState;
+    const normalized: TeamSyncState = {
+      room,
+      status: data.status || null,
+      updatedAt: data.updatedAt || null,
+      updatedBy: data.updatedBy || null,
+      comments: Array.isArray(data.comments) ? data.comments : [],
+      backend: data.backend === 'upstash' ? 'upstash' : 'memory'
+    };
+    writeLocalCache(normalized);
+    return normalized;
+  } catch {
+    const prev = readLocalCache(room);
+    const next = fallbackMutate(prev);
+    writeLocalCache(next);
+    return next;
+  }
+}
+
+export async function syncScreenStatus(
+  room: string,
+  status: ScreenStatus,
+  author: string
+): Promise<TeamSyncState> {
+  const who = author.trim() || 'Teammate';
+  return postTeamSyncAction(
+    room,
+    { action: 'status', status, author: who },
+    prev => ({
+      ...prev,
+      status,
+      updatedAt: new Date().toISOString(),
+      updatedBy: who,
+      backend: 'local'
+    })
+  );
+}
+
+export async function addTeamComment(
+  room: string,
+  opts: { author: string; text: string; layerId?: string; layerName?: string }
+): Promise<TeamSyncState> {
+  const who = opts.author.trim() || 'Teammate';
+  const text = opts.text.trim();
+  return postTeamSyncAction(
+    room,
+    {
+      action: 'comment',
+      author: who,
+      text,
+      layerId: opts.layerId,
+      layerName: opts.layerName
+    },
+    prev => ({
+      ...prev,
+      updatedAt: new Date().toISOString(),
+      updatedBy: who,
+      comments: [
+        {
+          id: `cmt-${Date.now()}`,
+          author: who,
+          text,
+          layerId: opts.layerId,
+          layerName: opts.layerName,
+          resolved: false,
+          createdAt: new Date().toISOString()
+        },
+        ...prev.comments
+      ],
+      backend: 'local'
+    })
+  );
+}
+
+export async function toggleResolveTeamComment(
+  room: string,
+  commentId: string,
+  author: string
+): Promise<TeamSyncState> {
+  const who = author.trim() || 'Teammate';
+  return postTeamSyncAction(
+    room,
+    { action: 'resolve', commentId, author: who },
+    prev => ({
+      ...prev,
+      updatedAt: new Date().toISOString(),
+      updatedBy: who,
+      comments: prev.comments.map(c => (c.id === commentId ? { ...c, resolved: !c.resolved } : c)),
+      backend: 'local'
+    })
+  );
+}
+
+export async function deleteTeamComment(
+  room: string,
+  commentId: string,
+  author: string
+): Promise<TeamSyncState> {
+  const who = author.trim() || 'Teammate';
+  return postTeamSyncAction(
+    room,
+    { action: 'delete', commentId, author: who },
+    prev => ({
+      ...prev,
+      updatedAt: new Date().toISOString(),
+      updatedBy: who,
+      comments: prev.comments.filter(c => c.id !== commentId),
+      backend: 'local'
+    })
+  );
+}
