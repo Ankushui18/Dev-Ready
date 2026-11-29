@@ -17,6 +17,7 @@ import {
   Link2,
   List,
   Loader2,
+  MonitorDown,
   Moon,
   Pencil,
   Plug,
@@ -29,6 +30,7 @@ import {
   Sun,
   Trash2,
   Upload,
+  WifiOff,
   X
 } from 'lucide-react';
 import type { DevReadyBundle, InspectLayer, ScreenStatus } from '../types';
@@ -37,6 +39,7 @@ import { PopoverSelect } from './PopoverSelect';
 import type { ImportTab } from './TransferModal';
 import { TrustSecurityModal } from './TrustSecurityModal';
 import { fmtMod } from '../lib/platform';
+import type { SwStatus } from '../lib/pwa';
 
 export type WorkspaceSection = 'recents' | 'pinned' | 'imports' | 'ready' | 'samples';
 type SortMode = 'recent' | 'modified' | 'name' | 'layers';
@@ -62,6 +65,11 @@ interface WorkspaceHomeProps {
   onToggleTheme: () => void;
   onOpenCmdK: () => void;
   onOpenShortcuts: () => void;
+  isOnline?: boolean;
+  isInstalled?: boolean;
+  canInstall?: boolean;
+  swStatus?: SwStatus;
+  onInstallApp?: () => void;
 }
 
 const STATUS_META: Record<ScreenStatus, { label: string; dot: string }> = {
@@ -125,7 +133,12 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
   onNotify,
   onToggleTheme,
   onOpenCmdK,
-  onOpenShortcuts
+  onOpenShortcuts,
+  isOnline = true,
+  isInstalled = false,
+  canInstall = false,
+  swStatus = 'idle',
+  onInstallApp
 }) => {
   const [section, setSection] = useState<WorkspaceSection>('recents');
   const [query, setQuery] = useState('');
@@ -645,6 +658,31 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
             <span>Paste bundle</span>
             <kbd>{fmtMod('V')}</kbd>
           </button>
+        </div>
+
+        <div className="ws-rail-pwa">
+          {canInstall && !isInstalled && onInstallApp && (
+            <button
+              type="button"
+              className="ws-install-btn"
+              onClick={onInstallApp}
+              title="Install DevReady Studio as a standalone desktop app"
+            >
+              <MonitorDown size={13} />
+              <span>Install desktop app</span>
+            </button>
+          )}
+          {!isOnline ? (
+            <div className="ws-pwa-chip offline" data-pwa-state="offline">
+              <WifiOff size={11} />
+              <span>Offline mode · Local ready</span>
+            </div>
+          ) : swStatus === 'offline-ready' ? (
+            <div className="ws-pwa-chip ready" data-pwa-state="offline-ready" title="App shell & workspaces are cached for offline use">
+              <span className="ws-pwa-dot" />
+              <span>{isInstalled ? 'Desktop app · Offline ready' : 'Offline ready'}</span>
+            </div>
+          ) : null}
         </div>
 
         <div className="ws-rail-foot">

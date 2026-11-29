@@ -29,6 +29,14 @@ DIST_DIR = WEB_DIR / "dist"
 
 
 class QuietSpaHandler(http.server.SimpleHTTPRequestHandler):
+    extensions_map = {
+        **http.server.SimpleHTTPRequestHandler.extensions_map,
+        ".webmanifest": "application/manifest+json",
+        ".js": "application/javascript",
+        ".mjs": "application/javascript",
+        ".svg": "image/svg+xml",
+    }
+
     def log_message(self, format: str, *args: object) -> None:  # noqa: A002
         return
 
@@ -41,12 +49,16 @@ class QuietSpaHandler(http.server.SimpleHTTPRequestHandler):
         super().do_GET()
 
 
-def start_dist_server() -> tuple[socketserver.TCPServer, str]:
+class ThreadingSpaServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+def start_dist_server() -> tuple[ThreadingSpaServer, str]:
     if not (DIST_DIR / "index.html").exists():
         raise RuntimeError(f"Missing {DIST_DIR / 'index.html'} — run `npm --prefix web run build` first.")
     handler = functools.partial(QuietSpaHandler, directory=str(DIST_DIR))
-    socketserver.TCPServer.allow_reuse_address = True
-    httpd = socketserver.TCPServer(("127.0.0.1", 0), handler)
+    httpd = ThreadingSpaServer(("127.0.0.1", 0), handler)
     port = httpd.server_address[1]
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
@@ -195,10 +207,44 @@ def run_suite() -> None:
             assert stage.get_attribute("data-mobile-drawer") == "none"
             print("  ✓ Mobile (390x844) slide-over Layers/Inspect drawers & backdrop dismissal")
 
+            # 7. PWA Manifest, Service Worker Registration & True Offline Mode Reload
+            page.set_viewport_size({"width": 1366, "height": 860})
+            page.goto(base_url, wait_until="networkidle")
+            manifest_ok = page.evaluate("""async () => {
+                const res = await fetch('/manifest.webmanifest');
+                if (!res.ok) return false;
+                const m = await res.json();
+                return m.display === 'standalone' && Array.isArray(m.icons) && m.icons.length >= 3;
+            }""")
+            assert manifest_ok is True, "PWA manifest failed validation"
+
+            sw_ready = page.evaluate("""async () => {
+                if (!('serviceWorker' in navigator)) return false;
+                const reg = await navigator.serviceWorker.ready;
+                return Boolean(reg && reg.active);
+            }""")
+            assert sw_ready is True, "Service Worker failed to register/activate"
+
+            # Reload once so SW actively controls the page, then go 100% offline
+            page.reload(wait_until="networkidle")
+            context.set_offline(True)
+            page.reload(wait_until="domcontentloaded")
+            page.locator(".ws-card").first.wait_for(state="visible", timeout=10000)
+            page.locator("[data-offline-banner='true']").wait_for(state="visible", timeout=5000)
+
+            # Confirm Inspect Editor + Live Code Preview continue working while offline
+            page.locator(".ws-card").first.click()
+            page.locator("[role='tree'][aria-label='Layer hierarchy']").wait_for(state="visible", timeout=10000)
+            page.locator(".live-preview-pill").click()
+            page.locator(".pg-modal-live").wait_for(state="visible", timeout=10000)
+            page.keyboard.press("Escape")
+            context.set_offline(False)
+            print("  ✓ PWA Manifest, Service Worker precache & full Offline Mode reload/inspection")
+
             browser.close()
 
         assert not page_errors, f"Uncaught JS page errors detected: {page_errors}"
-        print("\nSummary: All 6 real-browser Playwright E2E checks PASSED (0 JS errors).\n")
+        print("\nSummary: All 7 real-browser Playwright E2E checks PASSED (0 JS errors).\n")
     finally:
         httpd.shutdown()
         httpd.server_close()

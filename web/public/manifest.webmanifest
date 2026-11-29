@@ -1,0 +1,73 @@
+{
+  "id": "/",
+  "name": "DevReady Studio — Figma Dev Mode on the Web",
+  "short_name": "DevReady Studio",
+  "description": "Installable desktop & offline-ready Figma Dev Mode workspace with redlines, 12-target codegen, live sandbox preview, W3C design tokens, and AES-256 encrypted handoff links.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone", "minimal-ui"],
+  "orientation": "any",
+  "background_color": "#1e1e1e",
+  "theme_color": "#1e1e1e",
+  "categories": ["developer", "design", "productivity"],
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "screenshots": [
+    {
+      "src": "/og-card.png",
+      "sizes": "1200x630",
+      "type": "image/png",
+      "form_factor": "wide",
+      "label": "DevReady Studio — Inspect frames, measure redlines, export 12-target code and W3C design tokens"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Workspace Home",
+      "short_name": "Home",
+      "description": "Open your local & offline DevReady Studio workspaces",
+      "url": "/",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Inspect Workspace",
+      "short_name": "Inspect",
+      "description": "Jump straight into DevReady Inspect mode",
+      "url": "/inspect",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+    }
+  ],
+  "file_handlers": [
+    {
+      "action": "/",
+      "accept": {
+        "application/json": [".devready.json", ".json"]
+      }
+    }
+  ]
+}

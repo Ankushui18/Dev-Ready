@@ -654,14 +654,20 @@ try {
       else process.env.HEALTH_SECRET = prevSecret;
     }
 
-    // 6. vercel.json enforces CSP, HSTS, X-Frame-Options: DENY, and zero wildcard CORS
+    // 6. vercel.json enforces CSP, HSTS, X-Frame-Options: DENY, PWA SW headers, and zero wildcard CORS
     const vercelCfg = JSON.parse(fs.readFileSync(path.join(WEB_DIR, 'vercel.json'), 'utf8'));
-    const rootHeaders = Object.fromEntries(vercelCfg.headers[0].headers.map(h => [h.key.toLowerCase(), h.value]));
+    const findRule = src => vercelCfg.headers.find(h => h.source === src);
+    const rootHeaders = Object.fromEntries(findRule('/(.*)').headers.map(h => [h.key.toLowerCase(), h.value]));
     assert.ok(rootHeaders['content-security-policy'].includes("frame-ancestors 'none'"));
     assert.ok(rootHeaders['content-security-policy'].includes("script-src 'self'"));
+    assert.ok(rootHeaders['content-security-policy'].includes("manifest-src 'self'"));
+    assert.ok(rootHeaders['content-security-policy'].includes("worker-src 'self'"));
     assert.ok(rootHeaders['strict-transport-security'].includes('max-age='));
     assert.equal(rootHeaders['x-frame-options'], 'DENY');
-    const apiHeaders = Object.fromEntries(vercelCfg.headers[1].headers.map(h => [h.key.toLowerCase(), h.value]));
+    const swHeaders = Object.fromEntries(findRule('/sw.js').headers.map(h => [h.key.toLowerCase(), h.value]));
+    assert.ok(swHeaders['cache-control'].includes('no-cache'));
+    assert.equal(swHeaders['service-worker-allowed'], '/');
+    const apiHeaders = Object.fromEntries(findRule('/api/(.*)').headers.map(h => [h.key.toLowerCase(), h.value]));
     assert.equal(apiHeaders['access-control-allow-origin'], undefined);
   });
 
@@ -822,8 +828,35 @@ try {
     assert.ok(fs.existsSync(path.join(WEB_DIR, 'public/robots.txt')), 'Missing public/robots.txt');
     const indexHtml = fs.readFileSync(path.join(WEB_DIR, 'index.html'), 'utf8');
     assert.ok(indexHtml.includes('og:image') && indexHtml.includes('twitter:card'));
+    assert.ok(indexHtml.includes('rel="manifest"') && indexHtml.includes('/manifest.webmanifest'));
+    assert.ok(indexHtml.includes('/apple-touch-icon.png'));
     const trustHtml = renderToStaticMarkup(React.createElement(TrustSecurityModal, { onClose: noop }));
     assert.ok(trustHtml.includes('Zero-Knowledge Share Encryption') && trustHtml.includes('AES-256-GCM'));
+
+    // PWA Installable Desktop App & Offline Service Worker
+    const manifest = JSON.parse(fs.readFileSync(path.join(WEB_DIR, 'public/manifest.webmanifest'), 'utf8'));
+    assert.equal(manifest.display, 'standalone');
+    assert.equal(manifest.start_url, '/');
+    assert.ok(manifest.icons.some(i => i.sizes === '192x192' && i.type === 'image/png'));
+    assert.ok(manifest.icons.some(i => i.sizes === '512x512' && i.purpose === 'maskable'));
+    assert.ok(manifest.file_handlers?.[0]?.accept?.['application/json']?.includes('.devready.json'));
+    for (const iconRel of [
+      'public/icons/icon-192.png',
+      'public/icons/icon-512.png',
+      'public/icons/icon-maskable-512.png',
+      'public/apple-touch-icon.png'
+    ]) {
+      const buf = fs.readFileSync(path.join(WEB_DIR, iconRel));
+      assert.equal(buf[0], 0x89, `${iconRel} missing PNG header`);
+      assert.equal(buf[1], 0x50, `${iconRel} missing PNG header`);
+    }
+    const distSwPath = path.join(WEB_DIR, 'dist/sw.js');
+    if (fs.existsSync(distSwPath)) {
+      const builtSw = fs.readFileSync(distSwPath, 'utf8');
+      assert.ok(!builtSw.includes('__CACHE_VERSION__'), 'dist/sw.js was not stamped with a cache version');
+      assert.ok(builtSw.includes('/index.html') && builtSw.includes('/assets/'), 'dist/sw.js missing precached assets');
+      assert.ok(builtSw.includes("startsWith('/api/')"), 'dist/sw.js must skip caching /api/ routes');
+    }
   });
 
   const failed = results.filter(r => !r.ok);

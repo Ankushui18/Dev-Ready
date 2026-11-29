@@ -1,6 +1,57 @@
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+
+// Stamp dist/sw.js with the exact Vite-built hashed assets + content hash for full offline mode
+function pwaPrecacheManifest(): Plugin {
+  let outDir = 'dist';
+  return {
+    name: 'devready-pwa-precache',
+    apply: 'build',
+    configResolved(config) {
+      outDir = path.resolve(config.root, config.build.outDir);
+    },
+    closeBundle() {
+      const swPath = path.join(outDir, 'sw.js');
+      if (!fs.existsSync(swPath)) return;
+
+      const urls: string[] = [];
+      const hash = crypto.createHash('sha256');
+
+      const walk = (dir: string) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) {
+            walk(full);
+            continue;
+          }
+          const rel = '/' + path.relative(outDir, full).split(path.sep).join('/');
+          // Exclude sw.js itself, robots.txt, and large og-card banner from eager precache
+          if (rel === '/sw.js' || rel === '/robots.txt' || rel === '/og-card.png' || rel.endsWith('.map')) {
+            continue;
+          }
+          urls.push(rel);
+          hash.update(rel);
+          hash.update(String(fs.statSync(full).size));
+        }
+      };
+
+      walk(outDir);
+      urls.sort();
+      const version = hash.digest('hex').slice(0, 12);
+
+      const raw = fs.readFileSync(swPath, 'utf8');
+      const stamped = raw
+        .replace("'__CACHE_VERSION__'", JSON.stringify(version))
+        .replace('/*__PRECACHE_MANIFEST__*/[]', JSON.stringify(urls));
+
+      fs.writeFileSync(swPath, stamped, 'utf8');
+    }
+  };
+}
 
 // Local dev middleware that runs the exact same Vercel /api/handoff handler
 function localHandoffApi(): Plugin {
@@ -76,7 +127,7 @@ function localHandoffApi(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), localHandoffApi()],
+  plugins: [react(), localHandoffApi(), pwaPrecacheManifest()],
   server: {
     host: '0.0.0.0',
     port: 5173,
