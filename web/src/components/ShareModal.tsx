@@ -4,6 +4,7 @@ import {
   Check,
   Copy,
   Download,
+  Eye,
   FileCode2,
   FileJson,
   Globe,
@@ -18,9 +19,11 @@ import type { DevReadyBundle } from '../types';
 import {
   createEncryptedShareLink,
   encodeClipboardBundle,
+  fetchShareLinkAudit,
   getSavedShareLinks,
   revokeCloudShareLink,
-  type SavedShareLink
+  type SavedShareLink,
+  type ShareLinkAuditSummary
 } from '../lib/transfer';
 import { buildStandaloneHtml } from '../lib/codegen';
 import { buildDevStarterPackZip, triggerBlobDownload } from '../lib/assetExport';
@@ -43,6 +46,10 @@ export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotif
   const [loading, setLoading] = useState(false);
   const [exportingPack, setExportingPack] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [ttlDays, setTtlDays] = useState<1 | 7 | 30>(7);
+  const [maxViews, setMaxViews] = useState<number | null>(null);
+  const [auditMap, setAuditMap] = useState<Record<string, ShareLinkAuditSummary>>({});
+  const [auditingId, setAuditingId] = useState<string | null>(null);
   const [activeLinks, setActiveLinks] = useState<SavedShareLink[]>(() => getSavedShareLinks(bundle.id));
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -66,7 +73,11 @@ export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotif
     setLoading(true);
     setError(null);
     try {
-      const res = await createEncryptedShareLink(bundle);
+      const res = await createEncryptedShareLink(bundle, {
+        access: 'comment',
+        ttlDays,
+        maxViews
+      });
       setShareUrl(res.url);
       setMeta({
         backend: res.backend,
@@ -83,6 +94,20 @@ export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotif
       setError(e instanceof Error ? e.message : 'Failed to create share link');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleInspectAudit = async (item: SavedShareLink) => {
+    if (!item.revokeToken || auditingId) return;
+    setAuditingId(item.id);
+    setError(null);
+    try {
+      const summary = await fetchShareLinkAudit(item.id, item.revokeToken);
+      setAuditMap(prev => ({ ...prev, [item.id]: summary }));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not fetch link audit log');
+    } finally {
+      setAuditingId(null);
     }
   };
 
@@ -194,14 +219,52 @@ export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotif
           </div>
 
           {!shareUrl ? (
-            <button
-              className="fig-btn-primary full"
-              onClick={handleCreateLink}
-              disabled={loading}
-            >
-              {loading ? <Loader2 size={13} className="spin" /> : <Link2 size={13} />}
-              <span>{loading ? 'Creating share link…' : 'Create & copy share link'}</span>
-            </button>
+            <>
+              <div className="share-perm-row">
+                <div className="share-perm-group">
+                  <span className="share-perm-lbl">Expires</span>
+                  <div className="seg-inline">
+                    {([1, 7, 30] as const).map(d => (
+                      <button
+                        key={d}
+                        type="button"
+                        className={ttlDays === d ? 'active' : ''}
+                        onClick={() => setTtlDays(d)}
+                      >
+                        {d === 1 ? '24h' : `${d}d`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="share-perm-group">
+                  <span className="share-perm-lbl">View limit</span>
+                  <div className="seg-inline">
+                    {([
+                      [null, '∞'],
+                      [5, '5'],
+                      [25, '25']
+                    ] as const).map(([val, lbl]) => (
+                      <button
+                        key={lbl}
+                        type="button"
+                        className={maxViews === val ? 'active' : ''}
+                        onClick={() => setMaxViews(val)}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+              <button
+                className="fig-btn-primary full"
+                onClick={handleCreateLink}
+                disabled={loading}
+              >
+                {loading ? <Loader2 size={13} className="spin" /> : <Link2 size={13} />}
+                <span>{loading ? 'Creating share link…' : 'Create & copy share link'}</span>
+              </button>
+            </>
           ) : (
             <>
               <div className="fig-input-row">
@@ -262,9 +325,21 @@ export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotif
                         month: 'short',
                         day: 'numeric'
                       })}
+                      {auditMap[item.id] ? ` · ${auditMap[item.id].viewCount} views` : ''}
                     </span>
                   </div>
                   <div className="share-active-actions">
+                    {item.revokeToken && (
+                      <button
+                        type="button"
+                        className="quiet-icon-btn"
+                        disabled={auditingId === item.id}
+                        onClick={() => handleInspectAudit(item)}
+                        title="Check link views & access audit"
+                      >
+                        {auditingId === item.id ? <Loader2 size={11} className="spin" /> : <Eye size={11} />}
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="quiet-icon-btn"

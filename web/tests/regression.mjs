@@ -1,0 +1,676 @@
+/**
+ * DevReady Web Studio — Automated Regression Suite (Milestone 5D)
+ *
+ * Covers:
+ *   1. MCP Protocol Integration + Capability Rotation & Revocation
+ *   2. Multi-User Collaboration (/api/sync)
+ *   3. OAuth Security & Token Lifecycle (/api/figma-auth + figmaAuth.ts)
+ *   4. Share-Link Permissions, Access Auditing & Rate Limiting (/api/handoff)
+ *   5. Production Observability (/api/health + structured log redaction + metrics)
+ *   6. Full Import / Export / Codegen / A11y / Lint / Diff / CSS / SSR Regression
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+process.env.DEVREADY_SILENT_LOGS = '1';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const WEB_DIR = path.resolve(__dirname, '..');
+const OUT_DIR = path.join(WEB_DIR, '.cache', 'regression-build');
+
+const esbuild = await import(pathToFileURL(path.join(WEB_DIR, 'node_modules/esbuild/lib/main.js')).href);
+
+function makeMockRes() {
+  const headers = {};
+  let statusCode = 200;
+  let body = null;
+  return {
+    setHeader(k, v) {
+      headers[String(k).toLowerCase()] = v;
+    },
+    status(c) {
+      statusCode = c;
+      return this;
+    },
+    json(j) {
+      body = j;
+      return this;
+    },
+    end(txt) {
+      if (txt !== undefined) body = txt;
+      return this;
+    },
+    result() {
+      return { statusCode, headers, body };
+    }
+  };
+}
+
+const results = [];
+async function runTest(name, fn) {
+  const t0 = Date.now();
+  try {
+    await fn();
+    results.push({ name, ok: true, ms: Date.now() - t0 });
+    console.log(`  ✓ ${name} (${Date.now() - t0}ms)`);
+  } catch (err) {
+    results.push({ name, ok: false, err });
+    console.error(`  ✗ ${name}`);
+    console.error(`    ${err instanceof Error ? err.stack || err.message : String(err)}`);
+  }
+}
+
+fs.rmSync(OUT_DIR, { recursive: true, force: true });
+
+try {
+  // Compile TS modules into temp ESM bundle with Vite ?raw support
+  await esbuild.build({
+    entryPoints: [
+      path.join(WEB_DIR, 'src/data/demoScreens.ts'),
+      path.join(WEB_DIR, 'src/lib/aiContext.ts'),
+      path.join(WEB_DIR, 'src/lib/assetExport.ts'),
+      path.join(WEB_DIR, 'src/lib/codegen.ts'),
+      path.join(WEB_DIR, 'src/lib/transfer.ts'),
+      path.join(WEB_DIR, 'src/lib/a11y.ts'),
+      path.join(WEB_DIR, 'src/lib/lint.ts'),
+      path.join(WEB_DIR, 'src/lib/diff.ts'),
+      path.join(WEB_DIR, 'src/lib/figmaAuth.ts'),
+      path.join(WEB_DIR, 'src/lib/mcpClient.ts'),
+      path.join(WEB_DIR, 'src/components/RightInspector.tsx'),
+      path.join(WEB_DIR, 'src/components/ShareModal.tsx'),
+      path.join(WEB_DIR, 'src/components/TransferModal.tsx')
+    ],
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    packages: 'external',
+    outdir: OUT_DIR,
+    plugins: [
+      {
+        name: 'vite-raw',
+        setup(build) {
+          build.onResolve({ filter: /\?raw$/ }, args => ({
+            path: path.resolve(args.resolveDir, args.path.replace(/\?raw$/, '')),
+            namespace: 'raw-text'
+          }));
+          build.onLoad({ filter: /.*/, namespace: 'raw-text' }, args => ({
+            contents: fs.readFileSync(args.path, 'utf8'),
+            loader: 'text'
+          }));
+        }
+      }
+    ]
+  });
+
+  const loadBuilt = rel => import(pathToFileURL(path.join(OUT_DIR, rel)).href);
+  const loadApi = rel => import(pathToFileURL(path.join(WEB_DIR, 'api', rel)).href);
+
+  const demoMod = await loadBuilt('data/demoScreens.js');
+  const aiMod = await loadBuilt('lib/aiContext.js');
+  const assetMod = await loadBuilt('lib/assetExport.js');
+  const codegenMod = await loadBuilt('lib/codegen.js');
+  const transferMod = await loadBuilt('lib/transfer.js');
+  const a11yMod = await loadBuilt('lib/a11y.js');
+  const lintMod = await loadBuilt('lib/lint.js');
+  const diffMod = await loadBuilt('lib/diff.js');
+  const authMod = await loadBuilt('lib/figmaAuth.js');
+  const mcpClientMod = await loadBuilt('lib/mcpClient.js');
+
+  const runtimeMod = await loadApi('_lib/runtime.js');
+  const { default: healthHandler } = await loadApi('health.js');
+  const { default: handoffHandler } = await loadApi('handoff.js');
+  const { default: mcpHandler } = await loadApi('mcp.js');
+  const { default: syncHandler } = await loadApi('sync.js');
+  const { default: figmaAuthHandler } = await loadApi('figma-auth.js');
+
+  const { default: React } = await import(pathToFileURL(path.join(WEB_DIR, 'node_modules/react/index.js')).href);
+  const { renderToStaticMarkup } = await import(
+    pathToFileURL(path.join(WEB_DIR, 'node_modules/react-dom/server.node.js')).href
+  );
+  const { RightInspector } = await loadBuilt('components/RightInspector.js');
+  const { ShareModal } = await loadBuilt('components/ShareModal.js');
+  const { TransferModal } = await loadBuilt('components/TransferModal.js');
+
+  const screen = demoMod.DEMO_SCREENS[0];
+
+  console.log('\nDevReady Web Studio — Milestone 5 Regression Suite\n');
+
+  // -------------------- 1. MCP Protocol Integration --------------------
+  await runTest('MCP: publish, JSON-RPC 2.0 tools/resources, capability rotation & revocation', async () => {
+    runtimeMod.__resetRuntimeForTests();
+    const ctx = JSON.parse(aiMod.buildMcpJson(screen, screen.root, 'px', 'screen'));
+
+    let r = makeMockRes();
+    await mcpHandler(
+      {
+        method: 'POST',
+        query: {},
+        headers: { host: 'devready-studio.vercel.app', 'x-forwarded-for': '10.0.0.1' },
+        body: { action: 'publish', context: ctx, promptMarkdown: '# Handoff Prompt' }
+      },
+      r
+    );
+    const pub = r.result();
+    assert.equal(pub.statusCode, 201);
+    assert.ok(pub.body.id && pub.body.revokeToken && pub.headers['x-request-id']);
+    const firstId = pub.body.id;
+
+    // Initialize + Ping + Notifications
+    r = makeMockRes();
+    await mcpHandler(
+      { method: 'POST', query: { id: firstId }, headers: {}, body: { jsonrpc: '2.0', id: 1, method: 'initialize' } },
+      r
+    );
+    assert.equal(r.result().body.result.serverInfo.name, 'devready-studio-mcp');
+
+    r = makeMockRes();
+    await mcpHandler(
+      { method: 'POST', query: { id: firstId }, headers: {}, body: { jsonrpc: '2.0', method: 'notifications/initialized' } },
+      r
+    );
+    assert.equal(r.result().statusCode, 202);
+
+    r = makeMockRes();
+    await mcpHandler(
+      { method: 'POST', query: { id: firstId }, headers: {}, body: { jsonrpc: '2.0', id: 2, method: 'ping' } },
+      r
+    );
+    assert.deepEqual(r.result().body.result, {});
+
+    // tools/list & all 4 tools/call
+    r = makeMockRes();
+    await mcpHandler(
+      { method: 'POST', query: { id: firstId }, headers: {}, body: { jsonrpc: '2.0', id: 3, method: 'tools/list' } },
+      r
+    );
+    assert.equal(r.result().body.result.tools.length, 4);
+
+    r = makeMockRes();
+    await mcpHandler(
+      {
+        method: 'POST',
+        query: { id: firstId },
+        headers: {},
+        body: { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'list_layers', arguments: { type: 'TEXT' } } }
+      },
+      r
+    );
+    const layers = JSON.parse(r.result().body.result.content[0].text).layers;
+    assert.ok(layers.length > 0);
+
+    r = makeMockRes();
+    await mcpHandler(
+      {
+        method: 'POST',
+        query: { id: firstId },
+        headers: {},
+        body: {
+          jsonrpc: '2.0',
+          id: 5,
+          method: 'tools/call',
+          params: { name: 'get_layer_spec', arguments: { layerId: layers[0].id } }
+        }
+      },
+      r
+    );
+    assert.ok(JSON.parse(r.result().body.result.content[0].text).css.includes('width:'));
+
+    r = makeMockRes();
+    await mcpHandler(
+      {
+        method: 'POST',
+        query: { id: firstId },
+        headers: {},
+        body: {
+          jsonrpc: '2.0',
+          id: 6,
+          method: 'tools/call',
+          params: { name: 'get_design_tokens', arguments: { format: 'tailwind' } }
+        }
+      },
+      r
+    );
+    assert.ok(r.result().body.result.content[0].text.includes('@theme'));
+
+    r = makeMockRes();
+    await mcpHandler(
+      {
+        method: 'POST',
+        query: { id: firstId },
+        headers: {},
+        body: {
+          jsonrpc: '2.0',
+          id: 7,
+          method: 'resources/read',
+          params: { uri: `devready://screen/${firstId}/tokens.css` }
+        }
+      },
+      r
+    );
+    assert.ok(r.result().body.result.contents[0].text.includes(':root'));
+
+    // Capability ROTATION (wrong token -> 403, valid token -> new ID & old ID immediately 404!)
+    r = makeMockRes();
+    await mcpHandler(
+      {
+        method: 'POST',
+        query: {},
+        headers: {},
+        body: { action: 'rotate', id: firstId, revokeToken: 'wrong' }
+      },
+      r
+    );
+    assert.equal(r.result().statusCode, 403);
+
+    r = makeMockRes();
+    await mcpHandler(
+      {
+        method: 'POST',
+        query: {},
+        headers: { host: 'devready-studio.vercel.app' },
+        body: { action: 'rotate', id: firstId, revokeToken: pub.body.revokeToken }
+      },
+      r
+    );
+    const rot = r.result();
+    assert.equal(rot.statusCode, 200);
+    assert.notEqual(rot.body.id, firstId);
+    assert.equal(rot.body.rotationCount, 1);
+
+    // Old ID must now return 404
+    r = makeMockRes();
+    await mcpHandler({ method: 'GET', query: { id: firstId }, headers: {} }, r);
+    assert.equal(r.result().statusCode, 404);
+
+    // New ID must work
+    r = makeMockRes();
+    await mcpHandler({ method: 'GET', query: { id: rot.body.id }, headers: {} }, r);
+    assert.equal(r.result().statusCode, 200);
+    assert.equal(r.result().body.rotationCount, 1);
+
+    // Revoke new ID
+    r = makeMockRes();
+    await mcpHandler({ method: 'DELETE', query: { id: rot.body.id, token: 'bad' }, headers: {} }, r);
+    assert.equal(r.result().statusCode, 403);
+
+    r = makeMockRes();
+    await mcpHandler({ method: 'DELETE', query: { id: rot.body.id, token: rot.body.revokeToken }, headers: {} }, r);
+    assert.equal(r.result().statusCode, 200);
+
+    r = makeMockRes();
+    await mcpHandler({ method: 'GET', query: { id: rot.body.id }, headers: {} }, r);
+    assert.equal(r.result().statusCode, 404);
+
+    // Config generators
+    const cursorCfg = JSON.parse(mcpClientMod.buildCursorMcpConfig(rot.body.endpoint, screen.name));
+    assert.ok(Object.values(cursorCfg.mcpServers)[0].url.includes('/api/mcp?id='));
+    assert.ok(mcpClientMod.buildClaudeCodeMcpCommand(rot.body.endpoint, screen.name).includes('claude mcp add'));
+  });
+
+  // -------------------- 2. Multi-User Team Sync Collaboration --------------------
+  await runTest('Team Sync: multi-user status transitions, comments, resolve, delete & validation', async () => {
+    runtimeMod.__resetRuntimeForTests();
+    const room = 'share-teamRoom99';
+
+    // Alice updates status to in-progress & pins a comment
+    let r = makeMockRes();
+    await syncHandler(
+      {
+        method: 'POST',
+        query: { room },
+        headers: { 'x-forwarded-for': '10.0.1.1' },
+        body: { action: 'status', status: 'in-progress', author: 'Alice' }
+      },
+      r
+    );
+    assert.equal(r.result().statusCode, 200);
+    assert.equal(r.result().body.status, 'in-progress');
+    assert.equal(r.result().body.updatedBy, 'Alice');
+
+    r = makeMockRes();
+    await syncHandler(
+      {
+        method: 'POST',
+        query: { room },
+        headers: { 'x-forwarded-for': '10.0.1.1' },
+        body: {
+          action: 'comment',
+          author: 'Alice',
+          text: 'Use 12px gap on mobile cards',
+          layerId: screen.root.id,
+          layerName: screen.root.name
+        }
+      },
+      r
+    );
+    const aliceCommentId = r.result().body.comments[0].id;
+
+    // Bob reads room, adds reply, resolves Alice's comment, marks screen done
+    r = makeMockRes();
+    await syncHandler({ method: 'GET', query: { room }, headers: { 'x-forwarded-for': '10.0.1.2' } }, r);
+    assert.equal(r.result().body.comments.length, 1);
+    assert.equal(r.result().body.status, 'in-progress');
+
+    r = makeMockRes();
+    await syncHandler(
+      {
+        method: 'POST',
+        query: { room },
+        headers: { 'x-forwarded-for': '10.0.1.2' },
+        body: { action: 'comment', author: 'Bob', text: 'Updated in PR #20!' }
+      },
+      r
+    );
+    assert.equal(r.result().body.comments.length, 2);
+
+    r = makeMockRes();
+    await syncHandler(
+      {
+        method: 'POST',
+        query: { room },
+        headers: { 'x-forwarded-for': '10.0.1.2' },
+        body: { action: 'resolve', commentId: aliceCommentId, author: 'Bob' }
+      },
+      r
+    );
+    assert.equal(r.result().body.comments.find(c => c.id === aliceCommentId).resolved, true);
+
+    r = makeMockRes();
+    await syncHandler(
+      {
+        method: 'POST',
+        query: { room },
+        headers: { 'x-forwarded-for': '10.0.1.2' },
+        body: { action: 'status', status: 'done', author: 'Bob' }
+      },
+      r
+    );
+    assert.equal(r.result().body.status, 'done');
+
+    // Invalid room & status rejected
+    r = makeMockRes();
+    await syncHandler({ method: 'GET', query: { room: '../etc' }, headers: {} }, r);
+    assert.equal(r.result().statusCode, 400);
+
+    r = makeMockRes();
+    await syncHandler(
+      { method: 'POST', query: { room }, headers: {}, body: { action: 'status', status: 'invalid' } },
+      r
+    );
+    assert.equal(r.result().statusCode, 400);
+  });
+
+  // -------------------- 3. Share Permissions, Access Auditing & Rate Limiting --------------------
+  await runTest('Handoff: permissions (maxViews burn-after-N), owner-only audit log & 429 rate limiting', async () => {
+    runtimeMod.__resetRuntimeForTests();
+
+    let r = makeMockRes();
+    await handoffHandler(
+      {
+        method: 'POST',
+        query: {},
+        headers: { 'x-forwarded-for': '10.0.2.1' },
+        body: {
+          v: 1,
+          enc: true,
+          name: 'Checkout',
+          iv: 'abc123',
+          ct: 'ciphertext999',
+          permissions: { access: 'view', ttlDays: 1, maxViews: 2 }
+        }
+      },
+      r
+    );
+    const created = r.result();
+    assert.equal(created.statusCode, 201);
+    assert.equal(created.body.ttlDays, 1);
+    assert.equal(created.body.permissions.maxViews, 2);
+
+    // Owner audit without token -> 403
+    r = makeMockRes();
+    await handoffHandler({ method: 'GET', query: { id: created.body.id, audit: '1' }, headers: {} }, r);
+    assert.equal(r.result().statusCode, 403);
+
+    // 1st view -> 200 (viewCount = 1), revokeHash/auditLog never exposed to public reader
+    r = makeMockRes();
+    await handoffHandler({ method: 'GET', query: { id: created.body.id }, headers: { 'x-forwarded-for': '10.0.2.2' } }, r);
+    assert.equal(r.result().statusCode, 200);
+    assert.equal(r.result().body.viewCount, 1);
+    assert.equal(r.result().body.revokeHash, undefined);
+    assert.equal(r.result().body.auditLog, undefined);
+
+    // Owner audit with token -> 200 (shows created + viewed without incrementing viewCount)
+    r = makeMockRes();
+    await handoffHandler(
+      { method: 'GET', query: { id: created.body.id, audit: '1', token: created.body.revokeToken }, headers: {} },
+      r
+    );
+    assert.equal(r.result().statusCode, 200);
+    assert.equal(r.result().body.viewCount, 1);
+    assert.equal(r.result().body.auditLog.length, 2);
+
+    // 2nd view -> 200 (final allowed view, burns link afterwards)
+    r = makeMockRes();
+    await handoffHandler({ method: 'GET', query: { id: created.body.id }, headers: { 'x-forwarded-for': '10.0.2.3' } }, r);
+    assert.equal(r.result().statusCode, 200);
+    assert.equal(r.result().body.viewCount, 2);
+
+    // 3rd view -> 404 (burned!)
+    r = makeMockRes();
+    await handoffHandler({ method: 'GET', query: { id: created.body.id }, headers: { 'x-forwarded-for': '10.0.2.4' } }, r);
+    assert.equal(r.result().statusCode, 404);
+
+    // Rate limiting check (POST limit is 30/min per IP)
+    let hit429 = false;
+    for (let i = 0; i < 35; i++) {
+      r = makeMockRes();
+      await handoffHandler(
+        {
+          method: 'POST',
+          query: {},
+          headers: { 'x-forwarded-for': '10.0.9.9' },
+          body: { v: 1, enc: false, data: 'e30' }
+        },
+        r
+      );
+      if (r.result().statusCode === 429) {
+        assert.ok(r.result().headers['retry-after']);
+        hit429 = true;
+        break;
+      }
+    }
+    assert.equal(hit429, true, 'Expected rate limiter to trigger 429 after burst');
+  });
+
+  // -------------------- 4. OAuth Security & Token Lifecycle --------------------
+  await runTest('OAuth: CSRF state check, HttpOnly cookie, host guard, refresh validation & headers', async () => {
+    runtimeMod.__resetRuntimeForTests();
+    delete process.env.FIGMA_CLIENT_ID;
+    delete process.env.FIGMA_CLIENT_SECRET;
+
+    let r = makeMockRes();
+    await figmaAuthHandler({ method: 'GET', query: { action: 'status' }, headers: { host: 'evil.com/../../' } }, r);
+    assert.equal(r.result().statusCode, 200);
+    assert.equal(r.result().body.oauthConfigured, false);
+    // Host injection sanitized back to default host
+    assert.ok(r.result().body.callbackUrl.startsWith('https://devready-studio.vercel.app/'));
+
+    process.env.FIGMA_CLIENT_ID = 'client_123';
+    process.env.FIGMA_CLIENT_SECRET = 'secret_456';
+
+    r = makeMockRes();
+    await figmaAuthHandler(
+      { method: 'GET', query: { action: 'login' }, headers: { host: 'devready-studio.vercel.app' } },
+      r
+    );
+    assert.equal(r.result().statusCode, 302);
+    assert.ok(r.result().headers.location.startsWith('https://www.figma.com/oauth?'));
+    assert.ok(r.result().headers['set-cookie'].includes('HttpOnly'));
+    assert.ok(r.result().headers['set-cookie'].includes('SameSite=Lax'));
+
+    // CSRF state mismatch rejected
+    r = makeMockRes();
+    await figmaAuthHandler(
+      {
+        method: 'GET',
+        query: { action: 'callback', code: 'xyz', state: 'attacker' },
+        headers: { host: 'devready-studio.vercel.app', cookie: 'devready_figma_oauth_state=legit' }
+      },
+      r
+    );
+    assert.equal(r.result().statusCode, 302);
+    assert.ok(r.result().headers.location.includes('figma_oauth_error=invalid_state'));
+
+    // Refresh requires valid refreshToken
+    r = makeMockRes();
+    await figmaAuthHandler({ method: 'POST', query: { action: 'refresh' }, headers: {}, body: { refreshToken: '' } }, r);
+    assert.equal(r.result().statusCode, 400);
+
+    // Header mapping
+    assert.equal(authMod.buildFigmaAuthHeader('figu_token', 'oauth').Authorization, 'Bearer figu_token');
+    assert.equal(authMod.buildFigmaAuthHeader('figd_token', 'pat')['X-Figma-Token'], 'figd_token');
+
+    delete process.env.FIGMA_CLIENT_ID;
+    delete process.env.FIGMA_CLIENT_SECRET;
+  });
+
+  // -------------------- 5. Production Observability & Health --------------------
+  await runTest('Observability: /api/health, metrics counters & structured log secret redaction', async () => {
+    let r = makeMockRes();
+    await healthHandler({ method: 'GET', query: { metrics: '1' }, headers: {} }, r);
+    const h = r.result();
+    assert.equal(h.statusCode, 200);
+    assert.equal(h.body.status, 'healthy');
+    assert.ok(h.body.storage && typeof h.body.storage.latencyMs === 'number');
+    assert.ok(h.body.metrics && typeof h.body.metrics.handoffs_created === 'number');
+    assert.ok(h.headers['x-request-id']);
+
+    // Verify secret scrubbing in logEvent
+    const entry = runtimeMod.logEvent('info', '/api/test', 'scrub_check', {
+      token: 'figd_secret_123',
+      revokeToken: 'rev_secret',
+      nested: { authorization: 'Bearer abc', safe: 'ok' }
+    });
+    assert.equal(entry.token, '[REDACTED]');
+    assert.equal(entry.revokeToken, '[REDACTED]');
+    assert.equal(entry.nested.authorization, '[REDACTED]');
+    assert.equal(entry.nested.safe, 'ok');
+  });
+
+  // -------------------- 6. Full Import / Export / Codegen / A11y / CSS / SSR --------------------
+  await runTest('Import/Export: XSS sanitization, hash/clipboard round-trips, TSX/PNG/ZIP & SSR', async () => {
+    // XSS sanitization in validateBundle
+    const malicious = structuredClone(screen);
+    malicious.assets = [
+      {
+        id: 'xss',
+        name: 'bad',
+        format: 'SVG',
+        width: 16,
+        height: 16,
+        svg: '<svg onclick="alert(1)"><script>evil()</script><path d="M0 0h16"/></svg>'
+      }
+    ];
+    malicious.figmaUrl = 'javascript:alert(1)';
+    const clean = transferMod.validateBundle(malicious);
+    assert.equal(clean.figmaUrl, undefined);
+    assert.ok(!clean.assets[0].svg.includes('<script') && !clean.assets[0].svg.includes('onclick'));
+
+    // Hash & Clipboard round-trip
+    const { hash } = await transferMod.encodeHashBundle(screen);
+    const decodedHash = await transferMod.decodeHashBundle(hash);
+    assert.equal(decodedHash.id, screen.id);
+
+    const clip = await transferMod.encodeClipboardBundle(screen);
+    const decodedClip = await transferMod.decodeClipboardOrJson(clip);
+    assert.equal(decodedClip.name, screen.name);
+
+    // SVG -> React TSX + 3x raster prep + Starter Pack ZIP + Assets ZIP
+    const tsx = assetMod.svgToReactTsx(
+      '<svg viewBox="0 0 16 16" stroke-width="2" class="ic"><path fill-rule="evenodd" d="M0 0h16"/></svg>',
+      'icon-arrow'
+    );
+    assert.ok(tsx.includes('export function IconArrow(') && tsx.includes('strokeWidth="2"') && tsx.includes('className="ic"'));
+    assert.ok(assetMod.prepareSvgForRaster('<svg viewBox="0 0 16 16"></svg>', 48, 48).includes('width="48"'));
+
+    const starter = await assetMod.buildDevStarterPackZip(screen, { codeTarget: 'react-tailwind-ts', includePngs: false });
+    const starterBytes = new Uint8Array(await starter.blob.arrayBuffer());
+    assert.equal(starterBytes[0], 0x50); // 'P'
+    assert.equal(starterBytes[1], 0x4b); // 'K'
+    assert.ok(starter.fileCount >= 18);
+
+    const assetsZip = await assetMod.buildAssetsOnlyZip(screen, 2);
+    assert.ok(assetsZip.fileCount >= 10);
+
+    // Codegen, tokens, A11y, lint, diff
+    assert.ok(codegenMod.exportTokens(screen.tokens, 'tailwind').includes('@theme'));
+    assert.ok(codegenMod.buildStandaloneHtml(screen).includes('<!doctype html>'));
+    assert.ok(Array.isArray(a11yMod.runA11yAudit(screen.root, screen.backgroundColor)));
+    const lintReport = lintMod.runDesignLint(screen);
+    assert.ok(Array.isArray(lintReport.issues) && typeof lintReport.counts?.all === 'number');
+    assert.ok(Array.isArray(diffMod.diffLayerTrees(screen.root, screen.root, 'px')));
+
+    // CSS custom property integrity
+    const css = fs.readFileSync(path.join(WEB_DIR, 'src/styles.css'), 'utf8');
+    const defined = new Set([...css.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)].map(m => m[1]));
+    const used = [...css.matchAll(/var\(\s*(--[a-zA-Z0-9_-]+)\s*(?:,|\))/g)].map(m => m[1]);
+    const missing = [...new Set(used.filter(v => !defined.has(v)))];
+    assert.deepEqual(missing, [], 'Undefined CSS variables: ' + missing.join(', '));
+
+    // SSR smoke check for RightInspector, ShareModal, TransferModal
+    const noop = () => {};
+    const riHtml = renderToStaticMarkup(
+      React.createElement(RightInspector, {
+        width: 300,
+        bundle: screen,
+        layer: screen.root,
+        unit: 'px',
+        zoom: 1,
+        showRulers: false,
+        showOutlines: false,
+        showPadding: false,
+        activeMode: 'Dark',
+        onModeChange: noop,
+        onResizeWidth: noop,
+        onHoverPadSide: noop,
+        onZoomChange: noop,
+        onFitToScreen: noop,
+        onZoomToSelection: noop,
+        onToggleRulers: noop,
+        onToggleOutlines: noop,
+        onTogglePadding: noop,
+        onStatusChange: noop,
+        onChecklistChange: noop,
+        onAnnotationsChange: noop,
+        onDevResourcesChange: noop,
+        onCodeConnectChange: noop,
+        onOpenImport: noop,
+        onOpenShare: noop,
+        onOpenCompareChanges: noop,
+        onOpenVariablesTable: noop,
+        onSelectLayer: noop,
+        onNotify: noop,
+        onAddTeamComment: noop
+      })
+    );
+    assert.ok(riHtml.includes('Assets (5)') && riHtml.includes('Team comments'));
+
+    const smHtml = renderToStaticMarkup(
+      React.createElement(ShareModal, { bundle: screen, onClose: noop, onNotify: noop })
+    );
+    assert.ok(smHtml.includes('Dev Starter Pack (.zip)') && smHtml.includes('View limit'));
+
+    const tmHtml = renderToStaticMarkup(
+      React.createElement(TransferModal, { initialTab: 'plugin', onClose: noop, onImport: noop })
+    );
+    assert.ok(tmHtml.includes('Works on Figma Free'));
+  });
+
+  const failed = results.filter(r => !r.ok);
+  console.log(`\nSummary: ${results.length - failed.length}/${results.length} regression suites passed.\n`);
+  if (failed.length > 0) process.exitCode = 1;
+} finally {
+  fs.rmSync(OUT_DIR, { recursive: true, force: true });
+}

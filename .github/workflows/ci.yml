@@ -44,6 +44,30 @@ jobs:
       - name: Code generation, privacy and change-tracking tests
         run: npm test
 
+  web-studio:
+    name: Web Studio (typecheck + build + regression)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22.13.0'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install Web Studio dependencies
+        run: npm --prefix web ci
+
+      - name: TypeScript typecheck
+        run: npm --prefix web run typecheck
+
+      - name: Vite production build
+        run: npm --prefix web run build
+
+      - name: Automated regression suite (MCP, Team Sync, OAuth, Handoff, Export)
+        run: npm --prefix web test
+
   browser:
     name: Browser (panel + preview sandbox)
     runs-on: ubuntu-24.04

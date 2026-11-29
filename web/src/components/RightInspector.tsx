@@ -65,6 +65,7 @@ import {
   getSavedMcpEndpoints,
   publishLiveMcpEndpoint,
   revokeLiveMcpEndpoint,
+  rotateLiveMcpEndpoint,
   type SavedMcpEndpoint
 } from '../lib/mcpClient';
 import type { TeamSyncState } from '../lib/teamSync';
@@ -260,6 +261,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   const [codeTarget, setCodeTarget] = useState<CodeTarget>('react-tailwind-ts');
   const [liveMcp, setLiveMcp] = useState<SavedMcpEndpoint | null>(() => getSavedMcpEndpoints(bundle.id)[0] || null);
   const [publishingMcp, setPublishingMcp] = useState(false);
+  const [rotatingMcp, setRotatingMcp] = useState(false);
   const [revokingMcp, setRevokingMcp] = useState(false);
   const [newCommentText, setNewCommentText] = useState('');
   const [pinCommentLayer, setPinCommentLayer] = useState(true);
@@ -329,6 +331,21 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
       onNotify(err instanceof Error ? err.message : 'Failed to revoke MCP endpoint');
     } finally {
       setRevokingMcp(false);
+    }
+  };
+
+  const handleRotateLiveMcp = async () => {
+    if (!liveMcp || rotatingMcp) return;
+    setRotatingMcp(true);
+    try {
+      const next = await rotateLiveMcpEndpoint(liveMcp);
+      setLiveMcp(next);
+      await navigator.clipboard.writeText(next.endpoint).catch(() => {});
+      onNotify('Rotated Live MCP URL (old URL invalidated & new URL copied)');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Failed to rotate MCP URL');
+    } finally {
+      setRotatingMcp(false);
     }
   };
 
@@ -2084,15 +2101,27 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                         <span className="sync-live-dot" />
                         <span>Live MCP Endpoint</span>
                       </span>
-                      <button
-                        type="button"
-                        className="live-mcp-revoke"
-                        onClick={handleRevokeLiveMcp}
-                        disabled={revokingMcp}
-                        title="Revoke live MCP access immediately"
-                      >
-                        {revokingMcp ? 'Revoking…' : 'Revoke'}
-                      </button>
+                      <div className="live-mcp-head-actions">
+                        <button
+                          type="button"
+                          className="live-mcp-rotate"
+                          onClick={handleRotateLiveMcp}
+                          disabled={rotatingMcp || revokingMcp}
+                          title="Rotate capability URL immediately (invalidates previous URL)"
+                        >
+                          <RefreshCw size={9} className={rotatingMcp ? 'spin' : ''} />
+                          <span>{rotatingMcp ? 'Rotating…' : 'Rotate'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="live-mcp-revoke"
+                          onClick={handleRevokeLiveMcp}
+                          disabled={revokingMcp || rotatingMcp}
+                          title="Revoke live MCP access immediately"
+                        >
+                          {revokingMcp ? 'Revoking…' : 'Revoke'}
+                        </button>
+                      </div>
                     </div>
                     <div className="live-mcp-url-row">
                       <input
