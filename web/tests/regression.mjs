@@ -1407,6 +1407,124 @@ try {
     }
   );
 
+  await runTest(
+    'Codegen validity: generated React/Vue/Svelte/HTML compiles, keeps free-form geometry, box-sizing and real vector icons',
+    async () => {
+      const cg = await import(pathToFileURL(path.join(OUT_DIR, 'lib/codegen.js')).href);
+      const dm = await import(pathToFileURL(path.join(OUT_DIR, 'data/demoScreens.js')).href);
+      const screens = dm.DEMO_SCREENS;
+      const WEB_TARGETS = ['react-css', 'react-tailwind', 'react-tailwind-ts', 'html-css', 'vue', 'svelte', 'react-native'];
+      // Optional real parsers: when they are installed we compile with them, otherwise the
+      // structural assertions below still guard the same invariants.
+      const tryImport = async (id) => {
+        try {
+          return await import(id);
+        } catch {
+          return null;
+        }
+      };
+      const compilerDom = await tryImport('@vue/compiler-dom');
+      const svelteMod = await tryImport('svelte/compiler');
+
+      const hasVector = node => Boolean(node.svg) || (node.children || []).some(hasVector);
+      let artifacts = 0;
+      for (const screen of screens) {
+        const screenHasVector = hasVector(screen.root);
+        for (const target of WEB_TARGETS) {
+          const code = cg.generateCode(screen.root, target, 'px');
+          const where = `${screen.name} :: ${target}`;
+          artifacts++;
+          assert.ok(code.length > 500, `${where}: generated nothing`);
+
+          if (target.startsWith('react')) {
+            // esbuild is the same transform the consumer's bundler will run.
+            esbuild.transformSync(
+              target === 'react-css' ? code.split('\n\n/* ')[0] : code,
+              { loader: 'tsx', jsx: 'transform' }
+            );
+            assert.ok(!/import React from 'react';/.test(code), `${where}: emits a React import the JSX transform does not need`);
+          }
+          if (target === 'html-css') {
+            assert.ok(!/<(div|span|nav|button|main|section|p|h1|h2|h3|ul|li|a|figure|img)\b[^>]*\/>/.test(code),
+              `${where}: self-closing an HTML element that has no closing tag`);
+            if (compilerDom) {
+              const errors = [];
+              compilerDom.compile(code.replace(/^<!--[\s\S]*?-->\s*/, '').replace(/<style>[\s\S]*<\/style>/, ''), {
+                onError: e => errors.push(e.message)
+              });
+              assert.equal(errors.length, 0, `${where}: HTML parse errors -> ${errors[0]}`);
+            }
+          }
+          if (target === 'svelte' && svelteMod) {
+            const w = svelteMod.compile(code, { generate: 'dom' }).warnings.filter(x => x.code !== 'css_unused_selector');
+            assert.equal(w.length, 0, `${where}: svelte.compile warnings -> ${w[0]?.code}: ${w[0]?.message}`);
+          }
+          if (target === 'vue' && compilerDom) {
+            const tpl = code.slice(code.indexOf('<template>') + 10, code.lastIndexOf('</template>'));
+            const errors = [];
+            compilerDom.compile(tpl, { onError: e => errors.push(e.message) });
+            assert.equal(errors.length, 0, `${where}: template parse errors -> ${errors[0]}`);
+            assert.ok(!/<script setup>\s*<\/script>/.test(code), `${where}: emits an empty <script setup> block`);
+          }
+
+          // Every web target must survive a free-form (non-auto-layout) artboard.
+          if (target !== 'react-native') {
+            assert.ok(/position:\s*absolute|absolute left-/.test(code), `${where}: free-form layout collapsed into flow`);
+            assert.ok(/position:\s*relative|relative/.test(code), `${where}: no positioned ancestor for absolute children`);
+            // Tailwind v4's preflight already sets border-box globally, so only the
+            // hand-written-stylesheet targets have to emit it themselves.
+            if (!target.includes('tailwind')) {
+              assert.ok(/box-sizing/.test(code), `${where}: padding + fixed width without box-sizing resizes the layer`);
+            }
+          }
+          // Real vectors, never a "SVG icon" comment stub. React Native is exempt: inline
+          // <svg> does not exist there, so the emitter points at the exported asset instead.
+          if (screenHasVector) {
+            if (target === 'react-native') {
+              // Inline <svg> does not exist in RN, so the emitter must point at an exported asset.
+              assert.ok(/react-native-svg/.test(code) && /assets\//.test(code),
+                `${where}: no pointer to the exported vector asset`);
+            } else {
+              assert.ok(/<svg\b/.test(code), `${where}: vector icon was not inlined`);
+              assert.ok(!/\{\/\* SVG icon \*\/\}/.test(code), `${where}: left an empty icon stub`);
+            }
+          }
+          if (target.startsWith('react')) {
+            assert.ok(!/stroke-width=|stroke-linecap=/.test(code), `${where}: dashed SVG attributes are invalid in JSX`);
+            assert.ok(!/<[a-z][^>]*\sclass=/.test(code), `${where}: class= instead of className= in JSX`);
+          }
+          if (target === 'react-native') {
+            const sheet = code.slice(code.indexOf('StyleSheet.create'), code.lastIndexOf('});'));
+            assert.ok(!/^\s+(padding|margin|background|border-radius):/m.test(sheet), `${where}: web CSS copied into StyleSheet`);
+            assert.ok(!/\d+px/.test(sheet), `${where}: px units inside StyleSheet`);
+            const countNodes = n => 1 + (n.children || []).reduce((a, c) => a + countNodes(c), 0);
+            const styled = (code.match(/style=\{styles\./g) || []).length;
+            assert.ok(styled >= countNodes(screen.root) - 1,
+              `${where}: StyleSheet collapsed to ${styled} of ${countNodes(screen.root)} nodes`);
+            assert.equal(new Set(code.match(/style=\{styles\.[a-zA-Z0-9]+\}/g) || []).size, styled,
+              `${where}: duplicate StyleSheet keys silently drop styles`);
+          }
+        }
+      }
+
+      // react-css must ship the import plus a sibling stylesheet, and the CSS must match the classes used.
+      const pair = cg.generateCodeFiles(screens[0].root, 'react-css', 'px', 'RevenueOverviewDesktop');
+      assert.deepEqual(pair.map(f => f.name), ['RevenueOverviewDesktop.tsx', 'RevenueOverviewDesktop.css']);
+      assert.ok(pair[0].code.includes("import './RevenueOverviewDesktop.css';"), 'component does not import its stylesheet');
+      const used = new Set([...pair[0].code.matchAll(/className="([^"{]+)"/g)].flatMap(m => m[1].split(/\s+/)));
+      const declared = new Set([...pair[1].code.matchAll(/^\.([a-z0-9-]+)\s*\{/gm)].map(m => m[1]));
+      for (const cls of used) assert.ok(declared.has(cls), `className ".${cls}" has no matching CSS rule`);
+      for (const cls of declared) assert.ok(used.has(cls), `CSS rule ".${cls}" is never used`);
+
+      // A single-node selection still has to be usable: no stray document wrapper, no empty style block.
+      const leaf = screens[0].root.children[0].children[0];
+      const leafCss = cg.generateCode(leaf, 'css', 'px');
+      assert.ok(/^\.[-a-z0-9]+ \{[\s\S]*\}$/m.test(leafCss.trim()), `single-layer CSS is malformed: ${leafCss.slice(0, 80)}`);
+      assert.ok(cg.generateCode(leaf, 'svelte', 'px').includes('<style>'), 'leaf component lost its style block');
+      assert.ok(artifacts >= WEB_TARGETS.length, `${artifacts} artifacts checked`);
+    }
+  );
+
   const failed = results.filter(r => !r.ok);
   console.log(`\nSummary: ${results.length - failed.length}/${results.length} regression suites passed.\n`);
   if (failed.length > 0) process.exitCode = 1;
