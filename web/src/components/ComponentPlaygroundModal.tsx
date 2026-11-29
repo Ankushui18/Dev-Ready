@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Code2, Columns2, Copy, Download, Eye, RotateCcw, ShieldCheck, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Code2, Columns2, Copy, Download, Eye, RotateCcw, ShieldCheck, X } from 'lucide-react';
 import type { CodeConnectEntry, CodeTarget, DevReadyBundle, InspectLayer, UnitMode } from '../types';
 import { generateCode } from '../lib/codegen';
 import {
@@ -13,6 +13,7 @@ import { ArtboardVectorView } from './ArtboardVectorView';
 
 type StageView = 'split' | 'live' | 'design';
 type EditorTab = 'html' | 'css' | 'target';
+type ZoomPreset = 'fit' | 0.5 | 0.75 | 1 | 1.5;
 
 interface ComponentPlaygroundModalProps {
   bundle: DevReadyBundle;
@@ -38,19 +39,47 @@ export const ComponentPlaygroundModal: React.FC<ComponentPlaygroundModalProps> =
   onNotify
 }) => {
   const modalRef = useRef<HTMLDivElement>(null);
+  const stageGridRef = useRef<HTMLDivElement>(null);
   useFocusTrap(modalRef, onClose);
 
   const [stageView, setStageView] = useState<StageView>('split');
   const [editorTab, setEditorTab] = useState<EditorTab>('html');
+  const [codeCollapsed, setCodeCollapsed] = useState<boolean>(false);
   const [state, setState] = useState<PreviewInteractiveState>('default');
   const [mode, setMode] = useState<string>(initialMode || bundle.tokenModes?.[0] || '');
   const [surface, setSurface] = useState<PreviewStageSurface>('dark');
-  const [scale, setScale] = useState<number>(() => {
-    if (layer.width <= 180 && layer.height <= 120) return 1.5;
-    if (layer.width > 420 || layer.height > 260) return 0.75;
-    return 1;
-  });
+  const [zoomPreset, setZoomPreset] = useState<ZoomPreset>('fit');
+  const [stageBox, setStageBox] = useState<{ width: number; height: number }>({ width: 960, height: 480 });
   const [copied, setCopied] = useState(false);
+
+  // Measure the live preview grid so "Fit" always displays the entire screen without clipping top/bottom
+  useEffect(() => {
+    const el = stageGridRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const update = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setStageBox({ width: rect.width, height: rect.height });
+      }
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [stageView, codeCollapsed]);
+
+  const effectiveScale = useMemo(() => {
+    if (zoomPreset !== 'fit') return zoomPreset;
+    const paneW = stageView === 'split' ? stageBox.width / 2 : stageBox.width;
+    const paneH = stageBox.height;
+    const availW = Math.max(120, paneW - 52);
+    const availH = Math.max(140, paneH - 74);
+    const raw = Math.min(availW / Math.max(1, layer.width), availH / Math.max(1, layer.height));
+    // Upscale tiny components slightly (up to 1.5x) and scale tall screens down cleanly so the full frame fits
+    const cap = layer.width <= 180 && layer.height <= 120 ? 1.5 : 1;
+    const clamped = Math.max(0.18, Math.min(cap, raw));
+    return Math.round(clamped * 1000) / 1000;
+  }, [zoomPreset, stageView, stageBox, layer.width, layer.height]);
 
   // Generate editable HTML + CSS from the selected Figma layer subtree
   const initialLive = useMemo(
@@ -96,9 +125,11 @@ export const ComponentPlaygroundModal: React.FC<ComponentPlaygroundModalProps> =
         css: liveCss,
         state,
         surface,
-        scale
+        scale: effectiveScale,
+        width: layer.width,
+        height: layer.height
       }),
-    [liveHtml, liveCss, state, surface, scale]
+    [liveHtml, liveCss, state, surface, effectiveScale, layer.width, layer.height]
   );
 
   const handleReset = () => {
@@ -195,25 +226,27 @@ export const ComponentPlaygroundModal: React.FC<ComponentPlaygroundModalProps> =
         </div>
 
         {/* Stage: Design <-> Sandboxed Live Rendered Code */}
-        <div className={`pg-stage-grid view-${stageView}`}>
+        <div ref={stageGridRef} className={`pg-stage-grid view-${stageView}`}>
           {(stageView === 'split' || stageView === 'design') && (
-            <div className={`pg-stage surf-${surface}`}>
+            <div className={`pg-stage pg-design-stage surf-${surface}`}>
               <span className="pg-pane-tag">Figma Design</span>
-              <div
-                className={`pg-comp-wrap state-${state}`}
-                style={{
-                  width: layer.width * scale,
-                  height: layer.height * scale
-                }}
-              >
-                <ArtboardVectorView
-                  bundle={isolatedBundle}
-                  scale={scale}
-                  activeMode={mode || undefined}
-                />
+              <div className="pg-stage-scroll">
+                <div
+                  className={`pg-comp-wrap state-${state}`}
+                  style={{
+                    width: Math.ceil(layer.width * effectiveScale),
+                    height: Math.ceil(layer.height * effectiveScale)
+                  }}
+                >
+                  <ArtboardVectorView
+                    bundle={isolatedBundle}
+                    scale={effectiveScale}
+                    activeMode={mode || undefined}
+                  />
+                </div>
               </div>
               <span className="pg-dim-badge mono">
-                {Math.round(layer.width)} × {Math.round(layer.height)} · {state}
+                {Math.round(layer.width)} × {Math.round(layer.height)} · {Math.round(effectiveScale * 100)}% · {state}
               </span>
             </div>
           )}
@@ -265,10 +298,16 @@ export const ComponentPlaygroundModal: React.FC<ComponentPlaygroundModalProps> =
                   </button>
                 ))}
               </div>
-              <div className="seg-inline">
-                {[0.75, 1, 1.5, 2].map(sc => (
-                  <button key={sc} type="button" className={scale === sc ? 'active' : ''} onClick={() => setScale(sc)}>
-                    {sc}×
+              <div className="seg-inline" role="group" aria-label="Preview zoom">
+                {(['fit', 0.5, 0.75, 1, 1.5] as ZoomPreset[]).map(sc => (
+                  <button
+                    key={String(sc)}
+                    type="button"
+                    className={zoomPreset === sc ? 'active' : ''}
+                    onClick={() => setZoomPreset(sc)}
+                    title={sc === 'fit' ? 'Auto-fit full frame in viewport' : `Zoom to ${sc}×`}
+                  >
+                    {sc === 'fit' ? 'Fit' : `${sc}×`}
                   </button>
                 ))}
               </div>
@@ -277,7 +316,7 @@ export const ComponentPlaygroundModal: React.FC<ComponentPlaygroundModalProps> =
         </div>
 
         {/* Live Editable HTML / CSS / Target Code */}
-        <div className="pg-editor-wrap">
+        <div className={`pg-editor-wrap${codeCollapsed ? ' is-collapsed' : ''}`}>
           <div className="pg-editor-bar">
             <div className="seg-inline" role="tablist" aria-label="Live code editor tabs">
               <button
@@ -285,7 +324,10 @@ export const ComponentPlaygroundModal: React.FC<ComponentPlaygroundModalProps> =
                 role="tab"
                 aria-selected={editorTab === 'html'}
                 className={editorTab === 'html' ? 'active' : ''}
-                onClick={() => setEditorTab('html')}
+                onClick={() => {
+                  setEditorTab('html');
+                  setCodeCollapsed(false);
+                }}
               >
                 HTML (Live)
               </button>
@@ -294,7 +336,10 @@ export const ComponentPlaygroundModal: React.FC<ComponentPlaygroundModalProps> =
                 role="tab"
                 aria-selected={editorTab === 'css'}
                 className={editorTab === 'css' ? 'active' : ''}
-                onClick={() => setEditorTab('css')}
+                onClick={() => {
+                  setEditorTab('css');
+                  setCodeCollapsed(false);
+                }}
               >
                 CSS (Live)
               </button>
@@ -303,12 +348,24 @@ export const ComponentPlaygroundModal: React.FC<ComponentPlaygroundModalProps> =
                 role="tab"
                 aria-selected={editorTab === 'target'}
                 className={editorTab === 'target' ? 'active' : ''}
-                onClick={() => setEditorTab('target')}
+                onClick={() => {
+                  setEditorTab('target');
+                  setCodeCollapsed(false);
+                }}
               >
                 {connectedEntry ? 'Code Connect' : codeTarget}
               </button>
             </div>
             <div className="pg-editor-actions">
+              <button
+                type="button"
+                className="fig-btn-ghost pg-mini-btn"
+                onClick={() => setCodeCollapsed(c => !c)}
+                title={codeCollapsed ? 'Expand code editor' : 'Collapse code editor for larger full preview'}
+              >
+                {codeCollapsed ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                <span>{codeCollapsed ? 'Code' : 'Hide'}</span>
+              </button>
               {isDirty && (
                 <button type="button" className="fig-btn-ghost pg-mini-btn" onClick={handleReset} title="Reset edits">
                   <RotateCcw size={11} />
@@ -326,30 +383,32 @@ export const ComponentPlaygroundModal: React.FC<ComponentPlaygroundModalProps> =
             </div>
           </div>
 
-          {editorTab === 'html' ? (
-            <textarea
-              className="pg-editor-textarea mono"
-              value={liveHtml}
-              onChange={e => {
-                setLiveHtml(e.target.value);
-                setIsDirty(true);
-              }}
-              spellCheck={false}
-              aria-label="Editable live HTML"
-            />
-          ) : editorTab === 'css' ? (
-            <textarea
-              className="pg-editor-textarea mono"
-              value={liveCss}
-              onChange={e => {
-                setLiveCss(e.target.value);
-                setIsDirty(true);
-              }}
-              spellCheck={false}
-              aria-label="Editable live CSS"
-            />
-          ) : (
-            <pre className="pg-editor-pre mono">{targetSnippet}</pre>
+          {!codeCollapsed && (
+            editorTab === 'html' ? (
+              <textarea
+                className="pg-editor-textarea mono"
+                value={liveHtml}
+                onChange={e => {
+                  setLiveHtml(e.target.value);
+                  setIsDirty(true);
+                }}
+                spellCheck={false}
+                aria-label="Editable live HTML"
+              />
+            ) : editorTab === 'css' ? (
+              <textarea
+                className="pg-editor-textarea mono"
+                value={liveCss}
+                onChange={e => {
+                  setLiveCss(e.target.value);
+                  setIsDirty(true);
+                }}
+                spellCheck={false}
+                aria-label="Editable live CSS"
+              />
+            ) : (
+              <pre className="pg-editor-pre mono">{targetSnippet}</pre>
+            )
           )}
         </div>
       </div>

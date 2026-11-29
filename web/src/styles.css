@@ -2384,6 +2384,8 @@ button {
 
 .pg-comp-wrap {
   position: relative;
+  margin: auto;
+  flex-shrink: 0;
   border-radius: 10px;
   transition: transform 0.14s, filter 0.14s, box-shadow 0.14s, opacity 0.14s;
 }
@@ -2420,10 +2422,11 @@ button {
 }
 
 .pg-controls {
-  padding: 12px 16px;
+  flex-shrink: 0;
+  padding: 10px 16px;
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 8px;
 }
 .pg-ctrl-row {
   display: flex;
@@ -8764,9 +8767,10 @@ button:focus-visible,
 }
 
 .fig-modal.pg-modal.pg-modal-live {
-  max-width: 880px;
-  width: min(94vw, 880px);
-  max-height: 90vh;
+  max-width: 1100px;
+  width: min(96vw, 1100px);
+  height: min(92vh, 880px);
+  max-height: 92vh;
   display: flex;
   flex-direction: column;
 }
@@ -8808,9 +8812,13 @@ button:focus-visible,
 }
 
 .pg-stage-grid {
+  flex: 1 1 auto;
+  min-height: 320px;
   display: grid;
   grid-template-columns: 1fr;
+  grid-template-rows: minmax(0, 1fr);
   border-bottom: 1px solid var(--border);
+  overflow: hidden;
 }
 .pg-stage-grid.view-split {
   grid-template-columns: 1fr 1fr;
@@ -8820,18 +8828,32 @@ button:focus-visible,
 }
 .pg-stage-grid .pg-stage {
   border-bottom: none;
-  min-height: 245px;
-  max-height: 310px;
+  min-height: 0;
+  height: 100%;
+  padding: 0;
+  overflow: hidden;
+}
+
+.pg-design-stage {
+  display: block;
+}
+.pg-stage-scroll {
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  display: flex;
+  padding: 36px 24px 32px;
 }
 
 .pg-live-stage {
   padding: 0;
   overflow: hidden;
+  display: block;
 }
 .pg-live-iframe {
   width: 100%;
   height: 100%;
-  min-height: 245px;
+  min-height: 0;
   border: 0;
   display: block;
 }
@@ -8855,10 +8877,14 @@ button:focus-visible,
 }
 
 .pg-editor-wrap {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   border-top: 1px solid var(--border);
   background: var(--bg-surface-2);
+}
+.pg-editor-wrap.is-collapsed .pg-editor-bar {
+  border-bottom: none;
 }
 .pg-editor-bar {
   display: flex;
@@ -8883,7 +8909,7 @@ button:focus-visible,
 .pg-editor-textarea,
 .pg-editor-pre {
   width: 100%;
-  height: 155px;
+  height: 145px;
   margin: 0;
   padding: 10px 14px;
   border: 0;
@@ -8903,6 +8929,7 @@ button:focus-visible,
 @media (max-width: 720px) {
   .pg-stage-grid.view-split {
     grid-template-columns: 1fr;
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
   }
   .pg-stage-grid.view-split .pg-stage:first-child {
     border-right: none;
