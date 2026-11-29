@@ -40,24 +40,61 @@ function toKebab(name: string): string {
   return /^[0-9]/.test(base) ? `l-${base}` : base;
 }
 
+/** Hard ceiling on how many layers one generation may walk, mirroring the plugin's `maxNodes`. */
+export const MAX_CODEGEN_NODES = 600;
+
+/**
+ * One shared node budget for every walk below. Without it a huge selection would be cut off
+ * silently (the old per-parent `slice(0, 24)`) and markup, CSS and class names would disagree
+ * about which nodes exist. `keep` is pre-order, so the emitter drops the deepest leftovers first.
+ */
+export function planNodeBudget(root: InspectLayer, max = MAX_CODEGEN_NODES): { keep: Set<string>; total: number; dropped: number } {
+  const keep = new Set<string>();
+  let total = 0;
+  const walk = (layer: InspectLayer, path: string) => {
+    total++;
+    if (keep.size < max) keep.add(path);
+    layer.children?.forEach((c, i) => walk(c, `${path}/${i}`));
+  };
+  walk(root, '0');
+  return { keep, total, dropped: total - keep.size };
+}
+
+/** The comment every target carries when the budget actually cut layers, so gaps are never silent. */
+function truncationNote(dropped: number, total: number): string {
+  if (dropped <= 0) return '';
+  return `/* Note: this selection has ${total} layers; ${dropped} were left out to stay under the ${MAX_CODEGEN_NODES}-layer limit. Select a smaller frame for complete code. */\n`;
+}
+
+/** Children of `layer` that survived the shared budget, in canvas order. */
+function keptChildren(layer: InspectLayer, path: string, keep?: Set<string>): InspectLayer[] {
+  const kids = layer.children || [];
+  if (!keep) return kids;
+  return kids.filter((_, i) => keep.has(`${path}/${i}`));
+}
+
 /**
  * Walks the subtree once (same pre-order + child cap as every emitter below) and assigns each
  * node a collision-free class name. Sharing one pass guarantees the markup and the stylesheet
  * always agree — duplicated sibling names used to produce `.container-2` rules with no element.
  */
-function assignClassNames(root: InspectLayer): Map<string, string> {
+function assignClassNames(root: InspectLayer, keep?: Set<string>): Map<string, string> {
   const classes = new Map<string, string>();
   const seen = new Set<string>();
-  const walk = (layer: InspectLayer, path: string) => {
+  // BEM-style block prefix: a generated screen is dropped into an app that may already own a
+  // global `.sidebar` or `.card`, and an unscoped rule would style both.
+  const block = toKebab(root.componentName || root.name);
+  const walk = (layer: InspectLayer, path: string, isRoot: boolean) => {
     const base = toKebab(layer.name);
-    let cls = base;
+    const prefixed = isRoot || !base ? base : `${block}__${base}`;
+    let cls = prefixed;
     let n = 2;
-    while (seen.has(cls)) cls = `${base}-${n++}`;
+    while (seen.has(cls)) cls = `${prefixed}-${n++}`;
     seen.add(cls);
     classes.set(path, cls);
-    layer.children?.slice(0, 24).forEach((c, i) => walk(c, `${path}/${i}`));
+    keptChildren(layer, path, keep).forEach((c, i) => walk(c, `${path}/${i}`, false));
   };
-  walk(root, '0');
+  walk(root, '0', true);
   return classes;
 }
 
@@ -181,7 +218,19 @@ export function scopedComponentReset(rootClass: string): string {
   ].join('\n');
 }
 
-function primaryFillCss(layer: InspectLayer): string | null {
+/**
+ * Wraps a literal value in its design-token reference when the layer carries one, keeping the
+ * design's own colour as the fallback: `var(--color-surface, #FFFFFF)`. A consumer that defines
+ * the token (their theme, our `tokens/tokens.css`) re-skins the component; one that does not still
+ * renders the exact artwork. Plain literals would throw the theme away for good.
+ */
+function withToken(value: string, token?: string): string {
+  if (!token) return value;
+  const name = token.startsWith('--') ? token : `--${token}`;
+  return `var(${name}, ${value})`;
+}
+
+function primaryFillCss(layer: InspectLayer, useTokens = false): string | null {
   const f = layer.fills?.[0];
   if (!f) return null;
   if (f.type === 'LINEAR_GRADIENT' && f.gradient) return f.gradient;
@@ -192,10 +241,10 @@ function primaryFillCss(layer: InspectLayer): string | null {
         const r = parseInt(hex.slice(0, 2), 16);
         const g = parseInt(hex.slice(2, 4), 16);
         const b = parseInt(hex.slice(4, 6), 16);
-        return `rgba(${r}, ${g}, ${b}, ${Math.round(f.opacity * 100) / 100})`;
+        return withToken(`rgba(${r}, ${g}, ${b}, ${Math.round(f.opacity * 100) / 100})`, useTokens ? f.token : undefined);
       }
     }
-    return f.color;
+    return withToken(f.color, useTokens ? f.token : undefined);
   }
   return null;
 }
@@ -276,7 +325,7 @@ export function layerToCssMap(
     if (hasAbsoluteChildren(layer)) props.push(['position', 'relative']);
   }
 
-  const fill = primaryFillCss(layer);
+  const fill = primaryFillCss(layer, true);
   if (fill) {
     if (layer.type === 'TEXT') props.push(['color', fill]);
     else if (fill.startsWith('linear-gradient')) props.push(['background', fill]);
@@ -293,13 +342,16 @@ export function layerToCssMap(
     // A vector layer's strokes live inside its exported SVG — painting a CSS box border around it
     // draws a rectangle hugging the icon (the Design pane never shows that).
     const s = layer.strokes[0];
-    props.push(['border', `${formatUnit(s.width, unit)} ${s.dash ? 'dashed' : 'solid'} ${s.color}`]);
+    props.push([
+      'border',
+      `${formatUnit(s.width, unit)} ${s.dash ? 'dashed' : 'solid'} ${withToken(s.color, s.token)}`
+    ]);
   }
 
   if (layer.type === 'ELLIPSE' && layer.radius === undefined) {
     props.push(['border-radius', '50%']);
   } else if (layer.radius !== undefined && layer.radius !== 0) {
-    props.push(['border-radius', formatRadius(layer.radius, unit)]);
+    props.push(['border-radius', withToken(formatRadius(layer.radius, unit), layer.radiusToken)]);
   }
 
   if (layer.opacity !== undefined && layer.opacity < 0.99) {
@@ -353,6 +405,22 @@ function pxToTwSpacing(px: number): string {
   };
   return map[Math.round(px)] ?? `[${Math.round(px)}px]`;
 }
+
+/** `--color-surface` / `color-surface` both normalise to the CSS custom property name. */
+function normToken(token: string): string {
+  return token.startsWith('--') ? token : `--${token}`;
+}
+
+/**
+ * A utility that reads the app's design token and falls back to the design's own value, so a
+ * generated class is theme-aware in a tokenised project and still exact in an empty one.
+ * `text-`/`border-` need the explicit `color:` hint or Tailwind cannot tell them from a size/width.
+ */
+function twVarUtility(token: string, fallback: string, prefix: 'bg' | 'text' | 'border'): string {
+  const v = `var(${normToken(token)},${fallback})`;
+  return prefix === 'bg' ? `bg-[${v}]` : `${prefix}-[color:${v}]`;
+}
+
 
 function twColorToken(hex: string, prefix: 'bg' | 'text' | 'border', opacity?: number): string {
   const norm = hex.trim().toUpperCase();
@@ -450,7 +518,11 @@ export function layerToTailwind(
 
   const fill = layer.fills?.[0];
   if (fill?.type === 'SOLID' && fill.color) {
-    cls.push(twColorToken(fill.color, layer.type === 'TEXT' ? 'text' : 'bg', fill.opacity));
+    const themed =
+      fill.token && (fill.opacity === undefined || fill.opacity >= 0.99)
+        ? twVarUtility(fill.token, fill.color, layer.type === 'TEXT' ? 'text' : 'bg')
+        : null;
+    cls.push(themed || twColorToken(fill.color, layer.type === 'TEXT' ? 'text' : 'bg', fill.opacity));
   } else if (fill?.type === 'LINEAR_GRADIENT' && fill.gradient) {
     cls.push(`bg-[${fill.gradient.replace(/\s+/g, '_')}]`);
   }
@@ -460,12 +532,14 @@ export function layerToTailwind(
     const s = layer.strokes[0];
     cls.push(s.width === 1 ? 'border' : `border-[${s.width}px]`);
     if (s.dash) cls.push('border-dashed');
-    cls.push(twColorToken(s.color, 'border'));
+    cls.push(s.token ? twVarUtility(s.token, s.color, 'border') : twColorToken(s.color, 'border'));
   }
 
   if (layer.type === 'ELLIPSE' && layer.radius === undefined) {
     cls.push('rounded-full');
   } else if (typeof layer.radius === 'number' && layer.radius > 0) {
+    // No `rounded-[var(--token,12px)]`: Tailwind's rounded namespace rejects a var-with-fallback
+    // arbitrary value (verified against the v4 CLI), so the literal radius is what compiles.
     cls.push(twRadius(layer.radius));
   } else if (Array.isArray(layer.radius) && layer.radius.some(v => v > 0)) {
     const [tl, tr, br, bl] = layer.radius;
@@ -535,13 +609,15 @@ const NUMERIC_TEXT_RE = /^[+\-−€$£¥₹]?\s?[\d.,\s]+\s?(%|x|k|m|bn)?$/i;
  * every ≥20px text to a heading (the old rule) produced screens with four `<h2>`s and turned KPI
  * numbers into headings, which reads as garbage to a screen reader and to a search crawler.
  */
-function assignSemanticTags(root: InspectLayer, rootWidth: number): Map<string, string> {
+function assignSemanticTags(root: InspectLayer, rootWidth: number, keep?: Set<string>): Map<string, string> {
   const tags = new Map<string, string>();
   let usedTitle = false;
 
   const walk = (layer: InspectLayer, path: string, parent: InspectLayer | null) => {
     if (layer.type !== 'TEXT') {
-      tags.set(path, semanticTag(layer));
+      const tag = semanticTag(layer);
+      // A wide top-level frame is the document's main region, like the plugin's root <main>.
+      tags.set(path, path === '0' && tag === 'div' && rootWidth >= 900 ? 'main' : tag);
     } else {
       const text = (layer.text || '').trim();
       const words = text.split(/\s+/).filter(Boolean);
@@ -556,17 +632,17 @@ function assignSemanticTags(root: InspectLayer, rootWidth: number): Map<string, 
       const maxSize = siblings.reduce((m, c) => Math.max(m, c.typography?.fontSize || 14), 0);
       const isLead = siblings[0]?.id === layer.id && size === maxSize && size >= 18;
 
-      let tag = 'span';
-      if (!inlineHost && !NUMERIC_TEXT_RE.test(text)) {
-        if (isLead && words.length <= 10 && !usedTitle) {
-          usedTitle = true;
-          tag = rootWidth >= 900 ? 'h1' : 'h2';
-        } else if (size >= 20) tag = 'h3';
-        else if (words.length > 12 || text.length > 55) tag = 'p';
-      }
+      // A text layer is a block on the canvas, so it gets a block element; only runs inside a
+      // control stay inline (and a numeric readout is a value, not copy).
+      let tag = 'p';
+      if (inlineHost || NUMERIC_TEXT_RE.test(text)) tag = 'span';
+      else if (isLead && words.length <= 10 && !usedTitle) {
+        usedTitle = true;
+        tag = rootWidth >= 900 ? 'h1' : 'h2';
+      } else if (size >= 20) tag = 'h3';
       tags.set(path, tag);
     }
-    layer.children?.slice(0, 24).forEach((c, i) => walk(c, `${path}/${i}`, layer));
+    keptChildren(layer, path, keep).forEach((c, i) => walk(c, `${path}/${i}`, layer));
   };
 
   walk(root, '0', null);
@@ -581,6 +657,8 @@ interface TreeOpts {
   classes?: Map<string, string>;
   /** One semantic tag per node path, see assignSemanticTags(). */
   tags?: Map<string, string>;
+  /** Nodes that survived planNodeBudget(); everything else is dropped from markup and CSS alike. */
+  keep?: Set<string>;
   /** Skip per-rule box-sizing because the stylesheet carries a scoped reset instead. */
   skipBoxSizing?: boolean;
 }
@@ -616,7 +694,7 @@ function renderTree(
     return `${indent}<${tag} ${attr} role="img" ${label}>\n${indent}  ${inline}\n${indent}</${tag}>`;
   }
 
-  const kids = (layer.children || []).slice(0, 24);
+  const kids = keptChildren(layer, path, opts.keep);
   if (kids.length === 0) {
     // `<div />` is only valid in JSX: HTML5 has no self-closing syntax for non-void elements, so a
     // pasted component would keep the element open and swallow every sibling after it.
@@ -627,6 +705,27 @@ function renderTree(
     .map((c, i) => renderTree(c, opts, depth + 1, `${path}/${i}`, layer))
     .join('\n');
   return `${indent}<${tag}${typeAttr} ${attr}>\n${inner}\n${indent}</${tag}>`;
+}
+
+/**
+ * A generated page has to load the typefaces the design uses, or every `<p>` silently drops to the
+ * browser default — the Arial-fallback bug the Live Preview already fixed. Component targets get a
+ * comment instead, because an `@import` inside a component stylesheet is a render-blocking request.
+ */
+function fontLinksFor(layer: InspectLayer): string {
+  const href = buildGoogleFontsHref(layer, [], true);
+  if (!href) return '';
+  return (
+    `  <link rel="preconnect" href="https://fonts.googleapis.com" />\n` +
+    `  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />\n` +
+    `  <link href="${href}" rel="stylesheet" />\n`
+  );
+}
+
+function fontNoteFor(layer: InspectLayer): string {
+  const href = buildGoogleFontsHref(layer, [], true);
+  if (!href) return '';
+  return `/* Fonts used below: add <link href="${href}" rel="stylesheet"> to your app, or self-host the faces — without it the text falls back to the system font. */\n`;
 }
 
 /** Resolves the class name assigned to a node by the shared assignClassNames() pass. */
@@ -640,6 +739,7 @@ function collectCssRules(
     unit: UnitMode;
     classes: Map<string, string>;
     tags?: Map<string, string>;
+    keep?: Set<string>;
     skipBoxSizing?: boolean;
     uaReset?: boolean;
   },
@@ -658,7 +758,7 @@ function collectCssRules(
     .map(([k, v]) => `  ${k}: ${v};`)
     .join('\n');
   out.push(`.${cls} {\n${props}\n}`);
-  layer.children?.slice(0, 24).forEach((c, i) => collectCssRules(c, opts, out, `${path}/${i}`, layer));
+  keptChildren(layer, path, opts.keep).forEach((c, i) => collectCssRules(c, opts, out, `${path}/${i}`, layer));
 }
 
 /** Builds the markup + stylesheet pair for every CSS-class code target in one shared pass. */
@@ -667,28 +767,38 @@ function renderMarkupWithCss(
   unit: UnitMode,
   indentDepth: number,
   mode: 'jsx' | 'html',
-  scopedReset = false
+  scopedReset = false,
+  keep?: Set<string>
 ): { markup: string; css: string; rootClass: string } {
-  const classes = assignClassNames(layer);
-  const tags = assignSemanticTags(layer, layer.width);
+  const classes = assignClassNames(layer, keep);
+  const tags = assignSemanticTags(layer, layer.width, keep);
   const rootClass = classes.get('0') ?? toKebab(layer.name);
   // Only a plain HTML document gets the global reset: component SFCs scope their styles, so
   // `.root *` selectors never match and Vue/Svelte report them as dead CSS. Those targets fix UA
   // defaults node by node instead.
   const cssRules: string[] = [];
-  collectCssRules(layer, { unit, classes, tags, skipBoxSizing: scopedReset, uaReset: !scopedReset }, cssRules);
+  collectCssRules(
+    layer,
+    { unit, classes, tags, keep, skipBoxSizing: scopedReset, uaReset: !scopedReset },
+    cssRules
+  );
   return {
-    markup: renderTree(layer, { mode, useTw: false, unit, classes, tags }, indentDepth, '0', null),
+    markup: renderTree(layer, { mode, useTw: false, unit, classes, tags, keep }, indentDepth, '0', null),
+    // A standalone page loads its fonts; a component cannot, so its stylesheet says what to add.
     css: scopedReset
       ? [scopedComponentReset(rootClass), cssRules.join('\n\n')].join('\n\n')
-      : cssRules.join('\n\n'),
+      : [fontNoteFor(layer).trim(), cssRules.join('\n\n')].filter(Boolean).join('\n\n'),
     rootClass
   };
 }
 
 /** JSX (React) tree for the Tailwind / React+CSS targets. */
-function jsxTree(layer: InspectLayer, unit: UnitMode, useTw: boolean, depth: number): string {
-  return renderTree(layer, { mode: 'jsx', useTw, unit, tags: assignSemanticTags(layer, layer.width) }, depth);
+function jsxTree(layer: InspectLayer, unit: UnitMode, useTw: boolean, depth: number, keep?: Set<string>): string {
+  return renderTree(
+    layer,
+    { mode: 'jsx', useTw, unit, tags: assignSemanticTags(layer, layer.width, keep), keep },
+    depth
+  );
 }
 
 function reactCssComponent(compName: string, markup: string): string {
@@ -712,27 +822,37 @@ export function generateCodeFiles(
   componentName?: string
 ): GeneratedCodeFile[] {
   const compName = componentName || toPascal(layer.componentName || layer.name);
+  const budget = planNodeBudget(layer);
+  const note = truncationNote(budget.dropped, budget.total);
   if (target === 'react-css') {
-    const { markup, css } = renderMarkupWithCss(layer, unit, 2, 'jsx', false);
+    const { markup, css } = renderMarkupWithCss(layer, unit, 2, 'jsx', false, budget.keep);
     return [
-      { name: `${compName}.tsx`, code: `${reactCssComponent(compName, markup)}\n` },
+      { name: `${compName}.tsx`, code: `${note}${reactCssComponent(compName, markup)}\n` },
       { name: `${compName}.css`, code: `${css}\n` }
     ];
   }
   if (target === 'react-native') {
-    return [{ name: `${compName}.tsx`, code: buildReactNative(layer, compName) }];
+    return [{ name: `${compName}.tsx`, code: `${note}${buildReactNative(layer, compName, budget.keep)}` }];
   }
   if (target === 'html-css') {
-    const { markup, css } = renderMarkupWithCss(layer, unit, 0, 'html', true);
+    const { markup, css } = renderMarkupWithCss(layer, unit, 0, 'html', true, budget.keep);
     return [
       {
         name: 'index.html',
-        code: `<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta charset="UTF-8" />\n  <meta name="viewport" content="width=device-width, initial-scale=1.0" />\n  <title>${escapeHtml(layer.name)}</title>\n  <link rel="stylesheet" href="styles.css" />\n</head>\n<body>\n${markup}\n</body>\n</html>\n`
+        // The truncation note goes inside <body>: a comment before <!DOCTYPE> would push older
+        // engines into quirks mode and change the very measurements the page is meant to prove.
+        code: `<!DOCTYPE html>\n<html lang="en">\n<head>\n  <meta charset="UTF-8" />\n  <meta name="viewport" content="width=device-width, initial-scale=1.0" />\n  <title>${escapeHtml(layer.name)}</title>\n${fontLinksFor(layer)}  <link rel="stylesheet" href="styles.css" />\n</head>\n<body>\n${note ? `<!-- ${note.replace(/\/\* Note: | \*\/[\n]?/g, '').trim()} -->\n` : ''}${markup}\n</body>\n</html>\n`
       },
       { name: 'styles.css', code: `${css}\n` }
     ];
   }
-  return [{ name: `${compName}.${CODE_TARGETS.find(t => t.id === target)?.ext || 'txt'}`, code: generateCode(layer, target, unit) }];
+  // generateCode already prefixes the truncation note for these targets.
+  return [
+    {
+      name: `${compName}.${CODE_TARGETS.find(t => t.id === target)?.ext || 'txt'}`,
+      code: generateCode(layer, target, unit)
+    }
+  ];
 }
 
 function rnCamel(name: string): string {
@@ -799,7 +919,7 @@ function layerToReactNativeStyle(layer: InspectLayer, parent: InspectLayer | nul
 }
 
 /** One StyleSheet key per node, assigned by the same shared walk the JSX uses. */
-function assignReactNativeKeys(root: InspectLayer): Map<string, string> {
+function assignReactNativeKeys(root: InspectLayer, keep?: Set<string>): Map<string, string> {
   const keys = new Map<string, string>();
   const seen = new Set<string>();
   const walk = (layer: InspectLayer, path: string) => {
@@ -809,7 +929,7 @@ function assignReactNativeKeys(root: InspectLayer): Map<string, string> {
     while (seen.has(key)) key = `${base}${n++}`;
     seen.add(key);
     keys.set(path, key);
-    layer.children?.slice(0, 24).forEach((c, i) => walk(c, `${path}/${i}`));
+    keptChildren(layer, path, keep).forEach((c, i) => walk(c, `${path}/${i}`));
   };
   walk(root, '0');
   return keys;
@@ -819,7 +939,8 @@ function renderReactNativeTree(
   layer: InspectLayer,
   keys: Map<string, string>,
   depth: number,
-  path = '0'
+  path = '0',
+  opts: { keep?: Set<string> } = {}
 ): string {
   const indent = '  '.repeat(depth);
   const styleAttr = ` style={styles.${keys.get(path)}}`;
@@ -829,10 +950,10 @@ function renderReactNativeTree(
   if (layer.svg) {
     return `${indent}<View${styleAttr}>{/* SVG icon: ${layer.name} — export it from the Assets tab to assets/icons/, then render it with react-native-svg */}</View>`;
   }
-  const kids = (layer.children || []).slice(0, 24);
+  const kids = keptChildren(layer, path, opts.keep);
   if (kids.length === 0) return `${indent}<View${styleAttr} />`;
   const inner = kids
-    .map((c, i) => renderReactNativeTree(c, keys, depth + 1, `${path}/${i}`))
+    .map((c, i) => renderReactNativeTree(c, keys, depth + 1, `${path}/${i}`, opts))
     .join('\n');
   return `${indent}<View${styleAttr}>\n${inner}\n${indent}</View>`;
 }
@@ -842,19 +963,20 @@ function collectReactNativeStyles(
   unitless: Map<string, string>,
   out: string[],
   path = '0',
-  parent: InspectLayer | null = null
+  parent: InspectLayer | null = null,
+  opts: { keep?: Set<string> } = {}
 ) {
   const props = layerToReactNativeStyle(layer, parent)
     .map(([k, v]) => `  ${k}: ${v},`)
     .join('\n');
   out.push(`  ${unitless.get(path)}: {\n${props}\n  },`);
-  layer.children?.slice(0, 24).forEach((c, i) => collectReactNativeStyles(c, unitless, out, `${path}/${i}`, layer));
+  keptChildren(layer, path, opts.keep).forEach((c, i) => collectReactNativeStyles(c, unitless, out, `${path}/${i}`, layer));
 }
 
-function buildReactNative(layer: InspectLayer, compName: string): string {
-  const keys = assignReactNativeKeys(layer);
+function buildReactNative(layer: InspectLayer, compName: string, keep?: Set<string>): string {
+  const keys = assignReactNativeKeys(layer, keep);
   const styleDefs: string[] = [];
-  collectReactNativeStyles(layer, keys, styleDefs);
+  collectReactNativeStyles(layer, keys, styleDefs, '0', null, { keep });
   return `import { View, Text, StyleSheet } from 'react-native';\n\nexport function ${compName}() {\n  return (\n${renderReactNativeTree(layer, keys, 2)}\n  );\n}\n\nconst styles = StyleSheet.create({\n${styleDefs.join('\n')}\n});\n`;
 }
 
@@ -867,7 +989,7 @@ function hexToSwiftColor(hex: string): string {
   return `Color(red: ${r}, green: ${g}, blue: ${b})`;
 }
 
-function renderSwiftUI(layer: InspectLayer, depth: number): string {
+function renderSwiftUI(layer: InspectLayer, depth: number, keep?: Set<string>, path = '0'): string {
   const ind = '  '.repeat(depth);
   if (layer.type === 'TEXT') {
     const t = layer.typography;
@@ -879,7 +1001,9 @@ function renderSwiftUI(layer: InspectLayer, depth: number): string {
   }
   const stack = layer.autoLayout?.direction === 'HORIZONTAL' ? 'HStack' : 'VStack';
   const gap = layer.autoLayout?.gap ?? 0;
-  const kids = (layer.children || []).slice(0, 14).map(c => renderSwiftUI(c, depth + 1)).join('\n');
+  const kids = keptChildren(layer, path, keep)
+    .map((c, i) => renderSwiftUI(c, depth + 1, keep, `${path}/${i}`))
+    .join('\n');
   const mods: string[] = [];
   if (layer.autoLayout?.paddingTop) mods.push(`${ind}.padding(.horizontal, ${layer.autoLayout.paddingLeft}).padding(.vertical, ${layer.autoLayout.paddingTop})`);
   if (layer.fills?.[0]?.color) mods.push(`${ind}.background(${hexToSwiftColor(layer.fills[0].color)})`);
@@ -890,7 +1014,7 @@ function renderSwiftUI(layer: InspectLayer, depth: number): string {
   return [`${ind}${stack}(spacing: ${gap}) {`, kids, `${ind}}`, ...mods].join('\n');
 }
 
-function renderCompose(layer: InspectLayer, depth: number): string {
+function renderCompose(layer: InspectLayer, depth: number, keep?: Set<string>, path = '0'): string {
   const ind = '  '.repeat(depth);
   if (layer.type === 'TEXT') {
     const t = layer.typography;
@@ -905,12 +1029,14 @@ function renderCompose(layer: InspectLayer, depth: number): string {
     mods.push(`.background(Color(0xFF${hex})${shape})`);
   }
   if (layer.autoLayout?.paddingTop) mods.push(`.padding(horizontal = ${layer.autoLayout.paddingLeft}.dp, vertical = ${layer.autoLayout.paddingTop}.dp)`);
-  const kids = (layer.children || []).slice(0, 14).map(c => renderCompose(c, depth + 1)).join('\n');
+  const kids = keptChildren(layer, path, keep)
+    .map((c, i) => renderCompose(c, depth + 1, keep, `${path}/${i}`))
+    .join('\n');
   if (!kids) return `${ind}Box(modifier = ${mods.join('')})`;
   return `${ind}${comp}(\n${ind}  modifier = ${mods.join('')},\n${ind}  ${comp === 'Row' ? 'horizontalArrangement' : 'verticalArrangement'} = Arrangement.spacedBy(${layer.autoLayout?.gap || 0}.dp)\n${ind}) {\n${kids}\n${ind}}`;
 }
 
-function renderFlutter(layer: InspectLayer, depth: number): string {
+function renderFlutter(layer: InspectLayer, depth: number, keep?: Set<string>, path = '0'): string {
   const ind = '  '.repeat(depth);
   if (layer.type === 'TEXT') {
     const t = layer.typography;
@@ -918,7 +1044,9 @@ function renderFlutter(layer: InspectLayer, depth: number): string {
     return `${ind}Text('${(layer.text || layer.name).replace(/'/g, "\\'")}', style: TextStyle(fontSize: ${t?.fontSize || 14}, fontWeight: FontWeight.w${t?.fontWeight || 400}, color: Color(0xFF${hex}))),`;
   }
   const hex = layer.fills?.[0]?.color?.replace('#', '').toUpperCase();
-  const kids = (layer.children || []).slice(0, 14).map(c => renderFlutter(c, depth + 2)).join('\n');
+  const kids = keptChildren(layer, path, keep)
+    .map((c, i) => renderFlutter(c, depth + 2, keep, `${path}/${i}`))
+    .join('\n');
   const childBlock = kids
     ? `${ind}  child: ${layer.autoLayout?.direction === 'HORIZONTAL' ? 'Row' : 'Column'}(\n${ind}    children: [\n${kids}\n${ind}    ],\n${ind}  ),`
     : '';
@@ -934,6 +1062,9 @@ function renderFlutter(layer: InspectLayer, depth: number): string {
 
 export function generateCode(layer: InspectLayer, target: CodeTarget, unit: UnitMode): string {
   const compName = toPascal(layer.componentName || layer.name);
+  const budget = planNodeBudget(layer);
+  const keep = budget.keep;
+  const note = truncationNote(budget.dropped, budget.total);
 
   switch (target) {
     case 'css':
@@ -943,42 +1074,42 @@ export function generateCode(layer: InspectLayer, target: CodeTarget, unit: Unit
       return layerToTailwind(layer);
 
     case 'react-tailwind-ts':
-      return `export interface ${compName}Props {\n  className?: string;\n}\n\nexport function ${compName}({ className = '' }: ${compName}Props) {\n  return (\n${jsxTree(layer, unit, true, 2)}\n  );\n}\n`;
+      return `${note}export interface ${compName}Props {\n  className?: string;\n}\n\nexport function ${compName}({ className = '' }: ${compName}Props) {\n  return (\n${jsxTree(layer, unit, true, 2, keep)}\n  );\n}\n`;
 
     case 'react-tailwind':
-      return `export function ${compName}() {\n  return (\n${jsxTree(layer, unit, true, 2)}\n  );\n}\n`;
+      return `${note}export function ${compName}() {\n  return (\n${jsxTree(layer, unit, true, 2, keep)}\n  );\n}\n`;
 
     case 'react-css': {
-      const { markup, css } = renderMarkupWithCss(layer, unit, 2, 'jsx', false);
-      return `${reactCssComponent(compName, markup)}\n\n/* ${compName}.css */\n${css}\n`;
+      const { markup, css } = renderMarkupWithCss(layer, unit, 2, 'jsx', false, keep);
+      return `${note}${reactCssComponent(compName, markup)}\n\n/* ${compName}.css */\n${css}\n`;
     }
 
     case 'html-css': {
-      const { markup, css } = renderMarkupWithCss(layer, unit, 1, 'html', true);
-      return `<!-- ${layer.name} -->\n${markup}\n\n<style>\n${css}\n</style>\n`;
+      const { markup, css } = renderMarkupWithCss(layer, unit, 1, 'html', true, keep);
+      return `${note}<!-- ${layer.name} -->\n${markup}\n\n<style>\n${css}\n</style>\n`;
     }
 
     case 'vue': {
-      const { markup, css } = renderMarkupWithCss(layer, unit, 1, 'html', false);
-      return `<!-- ${compName} -->\n<template>\n${markup}\n</template>\n\n<style scoped>\n${css}\n</style>\n`;
+      const { markup, css } = renderMarkupWithCss(layer, unit, 1, 'html', false, keep);
+      return `${note}<!-- ${compName} -->\n<template>\n${markup}\n</template>\n\n<style scoped>\n${css}\n</style>\n`;
     }
 
     case 'svelte': {
-      const { markup, css } = renderMarkupWithCss(layer, unit, 0, 'html', false);
-      return `<!-- ${compName} -->\n${markup}\n\n<style>\n${css}\n</style>\n`;
+      const { markup, css } = renderMarkupWithCss(layer, unit, 0, 'html', false, keep);
+      return `${note}<!-- ${compName} -->\n${markup}\n\n<style>\n${css}\n</style>\n`;
     }
 
     case 'react-native':
-      return buildReactNative(layer, compName);
+      return `${note}${buildReactNative(layer, compName, keep)}`;
 
     case 'swiftui':
-      return `import SwiftUI\n\nstruct ${compName}View: View {\n  var body: some View {\n${renderSwiftUI(layer, 2)}\n  }\n}\n`;
+      return `${note}import SwiftUI\n\nstruct ${compName}View: View {\n  var body: some View {\n${renderSwiftUI(layer, 2, keep)}\n  }\n}\n`;
 
     case 'compose':
-      return `import androidx.compose.foundation.background\nimport androidx.compose.foundation.layout.*\nimport androidx.compose.foundation.shape.RoundedCornerShape\nimport androidx.compose.material3.Text\nimport androidx.compose.runtime.Composable\nimport androidx.compose.ui.Modifier\nimport androidx.compose.ui.graphics.Color\nimport androidx.compose.ui.unit.dp\nimport androidx.compose.ui.unit.sp\n\n@Composable\nfun ${compName}() {\n${renderCompose(layer, 1)}\n}\n`;
+      return `import androidx.compose.foundation.background\nimport androidx.compose.foundation.layout.*\nimport androidx.compose.foundation.shape.RoundedCornerShape\nimport androidx.compose.material3.Text\nimport androidx.compose.runtime.Composable\nimport androidx.compose.ui.Modifier\nimport androidx.compose.ui.graphics.Color\nimport androidx.compose.ui.unit.dp\nimport androidx.compose.ui.unit.sp\n\n@Composable\nfun ${compName}() {\n${renderCompose(layer, 1, keep)}\n}\n`;
 
     case 'flutter':
-      return `import 'package:flutter/material.dart';\n\nclass ${compName}Widget extends StatelessWidget {\n  const ${compName}Widget({super.key});\n\n  @override\n  Widget build(BuildContext context) {\n    return ${renderFlutter(layer, 2).trim().replace(/,$/, '')};\n  }\n}\n`;
+      return `import 'package:flutter/material.dart';\n\nclass ${compName}Widget extends StatelessWidget {\n  const ${compName}Widget({super.key});\n\n  @override\n  Widget build(BuildContext context) {\n    return ${renderFlutter(layer, 2, keep).trim().replace(/,$/, '')};\n  }\n}\n`;
   }
 }
 

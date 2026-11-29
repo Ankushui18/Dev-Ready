@@ -31,14 +31,27 @@ SYSTEM_OR_LOADED_FONTS.delete('roboto');
 
 const loadedFamilies = new Set<string>();
 
+/**
+ * The studio loads these faces for its own UI, so the app never needs to fetch them — but a
+ * consumer's app does not have them either, and they are not installed on Windows/macOS/Linux.
+ * Anything generated *for the outside world* must therefore still ship a <link> for them.
+ */
+const STUDIO_ONLY_FONTS = new Set(['inter', 'jetbrains mono']);
+
+function isExternal(key: string, forExport: boolean): boolean {
+  if (!key || !/^[a-z0-9\s-]+$/.test(key)) return false;
+  if (!SYSTEM_OR_LOADED_FONTS.has(key)) return true;
+  return forExport && STUDIO_ONLY_FONTS.has(key);
+}
+
 /** Collect unique external font families & weights used inside a layer tree. */
-export function collectFontSpecs(root: InspectLayer): Map<string, Set<number>> {
+export function collectFontSpecs(root: InspectLayer, forExport = false): Map<string, Set<number>> {
   const map = new Map<string, Set<number>>();
   const walk = (node: InspectLayer) => {
     const raw = node.typography?.fontFamily?.trim();
     if (raw) {
       const key = raw.toLowerCase();
-      if (!SYSTEM_OR_LOADED_FONTS.has(key) && /^[a-zA-Z0-9\s-]+$/.test(raw)) {
+      if (isExternal(key, forExport)) {
         let weights = map.get(raw);
         if (!weights) {
           weights = new Set<number>();
@@ -75,9 +88,10 @@ function fontHref(families: Array<{ family: string; weights: number[] }>): strin
  */
 export function buildGoogleFontsHref(
   root: InspectLayer,
-  extraFamilies: Array<{ family: string; weights?: number[] }> = []
+  extraFamilies: Array<{ family: string; weights?: number[] }> = [],
+  forExport = false
 ): string {
-  const specs = collectFontSpecs(root);
+  const specs = collectFontSpecs(root, forExport);
   const families: Array<{ family: string; weights: number[] }> = [];
   const seen = new Set<string>();
   for (const [family, weights] of specs.entries()) {
