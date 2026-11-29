@@ -342,9 +342,19 @@ export function buildSandboxedPreviewDoc(opts: {
   state: PreviewInteractiveState;
   surface: PreviewStageSurface;
   scale: number;
+  width?: number;
+  height?: number;
 }): string {
   const safeHtml = sanitizePreviewHtml(opts.html);
   const safeCss = sanitizePreviewCss(opts.css);
+  const safeScale = Number.isFinite(opts.scale) && opts.scale > 0 ? opts.scale : 1;
+  const hasExplicitBox =
+    typeof opts.width === 'number' &&
+    opts.width > 0 &&
+    typeof opts.height === 'number' &&
+    opts.height > 0;
+  const scaledW = hasExplicitBox ? Math.ceil((opts.width as number) * safeScale) : undefined;
+  const scaledH = hasExplicitBox ? Math.ceil((opts.height as number) * safeScale) : undefined;
 
   const stageBg =
     opts.surface === 'light'
@@ -364,6 +374,13 @@ export function buildSandboxedPreviewDoc(opts: {
             ? '.preview-root > * { opacity: 0.45; filter: grayscale(0.35); pointer-events: none; }'
             : '';
 
+  const frameSizeStyle = hasExplicitBox
+    ? ` style="width: ${scaledW}px; height: ${scaledH}px;"`
+    : '';
+  const rootSizeCss = hasExplicitBox
+    ? `width: ${opts.width}px;\n    height: ${opts.height}px;\n    transform: scale(${safeScale});\n    transform-origin: top left;`
+    : `transform: scale(${safeScale});\n    transform-origin: top left;`;
+
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -378,18 +395,25 @@ export function buildSandboxedPreviewDoc(opts: {
     height: 100%;
     background: ${stageBg};
     font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    overflow: auto;
+    overflow: hidden;
     -webkit-font-smoothing: antialiased;
   }
   button { font: inherit; color: inherit; cursor: pointer; background: none; border: none; }
+  .preview-scroller {
+    width: 100%;
+    height: 100%;
+    overflow: auto;
+    display: flex;
+    padding: 36px 24px 32px;
+  }
+  .preview-frame {
+    margin: auto;
+    flex-shrink: 0;
+    position: relative;
+  }
   .preview-root svg { display: block; overflow: visible; }
   .preview-root {
-    transform: scale(${opts.scale});
-    transform-origin: center center;
-    padding: 16px;
+    ${rootSizeCss}
     transition: transform 0.14s ease, filter 0.14s ease, opacity 0.14s ease;
   }
   ${stateCss}
@@ -397,7 +421,11 @@ export function buildSandboxedPreviewDoc(opts: {
 </style>
 </head>
 <body>
-  <div class="preview-root">${safeHtml}</div>
+  <div class="preview-scroller">
+    <div class="preview-frame"${frameSizeStyle}>
+      <div class="preview-root">${safeHtml}</div>
+    </div>
+  </div>
 </body>
 </html>`;
 }

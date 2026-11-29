@@ -1125,9 +1125,13 @@ try {
       css: liveOut.css,
       state: 'default',
       surface: 'dark',
-      scale: 1
+      scale: 0.5,
+      width: 375,
+      height: 812
     });
     assert.ok(liveDoc.includes('h1, h2, h3, h4, h5, h6, p { margin: 0; }'), 'Preview iframe must reset browser heading margins to prevent text overlap');
+    assert.ok(liveDoc.includes('.preview-scroller') && !liveDoc.includes('align-items: center;\n    justify-content: center;'), 'Preview iframe must use margin:auto scroller instead of flex align-items:center to avoid clipping tall screens');
+    assert.ok(liveDoc.includes('width: 188px; height: 406px;') && liveDoc.includes('transform-origin: top left;'), 'Preview frame must size to scaled artboard dimensions with top-left transform origin');
   });
 
   const failed = results.filter(r => !r.ok);
