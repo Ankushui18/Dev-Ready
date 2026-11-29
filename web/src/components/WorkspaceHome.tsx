@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Check,
@@ -136,6 +136,26 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
   const [renameDraft, setRenameDraft] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [heroUrl, setHeroUrl] = useState('');
+  const [importMenuOpen, setImportMenuOpen] = useState(false);
+  const importMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!importMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (importMenuRef.current && !importMenuRef.current.contains(e.target as Node)) {
+        setImportMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setImportMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [importMenuOpen]);
 
   const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
 
@@ -686,6 +706,124 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
               )}
             </div>
 
+            {/* Compact Figma-Style Import Dropdown Trigger + Popover */}
+            <div className="ws-import-dd" ref={importMenuRef}>
+              <button
+                type="button"
+                className={`ws-import-trigger ${importMenuOpen ? 'open' : ''}`}
+                onClick={() => setImportMenuOpen(v => !v)}
+                aria-expanded={importMenuOpen}
+                aria-haspopup="dialog"
+              >
+                <Plus size={13} />
+                <span>Import</span>
+                <ChevronDown size={12} className="ws-import-chev" />
+              </button>
+
+              {importMenuOpen && (
+                <div className="ws-import-pop" role="dialog" aria-label="Import from Figma">
+                  <form
+                    className="ws-pop-form"
+                    onSubmit={e => {
+                      e.preventDefault();
+                      const trimmed = heroUrl.trim();
+                      setImportMenuOpen(false);
+                      if (!trimmed) {
+                        onOpenImport('figma-url');
+                        return;
+                      }
+                      setHeroUrl('');
+                      onQuickImportUrl(trimmed);
+                    }}
+                  >
+                    <label className="ws-pop-label">Paste Figma URL or Share Link</label>
+                    <div className="ws-pop-row">
+                      <div className="ws-pop-input-wrap">
+                        <Figma size={13} className="ws-pop-ic" />
+                        <input
+                          type="url"
+                          value={heroUrl}
+                          autoFocus
+                          onChange={e => setHeroUrl(e.target.value)}
+                          placeholder="figma.com/design/… or #b=…"
+                          disabled={quickImporting}
+                        />
+                      </div>
+                      <button type="submit" className="ws-pop-go" disabled={quickImporting}>
+                        {quickImporting ? <Loader2 size={12} className="spin" /> : <ArrowRight size={13} />}
+                      </button>
+                    </div>
+                  </form>
+
+                  <div className="ws-pop-sep" />
+
+                  <div className="ws-pop-actions">
+                    <button
+                      type="button"
+                      className="ws-pop-item"
+                      onClick={() => {
+                        setImportMenuOpen(false);
+                        onOpenImport('figma-url');
+                      }}
+                    >
+                      <Link2 size={13} />
+                      <span className="ws-pop-item-text">
+                        <strong>Figma URL &amp; Batch Picker</strong>
+                        <span>Import single frame or up to 12 frames</span>
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="ws-pop-item"
+                      onClick={async () => {
+                        setImportMenuOpen(false);
+                        const mod = await import('../lib/pluginZip');
+                        mod.downloadBridgePluginZip();
+                        onNotify('Downloaded devready-figma-bridge-plugin.zip');
+                      }}
+                    >
+                      <Download size={13} />
+                      <span className="ws-pop-item-text">
+                        <strong>Download Bridge Plugin (.zip)</strong>
+                        <span>Live sync with 2× PNG, variables &amp; SVGs</span>
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="ws-pop-item"
+                      onClick={() => {
+                        setImportMenuOpen(false);
+                        onOpenImport('file');
+                      }}
+                    >
+                      <Upload size={13} />
+                      <span className="ws-pop-item-text">
+                        <strong>Upload .devready.json</strong>
+                        <span>Or drag &amp; drop anywhere on this window</span>
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="ws-pop-item"
+                      onClick={() => {
+                        setImportMenuOpen(false);
+                        onOpenImport('paste');
+                      }}
+                    >
+                      <ClipboardPaste size={13} />
+                      <span className="ws-pop-item-text">
+                        <strong>Paste from Clipboard</strong>
+                        <span>Shortcut {fmtMod('V')}</span>
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
             {hasVisitedEditor && lastActiveScreen && (
               <button
                 type="button"
@@ -701,99 +839,6 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
         </header>
 
         <div className="ws-scroll">
-          {/* Zero-Friction Instant Import Hero Bar */}
-          {(section === 'recents' || section === 'imports') && !query && (
-            <section className="ws-hero-bar" aria-label="Quick import from Figma">
-              <div className="ws-hero-top">
-                <div className="ws-hero-copy">
-                  <div className="ws-hero-title">Inspect any Figma design free — no Dev Mode seat required</div>
-                  <div className="ws-hero-sub">
-                    Local-first privacy · 12 code targets · Tailwind v4 tokens · AI/MCP prompts
-                  </div>
-                </div>
-              </div>
-
-              <form
-                className="ws-hero-form"
-                onSubmit={e => {
-                  e.preventDefault();
-                  const trimmed = heroUrl.trim();
-                  if (!trimmed) {
-                    onOpenImport('figma-url');
-                    return;
-                  }
-                  onQuickImportUrl(trimmed);
-                }}
-              >
-                <div className="ws-hero-input-wrap">
-                  <Figma size={14} className="ws-hero-ic" />
-                  <input
-                    type="url"
-                    value={heroUrl}
-                    onChange={e => setHeroUrl(e.target.value)}
-                    placeholder="Paste a Figma design URL (figma.com/design/…) or DevReady share link…"
-                    aria-label="Figma design URL or DevReady share link"
-                    disabled={quickImporting}
-                  />
-                  {heroUrl && !quickImporting && (
-                    <button
-                      type="button"
-                      className="ws-search-clear"
-                      onClick={() => setHeroUrl('')}
-                      aria-label="Clear URL"
-                    >
-                      <X size={11} />
-                    </button>
-                  )}
-                </div>
-                <button type="submit" className="ws-hero-submit" disabled={quickImporting}>
-                  {quickImporting ? (
-                    <>
-                      <Loader2 size={13} className="spin" />
-                      <span>Importing…</span>
-                    </>
-                  ) : (
-                    <>
-                      <span>Inspect</span>
-                      <ArrowRight size={13} />
-                    </>
-                  )}
-                </button>
-              </form>
-
-              <div className="ws-hero-pills">
-                <button
-                  type="button"
-                  className="ws-hero-pill"
-                  onClick={async () => {
-                    const mod = await import('../lib/pluginZip');
-                    mod.downloadBridgePluginZip();
-                    onNotify('Downloaded devready-figma-bridge-plugin.zip');
-                  }}
-                >
-                  <Download size={12} />
-                  <span>Download Figma Bridge Plugin (.zip)</span>
-                </button>
-                <button
-                  type="button"
-                  className="ws-hero-pill"
-                  onClick={() => onOpenImport('file')}
-                >
-                  <Upload size={12} />
-                  <span>Upload .devready.json</span>
-                </button>
-                <button
-                  type="button"
-                  className="ws-hero-pill"
-                  onClick={() => onOpenImport('paste')}
-                >
-                  <ClipboardPaste size={12} />
-                  <span>Paste bundle ({fmtMod('V')})</span>
-                </button>
-              </div>
-            </section>
-          )}
-
           {/* Filter & View Controls */}
           <div className="ws-controls">
             <div className="ws-filter-pills" role="group" aria-label="Filter by status">
