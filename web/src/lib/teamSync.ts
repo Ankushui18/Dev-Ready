@@ -7,6 +7,7 @@ export interface TeamSyncState {
   updatedBy: string | null;
   comments: TeamComment[];
   backend: 'upstash' | 'memory' | 'local';
+  syncNotice?: string;
 }
 
 const AUTHOR_STORAGE_KEY = 'devready-team-author-v1';
@@ -72,6 +73,13 @@ export async function fetchTeamSync(room: string): Promise<TeamSyncState> {
     const res = await fetch(`/api/sync?room=${encodeURIComponent(room)}`, {
       cache: 'no-store'
     });
+    if (res.status === 429) {
+      const retry = res.headers.get('Retry-After') || '10';
+      return {
+        ...readLocalCache(room),
+        syncNotice: `Rate-limited — retrying automatically in ~${retry}s`
+      };
+    }
     if (!res.ok) throw new Error(`Sync read failed (${res.status})`);
     const data = (await res.json()) as TeamSyncState;
     const normalized: TeamSyncState = {
@@ -85,7 +93,10 @@ export async function fetchTeamSync(room: string): Promise<TeamSyncState> {
     writeLocalCache(normalized);
     return normalized;
   } catch {
-    return readLocalCache(room);
+    return {
+      ...readLocalCache(room),
+      syncNotice: 'Offline mode — showing locally cached comments'
+    };
   }
 }
 
@@ -100,6 +111,14 @@ async function postTeamSyncAction(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
+    if (res.status === 429) {
+      const retry = res.headers.get('Retry-After') || '10';
+      const prev = readLocalCache(room);
+      return {
+        ...prev,
+        syncNotice: `Too many updates — wait ${retry}s before posting again`
+      };
+    }
     if (!res.ok) throw new Error(`Sync write failed (${res.status})`);
     const data = (await res.json()) as TeamSyncState;
     const normalized: TeamSyncState = {
@@ -114,7 +133,10 @@ async function postTeamSyncAction(
     return normalized;
   } catch {
     const prev = readLocalCache(room);
-    const next = fallbackMutate(prev);
+    const next = {
+      ...fallbackMutate(prev),
+      syncNotice: 'Saved locally — will sync when connection resumes'
+    };
     writeLocalCache(next);
     return next;
   }

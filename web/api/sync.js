@@ -9,6 +9,7 @@
 import crypto from 'node:crypto';
 import {
   applyCommonHeaders,
+  checkBotGuard,
   checkRateLimit,
   generateRequestId,
   kvGetJson,
@@ -45,13 +46,22 @@ function cleanText(val, maxLen) {
 export default async function handler(req, res) {
   const requestId = generateRequestId();
   const startedAt = Date.now();
-  applyCommonHeaders(res, { methods: 'GET, POST, OPTIONS', requestId });
+  applyCommonHeaders(res, { req, cors: 'strict', methods: 'GET, POST, OPTIONS', requestId });
 
   if (req.method === 'OPTIONS') {
     return res.status(204).end();
   }
 
-  const rlCfg = req.method === 'POST' ? { limit: 60, windowSec: 60 } : { limit: 180, windowSec: 60 };
+  const guard = checkBotGuard(req, { requireTrustedOrigin: true, requireJsonOnWrite: true });
+  if (!guard.ok) {
+    recordMetric('bot_blocked', 1).catch(() => {});
+    logEvent('warn', '/api/sync', 'bot_blocked', { requestId, reason: guard.reason });
+    return res.status(guard.status).json({ error: guard.error, requestId });
+  }
+
+  const rlCfg = req.method === 'POST'
+    ? { limit: 60, windowSec: 60, burstLimit: 15, burstWindowSec: 10 }
+    : { limit: 180, windowSec: 60 };
   const rl = await checkRateLimit(req, res, `sync:${req.method}`, rlCfg);
   if (!rl.allowed) {
     logEvent('warn', '/api/sync', 'rate_limited', { requestId, method: req.method });

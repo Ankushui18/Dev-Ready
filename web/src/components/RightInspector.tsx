@@ -59,6 +59,7 @@ import { findSuggestedToken, findTokenByRef } from '../lib/tokens';
 import { buildLayerDiffCards, type DiffCodeLang } from '../lib/diff';
 import { fmtShift } from '../lib/platform';
 import { buildAiPrompt, buildMcpJson } from '../lib/aiContext';
+import { sanitizeSvg } from '../lib/transfer';
 import {
   buildClaudeCodeMcpCommand,
   buildCursorMcpConfig,
@@ -1271,7 +1272,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     <div key={a.id} className="insp-asset-row">
                       <div
                         className="insp-asset-thumb"
-                        dangerouslySetInnerHTML={{ __html: a.svg || '' }}
+                        dangerouslySetInnerHTML={{ __html: sanitizeSvg(a.svg) || '' }}
                       />
                       <div className="insp-asset-info">
                         <span className="insp-asset-name">{a.name}</span>
@@ -1789,6 +1790,16 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 </div>
                 {secOpen.comments && (
                   <div className="team-sync-body">
+                    {teamSync?.syncNotice && (
+                      <div className="team-sync-notice" role="status">
+                        <span>{teamSync.syncNotice}</span>
+                        {onRefreshTeamSync && (
+                          <button type="button" onClick={() => onRefreshTeamSync()}>
+                            Retry
+                          </button>
+                        )}
+                      </div>
+                    )}
                     <div className="team-author-row">
                       <span className="team-author-lbl">Posting as</span>
                       <input
@@ -2358,7 +2369,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                         <div className="asset-pro-top">
                           <div className="asset-pro-prev">
                             {a.svg ? (
-                              <div className="asset-pro-svg" dangerouslySetInnerHTML={{ __html: a.svg }} />
+                              <div className="asset-pro-svg" dangerouslySetInnerHTML={{ __html: sanitizeSvg(a.svg) || '' }} />
                             ) : a.dataUrl ? (
                               <img src={a.dataUrl} alt={a.name} />
                             ) : (

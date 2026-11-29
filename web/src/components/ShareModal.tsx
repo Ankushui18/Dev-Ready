@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -28,6 +28,7 @@ import {
 import { buildStandaloneHtml } from '../lib/codegen';
 import { buildDevStarterPackZip, triggerBlobDownload } from '../lib/assetExport';
 import { fmtMod } from '../lib/platform';
+import { useFocusTrap } from '../lib/useFocusTrap';
 
 interface ShareModalProps {
   bundle: DevReadyBundle;
@@ -36,6 +37,8 @@ interface ShareModalProps {
 }
 
 export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotify }) => {
+  const modalRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(modalRef, onClose);
   const [shareUrl, setShareUrl] = useState<string | null>(null);
   const [meta, setMeta] = useState<{
     backend: string;
@@ -186,6 +189,8 @@ export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotif
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div
+        ref={modalRef}
+        tabIndex={-1}
         className="fig-modal"
         role="dialog"
         aria-modal="true"

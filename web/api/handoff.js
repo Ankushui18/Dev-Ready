@@ -10,6 +10,7 @@
 import crypto from 'node:crypto';
 import {
   applyCommonHeaders,
+  checkBotGuard,
   checkRateLimit,
   generateRequestId,
   getClientIpHash,
@@ -54,6 +55,8 @@ export default async function handler(req, res) {
   const requestId = generateRequestId();
   const startedAt = Date.now();
   applyCommonHeaders(res, {
+    req,
+    cors: 'plugin',
     methods: 'GET, POST, DELETE, OPTIONS',
     allowHeaders: 'Content-Type',
     requestId
@@ -63,8 +66,17 @@ export default async function handler(req, res) {
     return res.status(204).end();
   }
 
-  // Rate limit writes more tightly than reads
-  const rlCfg = req.method === 'POST' ? { limit: 30, windowSec: 60 } : { limit: 120, windowSec: 60 };
+  const guard = checkBotGuard(req, { requireJsonOnWrite: true });
+  if (!guard.ok) {
+    recordMetric('bot_blocked', 1).catch(() => {});
+    logEvent('warn', '/api/handoff', 'bot_blocked', { requestId, reason: guard.reason });
+    return res.status(guard.status).json({ error: guard.error, requestId });
+  }
+
+  // Dual-window rate limit: burst protection + sustained per-minute ceiling
+  const rlCfg = req.method === 'POST'
+    ? { limit: 30, windowSec: 60, burstLimit: 12, burstWindowSec: 10 }
+    : { limit: 120, windowSec: 60 };
   const rl = await checkRateLimit(req, res, `handoff:${req.method}`, rlCfg);
   if (!rl.allowed) {
     logEvent('warn', '/api/handoff', 'rate_limited', { requestId, method: req.method });

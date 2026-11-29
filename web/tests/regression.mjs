@@ -559,6 +559,104 @@ try {
     assert.equal(entry.nested.safe, 'ok');
   });
 
+  // -------------------- 5B. Security & Bot-Defense Hardening --------------------
+  await runTest('Security & Bot Defense: scanner block, strict CORS, anti-spoof IP, private health & CSP', async () => {
+    runtimeMod.__resetRuntimeForTests();
+
+    // 1. Exploit scanner User-Agent blocked with 403
+    let r = makeMockRes();
+    await handoffHandler(
+      {
+        method: 'GET',
+        query: { id: 'abcdefgh' },
+        headers: { 'user-agent': 'sqlmap/1.8.2#stable' }
+      },
+      r
+    );
+    assert.equal(r.result().statusCode, 403);
+
+    // 2. Cross-origin browser POST to /api/sync from attacker site blocked with 403 & no wildcard CORS
+    r = makeMockRes();
+    await syncHandler(
+      {
+        method: 'POST',
+        query: { room: 'share-room1234' },
+        headers: {
+          origin: 'https://evil-attacker.example',
+          'sec-fetch-site': 'cross-site',
+          'content-type': 'application/json'
+        },
+        body: { action: 'status', status: 'done', author: 'Bot' }
+      },
+      r
+    );
+    assert.equal(r.result().statusCode, 403);
+    assert.equal(r.result().headers['access-control-allow-origin'], undefined);
+
+    // 3. Trusted DevReady origin allowed on /api/sync and echoed back (not '*')
+    r = makeMockRes();
+    await syncHandler(
+      {
+        method: 'POST',
+        query: { room: 'share-room1234' },
+        headers: {
+          origin: 'https://devready-studio.vercel.app',
+          'content-type': 'application/json'
+        },
+        body: { action: 'status', status: 'done', author: 'Alice' }
+      },
+      r
+    );
+    assert.equal(r.result().statusCode, 200);
+    assert.equal(r.result().headers['access-control-allow-origin'], 'https://devready-studio.vercel.app');
+
+    // 4. Anti-spoof IP extraction: trusted edge x-vercel-forwarded-for overrides forged x-forwarded-for
+    const ipA = runtimeMod.getClientIpHash({
+      headers: { 'x-forwarded-for': '1.1.1.1', 'x-vercel-forwarded-for': '203.0.113.5' }
+    });
+    const ipB = runtimeMod.getClientIpHash({
+      headers: { 'x-forwarded-for': '9.9.9.9', 'x-vercel-forwarded-for': '203.0.113.5' }
+    });
+    assert.equal(ipA, ipB, 'Spoofed x-forwarded-for must not change hashed client IP when edge header is present');
+
+    // 5. Production /api/health hides internal runtime & metrics unless HEALTH_SECRET matches
+    const prevVercel = process.env.VERCEL;
+    const prevSecret = process.env.HEALTH_SECRET;
+    process.env.VERCEL = '1';
+    process.env.HEALTH_SECRET = 'super_secret_health_token';
+    try {
+      r = makeMockRes();
+      await healthHandler({ method: 'GET', query: { metrics: '1' }, headers: {} }, r);
+      assert.equal(r.result().statusCode, 200);
+      assert.equal(r.result().body.runtime, undefined);
+      assert.equal(r.result().body.metrics, undefined);
+      assert.equal(r.result().body.metricsProtected, true);
+
+      r = makeMockRes();
+      await healthHandler(
+        { method: 'GET', query: { metrics: '1' }, headers: { authorization: 'Bearer super_secret_health_token' } },
+        r
+      );
+      assert.equal(r.result().statusCode, 200);
+      assert.ok(r.result().body.runtime && r.result().body.metrics);
+    } finally {
+      if (prevVercel === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = prevVercel;
+      if (prevSecret === undefined) delete process.env.HEALTH_SECRET;
+      else process.env.HEALTH_SECRET = prevSecret;
+    }
+
+    // 6. vercel.json enforces CSP, HSTS, X-Frame-Options: DENY, and zero wildcard CORS
+    const vercelCfg = JSON.parse(fs.readFileSync(path.join(WEB_DIR, 'vercel.json'), 'utf8'));
+    const rootHeaders = Object.fromEntries(vercelCfg.headers[0].headers.map(h => [h.key.toLowerCase(), h.value]));
+    assert.ok(rootHeaders['content-security-policy'].includes("frame-ancestors 'none'"));
+    assert.ok(rootHeaders['content-security-policy'].includes("script-src 'self'"));
+    assert.ok(rootHeaders['strict-transport-security'].includes('max-age='));
+    assert.equal(rootHeaders['x-frame-options'], 'DENY');
+    const apiHeaders = Object.fromEntries(vercelCfg.headers[1].headers.map(h => [h.key.toLowerCase(), h.value]));
+    assert.equal(apiHeaders['access-control-allow-origin'], undefined);
+  });
+
   // -------------------- 6. Full Import / Export / Codegen / A11y / CSS / SSR --------------------
   await runTest('Import/Export: XSS sanitization, hash/clipboard round-trips, TSX/PNG/ZIP & SSR', async () => {
     // XSS sanitization in validateBundle

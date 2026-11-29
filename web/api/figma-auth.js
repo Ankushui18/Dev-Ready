@@ -10,6 +10,8 @@
  */
 import crypto from 'node:crypto';
 import {
+  applyCommonHeaders,
+  checkBotGuard,
   checkRateLimit,
   generateRequestId,
   logEvent,
@@ -66,22 +68,29 @@ function parseCookies(cookieHeader) {
 
 export default async function handler(req, res) {
   const requestId = generateRequestId();
-  res.setHeader('Cache-Control', 'no-store');
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Request-Id', requestId);
+  applyCommonHeaders(res, { req, cors: 'strict', methods: 'GET, POST, OPTIONS', requestId });
 
   if (req.method === 'OPTIONS') {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
     return res.status(204).end();
+  }
+
+  const guard = checkBotGuard(req, { requireTrustedOrigin: true, requireJsonOnWrite: true });
+  if (!guard.ok) {
+    recordMetric('bot_blocked', 1).catch(() => {});
+    logEvent('warn', '/api/figma-auth', 'bot_blocked', { requestId, reason: guard.reason });
+    return res.status(guard.status).json({ error: guard.error, requestId });
   }
 
   const action = typeof req.query?.action === 'string' ? req.query.action.trim() : 'status';
   const cfg = getOAuthConfig(req);
   const origin = getOrigin(req);
 
-  const rl = await checkRateLimit(req, res, `figma-auth:${action}`, { limit: 30, windowSec: 60 });
+  const rl = await checkRateLimit(req, res, `figma-auth:${action}`, {
+    limit: 30,
+    windowSec: 60,
+    burstLimit: 10,
+    burstWindowSec: 10
+  });
   if (!rl.allowed) {
     logEvent('warn', '/api/figma-auth', 'rate_limited', { requestId, action });
     return res.status(429).json({ error: 'Too many auth requests — try again shortly.', requestId });
@@ -89,7 +98,6 @@ export default async function handler(req, res) {
 
   // POST /api/figma-auth?action=refresh -> server-side OAuth token refresh
   if (req.method === 'POST' && action === 'refresh') {
-    res.setHeader('Access-Control-Allow-Origin', '*');
     if (!cfg.configured) {
       return res.status(503).json({ error: 'Figma OAuth is not configured on this server', requestId });
     }
@@ -149,7 +157,6 @@ export default async function handler(req, res) {
   }
 
   if (action === 'status') {
-    res.setHeader('Access-Control-Allow-Origin', '*');
     return res.status(200).json({
       oauthConfigured: cfg.configured,
       scopes: OAUTH_SCOPES,

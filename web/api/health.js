@@ -1,25 +1,39 @@
 /**
  * Vercel Serverless Function: /api/health
  *
- * Milestone 5C — Production API health & observability endpoint.
- * - Verifies storage connectivity & latency (Upstash Redis or memory fallback)
- * - Reports OAuth readiness, deployment metadata, region, and Node runtime
- * - Optionally exposes aggregate operational usage metrics (?metrics=1)
+ * Milestone 5C + Security Hardening:
+ * - Public GET /api/health returns clean minimal readiness (status, storage ok/backend, feature flags)
+ *   without leaking internal Node versions, deployment IDs, commit SHAs, or operational counts.
+ * - Detailed runtime + usage metrics (?metrics=1) require Bearer/query HEALTH_SECRET in production
+ *   (or are available automatically in local dev/test when VERCEL is unset).
  */
 import {
   applyCommonHeaders,
+  checkBotGuard,
+  checkRateLimit,
   generateRequestId,
   kvPing,
   logEvent,
-  readMetrics
+  readMetrics,
+  recordMetric,
+  safeEqual
 } from './_lib/runtime.js';
 
-const BOOT_TIME = Date.now();
+function isAuthorizedForDetails(req) {
+  const configuredSecret = (process.env.HEALTH_SECRET || '').trim();
+  if (configuredSecret) {
+    const auth = typeof req.headers?.authorization === 'string' ? req.headers.authorization : '';
+    const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+    const queryKey = typeof req.query?.key === 'string' ? req.query.key.trim() : '';
+    return safeEqual(bearer, configuredSecret) || safeEqual(queryKey, configuredSecret);
+  }
+  // In local dev / automated unit tests (non-Vercel), allow details for diagnostics
+  return !process.env.VERCEL && process.env.NODE_ENV !== 'production';
+}
 
 export default async function handler(req, res) {
   const requestId = generateRequestId();
-  const startedAt = Date.now();
-  applyCommonHeaders(res, { methods: 'GET, HEAD, OPTIONS', requestId });
+  applyCommonHeaders(res, { req, cors: 'strict', methods: 'GET, HEAD, OPTIONS', requestId });
 
   if (req.method === 'OPTIONS') {
     return res.status(204).end();
@@ -28,47 +42,68 @@ export default async function handler(req, res) {
     return res.status(405).json({ error: 'Method not allowed', requestId });
   }
 
-  const storage = await kvPing();
-  const oauthConfigured = Boolean(
-    (process.env.FIGMA_CLIENT_ID || '').trim() && (process.env.FIGMA_CLIENT_SECRET || '').trim()
-  );
-  const includeMetrics = req.query?.metrics === '1' || req.query?.metrics === 'true';
-  const metrics = includeMetrics ? await readMetrics() : undefined;
-
-  const status = storage.configured && !storage.ok ? 'degraded' : 'healthy';
-  const payload = {
-    status,
-    service: 'devready-web-studio',
-    requestId,
-    timestamp: new Date().toISOString(),
-    uptimeSec: Math.round((Date.now() - BOOT_TIME) / 1000),
-    runtime: {
-      node: process.version,
-      region: process.env.VERCEL_REGION || 'local',
-      env: process.env.VERCEL_ENV || 'development',
-      deploymentId: process.env.VERCEL_DEPLOYMENT_ID || null,
-      commitSha: process.env.VERCEL_GIT_COMMIT_SHA ? process.env.VERCEL_GIT_COMMIT_SHA.slice(0, 12) : null
-    },
-    storage,
-    features: {
-      durableCloudStorage: storage.configured && storage.ok,
-      figmaOAuth: oauthConfigured,
-      liveMcpServer: true,
-      teamSync: true
-    },
-    ...(metrics ? { metrics } : {})
-  };
-
-  logEvent(status === 'healthy' ? 'info' : 'warn', '/api/health', 'health_check', {
-    requestId,
-    status,
-    storageBackend: storage.backend,
-    storageOk: storage.ok,
-    durationMs: Date.now() - startedAt
-  });
-
-  if (req.method === 'HEAD') {
-    return res.status(status === 'healthy' ? 200 : 503).end();
+  const guard = checkBotGuard(req);
+  if (!guard.ok) {
+    recordMetric('bot_blocked', 1).catch(() => {});
+    return res.status(guard.status).json({ error: guard.error, requestId });
   }
-  return res.status(status === 'healthy' ? 200 : 503).json(payload);
+
+  const rl = await checkRateLimit(req, res, 'health', { limit: 120, windowSec: 60 });
+  if (!rl.allowed) {
+    return res.status(429).json({ error: 'Too many health checks', retryAfterSec: rl.retryAfterSec, requestId });
+  }
+
+  try {
+    const storage = await kvPing();
+    const oauthConfigured = Boolean(process.env.FIGMA_CLIENT_ID && process.env.FIGMA_CLIENT_SECRET);
+    const wantsMetrics = req.query?.metrics === '1' || req.query?.metrics === 'true';
+    const allowDetails = isAuthorizedForDetails(req);
+
+    const status = storage.ok ? 'healthy' : 'degraded';
+    const payload = {
+      status,
+      service: 'devready-web-studio',
+      requestId,
+      timestamp: new Date().toISOString(),
+      storage: {
+        configured: storage.configured,
+        backend: storage.backend,
+        ok: storage.ok,
+        latencyMs: storage.latencyMs
+      },
+      features: {
+        durableCloudStorage: storage.configured && storage.ok,
+        figmaOAuth: oauthConfigured,
+        liveMcpServer: true,
+        teamSync: true
+      }
+    };
+
+    if (allowDetails) {
+      payload.uptimeSec = Math.round(process.uptime());
+      payload.runtime = {
+        node: process.version,
+        region: process.env.VERCEL_REGION || 'local',
+        env: process.env.VERCEL_ENV || process.env.NODE_ENV || 'development',
+        deploymentId: process.env.VERCEL_DEPLOYMENT_ID || null,
+        commitSha: process.env.VERCEL_GIT_COMMIT_SHA ? process.env.VERCEL_GIT_COMMIT_SHA.slice(0, 12) : null
+      };
+      if (wantsMetrics) {
+        payload.metrics = await readMetrics();
+      }
+    } else if (wantsMetrics) {
+      payload.metricsProtected = true;
+    }
+
+    if (req.method === 'HEAD') {
+      return res.status(storage.ok ? 200 : 503).end();
+    }
+    return res.status(storage.ok ? 200 : 503).json(payload);
+  } catch (err) {
+    logEvent('error', '/api/health', 'health_check_failed', {
+      requestId,
+      error: err instanceof Error ? err.message : 'unknown'
+    });
+    return res.status(500).json({ status: 'error', requestId });
+  }
 }

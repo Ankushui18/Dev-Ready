@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, ClipboardPaste, PanelLeftOpen, Upload, X } from 'lucide-react';
+import { ArrowRight, ClipboardPaste, Layers, PanelLeftOpen, SlidersHorizontal, Upload, X } from 'lucide-react';
 import type {
   CanvasMeasurement,
   CanvasViewMode,
@@ -97,6 +97,7 @@ export const App: React.FC = () => {
   const [unit, setUnit] = useState<UnitMode>('px');
   const [viewMode, setViewMode] = useState<CanvasViewMode>('inspect');
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [mobileDrawer, setMobileDrawer] = useState<'none' | 'layers' | 'inspect'>('none');
   const [zoom, setZoom] = useState(0.82);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [animateTransform, setAnimateTransform] = useState(false);
@@ -815,6 +816,7 @@ export const App: React.FC = () => {
   return (
     <div
       className="ui3-stage"
+      data-mobile-drawer={mobileDrawer}
       onDragOver={e => {
         if (e.dataTransfer.types.includes('Files')) {
           e.preventDefault();
@@ -893,6 +895,35 @@ export const App: React.FC = () => {
               </button>
               <button className="sample-close" onClick={() => setShowSamplePill(false)} aria-label="Dismiss">
                 <X size={11} />
+              </button>
+            </div>
+          )}
+
+          {/* Mobile / narrow tablet drawer backdrop & quick toggle bar (hidden on desktop > 820px) */}
+          {mobileDrawer !== 'none' && (
+            <div
+              className="mobile-drawer-backdrop"
+              onClick={() => setMobileDrawer('none')}
+              aria-hidden="true"
+            />
+          )}
+          {!showReadyFeed && !hidePanels && (
+            <div className="mobile-inspect-dock" role="toolbar" aria-label="Inspector panels">
+              <button
+                type="button"
+                className={mobileDrawer === 'layers' ? 'active' : ''}
+                onClick={() => setMobileDrawer(d => (d === 'layers' ? 'none' : 'layers'))}
+              >
+                <Layers size={13} />
+                <span>Layers</span>
+              </button>
+              <button
+                type="button"
+                className={mobileDrawer === 'inspect' ? 'active' : ''}
+                onClick={() => setMobileDrawer(d => (d === 'inspect' ? 'none' : 'inspect'))}
+              >
+                <SlidersHorizontal size={13} />
+                <span>Inspect</span>
               </button>
             </div>
           )}

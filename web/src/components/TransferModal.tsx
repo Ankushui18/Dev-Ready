@@ -31,6 +31,7 @@ import {
   disconnectFigmaOAuth,
   fetchFigmaOAuthStatus,
   getFigmaSession,
+  isFigmaTokenSessionOnly,
   PAT_STORAGE_KEY,
   saveFigmaPat,
   startFigmaOAuthLogin,
@@ -38,6 +39,7 @@ import {
   type FigmaOAuthStatus
 } from '../lib/figmaAuth';
 import { downloadBridgePluginZip } from '../lib/pluginZip';
+import { useFocusTrap } from '../lib/useFocusTrap';
 import { fmtMod } from '../lib/platform';
 
 export type ImportTab = 'figma-url' | 'paste' | 'file' | 'plugin';
@@ -79,9 +81,12 @@ export const TransferModal: React.FC<TransferModalProps> = ({
     return s?.authType === 'pat' ? s.token : '';
   });
   const [rememberToken, setRememberToken] = useState(() => {
+    if (isFigmaTokenSessionOnly()) return false;
     const s = getFigmaSession();
     return s?.authType === 'pat' && Boolean(s.token);
   });
+  const modalRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(modalRef, onClose);
   const [showToken, setShowToken] = useState(false);
   const [stageMsg, setStageMsg] = useState<string | null>(null);
   const [framePicker, setFramePicker] = useState<{
@@ -150,13 +155,13 @@ export const TransferModal: React.FC<TransferModalProps> = ({
   }, [oauthSession, figmaToken]);
 
   const persistTokenPreference = (token: string, save: boolean) => {
-    saveFigmaPat(save && token.trim() ? token.trim() : '');
+    saveFigmaPat(token.trim(), { sessionOnly: !save });
   };
 
   const handleClearSavedToken = () => {
     setFigmaToken('');
     setRememberToken(false);
-    saveFigmaPat('');
+    saveFigmaPat('', { sessionOnly: true });
   };
 
   const handleDisconnectOAuth = () => {
@@ -360,6 +365,8 @@ export const TransferModal: React.FC<TransferModalProps> = ({
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div
+        ref={modalRef}
+        tabIndex={-1}
         className="fig-modal fig-modal-import"
         role="dialog"
         aria-modal="true"
@@ -643,7 +650,11 @@ export const TransferModal: React.FC<TransferModalProps> = ({
                               persistTokenPreference(figmaToken, e.target.checked);
                             }}
                           />
-                          <span>Remember token on this browser</span>
+                          <span>
+                            {rememberToken
+                              ? 'Remember token on this browser'
+                              : 'Session only (auto-clears when tab closes)'}
+                          </span>
                         </label>
                         {figmaToken && (
                           <button

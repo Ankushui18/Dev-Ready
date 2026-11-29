@@ -25,6 +25,7 @@ import type { AssetEntry, DevReadyBundle, InspectLayer, ScreenStatus } from '../
 import { ArtboardVectorView } from './ArtboardVectorView';
 import { PopoverSelect } from './PopoverSelect';
 import { makeZip } from '../lib/codegen';
+import { sanitizeSvg } from '../lib/transfer';
 
 interface ReadyForDevFeedProps {
   screens: DevReadyBundle[];
@@ -825,7 +826,7 @@ export const ReadyForDevFeed: React.FC<ReadyForDevFeedProps> = ({
                       <div key={id} className="sg-asset-card">
                         <div
                           className="sg-asset-preview"
-                          dangerouslySetInnerHTML={{ __html: a.svg || '' }}
+                          dangerouslySetInnerHTML={{ __html: sanitizeSvg(a.svg) || '' }}
                         />
                         <div className="sg-asset-name" title={a.name}>
                           {a.name}
