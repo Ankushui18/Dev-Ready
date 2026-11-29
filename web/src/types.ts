@@ -141,6 +141,16 @@ export interface LayerAnnotation {
   createdAt: string;
 }
 
+export interface TeamComment {
+  id: string;
+  author: string;
+  text: string;
+  layerId?: string;
+  layerName?: string;
+  resolved: boolean;
+  createdAt: string;
+}
+
 export type DevResourceKind = 'github' | 'linear' | 'jira' | 'storybook' | 'figma' | 'docs' | 'link';
 
 export interface DevResource {

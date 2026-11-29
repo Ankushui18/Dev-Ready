@@ -21,13 +21,17 @@ import {
   Image as ImageIcon,
   Link2,
   Loader2,
+  MessageSquare,
   Package,
   Play,
   Plus,
+  Radio,
   RefreshCw,
   Sparkles,
   Table2,
+  Terminal,
   Ticket,
+  Trash2,
   X,
   XCircle
 } from 'lucide-react';
@@ -55,6 +59,15 @@ import { findSuggestedToken, findTokenByRef } from '../lib/tokens';
 import { buildLayerDiffCards, type DiffCodeLang } from '../lib/diff';
 import { fmtShift } from '../lib/platform';
 import { buildAiPrompt, buildMcpJson } from '../lib/aiContext';
+import {
+  buildClaudeCodeMcpCommand,
+  buildCursorMcpConfig,
+  getSavedMcpEndpoints,
+  publishLiveMcpEndpoint,
+  revokeLiveMcpEndpoint,
+  type SavedMcpEndpoint
+} from '../lib/mcpClient';
+import type { TeamSyncState } from '../lib/teamSync';
 import {
   buildAssetsOnlyZip,
   buildDevStarterPackZip,
@@ -168,6 +181,15 @@ interface RightInspectorProps {
   onOpenVariablesTable: (tokenName?: string) => void;
   onSelectLayer: (id: string) => void;
   onNotify: (msg: string) => void;
+  /** Milestone 4B: Shared Team Sync (live comments & status) */
+  teamSync?: TeamSyncState | null;
+  teamSyncLive?: boolean;
+  teamAuthor?: string;
+  onTeamAuthorChange?: (name: string) => void;
+  onAddTeamComment?: (opts: { text: string; pinToLayer: boolean }) => Promise<void> | void;
+  onToggleResolveTeamComment?: (commentId: string) => Promise<void> | void;
+  onDeleteTeamComment?: (commentId: string) => Promise<void> | void;
+  onRefreshTeamSync?: () => Promise<void> | void;
 }
 
 const AlignmentMatrix: React.FC<{ al: AutoLayoutSpec }> = ({ al }) => {
@@ -220,7 +242,15 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   onOpenCompareChanges,
   onOpenVariablesTable,
   onSelectLayer,
-  onNotify
+  onNotify,
+  teamSync,
+  teamSyncLive,
+  teamAuthor = '',
+  onTeamAuthorChange,
+  onAddTeamComment,
+  onToggleResolveTeamComment,
+  onDeleteTeamComment,
+  onRefreshTeamSync
 }) => {
   const [tab, setTab] = useState<'inspect' | 'code' | 'tokens' | 'assets' | 'a11y'>('inspect');
   const [pngScale, setPngScale] = useState<PngScale>(2);
@@ -228,6 +258,12 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   const [exportingAssetsZip, setExportingAssetsZip] = useState(false);
   const [exportingPngId, setExportingPngId] = useState<string | null>(null);
   const [codeTarget, setCodeTarget] = useState<CodeTarget>('react-tailwind-ts');
+  const [liveMcp, setLiveMcp] = useState<SavedMcpEndpoint | null>(() => getSavedMcpEndpoints(bundle.id)[0] || null);
+  const [publishingMcp, setPublishingMcp] = useState(false);
+  const [revokingMcp, setRevokingMcp] = useState(false);
+  const [newCommentText, setNewCommentText] = useState('');
+  const [pinCommentLayer, setPinCommentLayer] = useState(true);
+  const [postingComment, setPostingComment] = useState(false);
   const [tokenFmt, setTokenFmt] = useState<'css' | 'tailwind' | 'json' | 'scss'>('css');
   const [colorFmt, setColorFmt] = useState<ColorFormat>('HEX');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -250,16 +286,64 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     annotations: boolean;
     resources: boolean;
     checklist: boolean;
+    comments: boolean;
     history: boolean;
   }>({
     details: false,
     annotations: false,
     resources: false,
     checklist: false,
+    comments: false,
     history: false
   });
-  const toggleSec = (k: 'details' | 'annotations' | 'resources' | 'checklist' | 'history') =>
+  const toggleSec = (k: 'details' | 'annotations' | 'resources' | 'checklist' | 'comments' | 'history') =>
     setSecOpen(prev => ({ ...prev, [k]: !prev[k] }));
+
+  useEffect(() => {
+    setLiveMcp(getSavedMcpEndpoints(bundle.id)[0] || null);
+  }, [bundle.id]);
+
+  const handlePublishLiveMcp = async () => {
+    if (publishingMcp) return;
+    setPublishingMcp(true);
+    try {
+      const created = await publishLiveMcpEndpoint(bundle, layer, unit, codeTarget, aiScope);
+      setLiveMcp(created);
+      await navigator.clipboard.writeText(created.endpoint).catch(() => {});
+      onNotify('Live MCP URL published & copied');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Failed to publish Live MCP URL');
+    } finally {
+      setPublishingMcp(false);
+    }
+  };
+
+  const handleRevokeLiveMcp = async () => {
+    if (!liveMcp || revokingMcp) return;
+    setRevokingMcp(true);
+    try {
+      await revokeLiveMcpEndpoint(liveMcp.id, liveMcp.revokeToken);
+      setLiveMcp(null);
+      onNotify('Live MCP endpoint revoked');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Failed to revoke MCP endpoint');
+    } finally {
+      setRevokingMcp(false);
+    }
+  };
+
+  const handleSubmitTeamComment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = newCommentText.trim();
+    if (!text || !onAddTeamComment || postingComment) return;
+    setPostingComment(true);
+    try {
+      await onAddTeamComment({ text, pinToLayer: pinCommentLayer });
+      setNewCommentText('');
+    } finally {
+      setPostingComment(false);
+    }
+  };
   const zoomRef = useRef<HTMLDivElement>(null);
   const zoomPortalRef = useRef<HTMLDivElement>(null);
   const [zoomMenuCoords, setZoomMenuCoords] = useState<{ top: number; right: number } | null>(null);
@@ -1644,6 +1728,149 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               )}
             </div>
 
+            {/* Shared Team Sync Comments (Milestone 4B) */}
+            {onAddTeamComment && (
+              <div className={`insp-block ${!secOpen.comments ? 'is-collapsed' : ''}`}>
+                <div className="block-head insp-acc-head">
+                  <button
+                    type="button"
+                    className="insp-acc-btn"
+                    onClick={() => toggleSec('comments')}
+                    aria-expanded={secOpen.comments}
+                  >
+                    <span className="insp-acc-chev">
+                      {secOpen.comments ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                    </span>
+                    <span className="block-title inline-ic">
+                      <MessageSquare size={11} />
+                      <span>Team comments</span>
+                    </span>
+                    {(teamSync?.comments?.length || 0) > 0 && (
+                      <span className="insp-acc-count mono">
+                        {teamSync!.comments.filter(c => !c.resolved).length}/{teamSync!.comments.length}
+                      </span>
+                    )}
+                  </button>
+                  <div className="sync-head-right">
+                    {teamSyncLive && (
+                      <span className="sync-live-pill" title="Live status & comments synced on this shared link">
+                        <span className="sync-live-dot" />
+                        <span>Live</span>
+                      </span>
+                    )}
+                    {onRefreshTeamSync && (
+                      <button
+                        type="button"
+                        className="quiet-icon-btn"
+                        onClick={() => onRefreshTeamSync()}
+                        title="Refresh team status & comments"
+                      >
+                        <RefreshCw size={11} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {secOpen.comments && (
+                  <div className="team-sync-body">
+                    <div className="team-author-row">
+                      <span className="team-author-lbl">Posting as</span>
+                      <input
+                        type="text"
+                        className="team-author-input"
+                        placeholder="Your name (e.g. Alex)"
+                        value={teamAuthor}
+                        onChange={e => onTeamAuthorChange?.(e.target.value)}
+                        maxLength={40}
+                      />
+                    </div>
+
+                    <form className="team-cmt-form" onSubmit={handleSubmitTeamComment}>
+                      <input
+                        type="text"
+                        className="fig-input"
+                        placeholder={pinCommentLayer ? `Comment on "${layer.name}"…` : 'Comment on this screen…'}
+                        value={newCommentText}
+                        onChange={e => setNewCommentText(e.target.value)}
+                        disabled={postingComment}
+                      />
+                      <div className="team-cmt-foot">
+                        <label className="team-pin-toggle">
+                          <input
+                            type="checkbox"
+                            checked={pinCommentLayer}
+                            onChange={e => setPinCommentLayer(e.target.checked)}
+                          />
+                          <span>Pin to layer</span>
+                        </label>
+                        <button
+                          type="submit"
+                          className="fig-btn-primary sm"
+                          disabled={!newCommentText.trim() || postingComment}
+                        >
+                          {postingComment ? 'Posting…' : 'Post'}
+                        </button>
+                      </div>
+                    </form>
+
+                    {(teamSync?.comments?.length || 0) > 0 ? (
+                      <div className="team-cmt-list">
+                        {teamSync!.comments.map(c => (
+                          <div key={c.id} className={`team-cmt-card ${c.resolved ? 'is-resolved' : ''}`}>
+                            <div className="team-cmt-meta">
+                              <span className="team-cmt-author">{c.author}</span>
+                              <span className="team-cmt-time mono">
+                                {new Date(c.createdAt).toLocaleTimeString(undefined, {
+                                  hour: '2-digit',
+                                  minute: '2-digit'
+                                })}
+                              </span>
+                              <div className="team-cmt-actions">
+                                {onToggleResolveTeamComment && (
+                                  <button
+                                    type="button"
+                                    className={`quiet-icon-btn ${c.resolved ? 'ic-ok' : ''}`}
+                                    onClick={() => onToggleResolveTeamComment(c.id)}
+                                    title={c.resolved ? 'Reopen comment' : 'Mark resolved'}
+                                  >
+                                    <CheckCircle2 size={11} />
+                                  </button>
+                                )}
+                                {onDeleteTeamComment && (
+                                  <button
+                                    type="button"
+                                    className="quiet-icon-btn"
+                                    onClick={() => onDeleteTeamComment(c.id)}
+                                    title="Delete comment"
+                                  >
+                                    <Trash2 size={10} />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            {c.layerId && (
+                              <button
+                                type="button"
+                                className="team-cmt-layer-pill"
+                                onClick={() => onSelectLayer(c.layerId!)}
+                                title="Select pinned layer"
+                              >
+                                # {c.layerName || c.layerId}
+                              </button>
+                            )}
+                            <div className="team-cmt-text">{c.text}</div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="quiet-empty">
+                        No team comments yet. Status &amp; comments sync live across shared links.
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Screen Version History */}
             {(bundle.history?.length || 0) > 0 && (
               <div className={`insp-block ${!secOpen.history ? 'is-collapsed' : ''}`}>
@@ -1835,6 +2062,90 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   {copiedKey === 'ai-mcp-json' ? <Check size={11} /> : <FileJson size={11} />}
                   <span>{copiedKey === 'ai-mcp-json' ? 'Copied JSON' : 'MCP JSON'}</span>
                 </button>
+              </div>
+
+              {/* Milestone 4A: Live Streamable HTTP MCP Endpoint (/api/mcp) */}
+              <div className="live-mcp-box">
+                {!liveMcp ? (
+                  <button
+                    type="button"
+                    className="live-mcp-publish-btn"
+                    onClick={handlePublishLiveMcp}
+                    disabled={publishingMcp}
+                    title="Publish a live read-only MCP URL for Cursor, Claude Code, and Windsurf"
+                  >
+                    {publishingMcp ? <Loader2 size={11} className="spin" /> : <Radio size={11} />}
+                    <span>{publishingMcp ? 'Publishing Live MCP…' : 'Create Live MCP URL'}</span>
+                  </button>
+                ) : (
+                  <div className="live-mcp-active">
+                    <div className="live-mcp-head">
+                      <span className="live-mcp-badge">
+                        <span className="sync-live-dot" />
+                        <span>Live MCP Endpoint</span>
+                      </span>
+                      <button
+                        type="button"
+                        className="live-mcp-revoke"
+                        onClick={handleRevokeLiveMcp}
+                        disabled={revokingMcp}
+                        title="Revoke live MCP access immediately"
+                      >
+                        {revokingMcp ? 'Revoking…' : 'Revoke'}
+                      </button>
+                    </div>
+                    <div className="live-mcp-url-row">
+                      <input
+                        type="text"
+                        readOnly
+                        value={liveMcp.endpoint}
+                        className="live-mcp-input mono"
+                        onFocus={e => e.currentTarget.select()}
+                        aria-label="Live MCP endpoint URL"
+                      />
+                      <button
+                        type="button"
+                        className="quiet-icon-btn"
+                        onClick={() => copyText(liveMcp.endpoint, 'live-mcp-url', 'Live MCP URL')}
+                        title="Copy MCP URL"
+                      >
+                        {copiedKey === 'live-mcp-url' ? <Check size={11} /> : <Copy size={11} />}
+                      </button>
+                    </div>
+                    <div className="live-mcp-snippets">
+                      <button
+                        type="button"
+                        className="asset-act-btn"
+                        onClick={() =>
+                          copyText(
+                            buildCursorMcpConfig(liveMcp.endpoint, bundle.name),
+                            'mcp-cursor-cfg',
+                            'Cursor .cursor/mcp.json'
+                          )
+                        }
+                        title="Copy .cursor/mcp.json configuration"
+                      >
+                        {copiedKey === 'mcp-cursor-cfg' ? <Check size={10} /> : <Copy size={10} />}
+                        <span>Cursor mcp.json</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="asset-act-btn"
+                        onClick={() =>
+                          copyText(
+                            buildClaudeCodeMcpCommand(liveMcp.endpoint, bundle.name),
+                            'mcp-claude-cmd',
+                            'Claude Code CLI command'
+                          )
+                        }
+                        title="Copy Claude Code MCP CLI command"
+                      >
+                        {copiedKey === 'mcp-claude-cmd' ? <Check size={10} /> : <Terminal size={10} />}
+                        <span>Claude CLI</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 

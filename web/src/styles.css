@@ -8149,6 +8149,425 @@ button:focus-visible,
   border-color: var(--blue);
 }
 
+/* ==================== MILESTONE 4A: LIVE MCP ENDPOINT (/api/mcp) ==================== */
+.live-mcp-box {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.live-mcp-publish-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  height: 25px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--dev-green);
+  background: var(--dev-green-soft);
+  border: 1px solid transparent;
+  transition: filter 0.12s, opacity 0.12s;
+}
+.live-mcp-publish-btn:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+.live-mcp-publish-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.live-mcp-active {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.live-mcp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.live-mcp-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--dev-green);
+}
+
+.live-mcp-revoke {
+  font-size: 10px;
+  color: var(--err-text);
+  opacity: 0.85;
+  transition: opacity 0.12s;
+}
+.live-mcp-revoke:hover:not(:disabled) {
+  opacity: 1;
+  text-decoration: underline;
+}
+
+.live-mcp-url-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.live-mcp-input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text-1);
+  font-size: 10px;
+  outline: none;
+}
+.live-mcp-input:focus {
+  border-color: var(--blue);
+}
+
+.live-mcp-snippets {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+/* ==================== MILESTONE 4B: SHARED TEAM SYNC COMMENTS ==================== */
+.sync-head-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sync-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: var(--dev-green-soft);
+  color: var(--dev-green);
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+.sync-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 99px;
+  background: var(--dev-green);
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.team-sync-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.team-author-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.team-author-lbl {
+  font-size: 10px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.team-author-input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text-1);
+  font-size: 11px;
+  outline: none;
+}
+.team-author-input:focus {
+  border-color: var(--blue);
+}
+
+.team-cmt-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.team-cmt-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.team-pin-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.team-pin-toggle input {
+  accent-color: var(--blue);
+}
+
+.team-cmt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.team-cmt-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border);
+}
+.team-cmt-card.is-resolved {
+  opacity: 0.58;
+}
+.team-cmt-card.is-resolved .team-cmt-text {
+  text-decoration: line-through;
+}
+
+.team-cmt-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.team-cmt-author {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.team-cmt-time {
+  font-size: 9.5px;
+  color: var(--text-3);
+}
+
+.team-cmt-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.team-cmt-layer-pill {
+  align-self: flex-start;
+  font-size: 9.5px;
+  font-weight: 500;
+  color: var(--blue);
+  background: var(--blue-soft);
+  padding: 1px 6px;
+  border-radius: 4px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.team-cmt-layer-pill:hover {
+  filter: brightness(1.08);
+}
+
+.team-cmt-text {
+  font-size: 11px;
+  color: var(--text-1);
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+/* ==================== MILESTONE 4C: FIGMA OAUTH + COMMUNITY PLUGIN POLISH ==================== */
+.fig-oauth-connected {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border);
+}
+
+.fig-oauth-user {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.fig-oauth-avatar,
+.fig-oauth-avatar-fallback {
+  width: 28px;
+  height: 28px;
+  border-radius: 99px;
+  flex-shrink: 0;
+}
+.fig-oauth-avatar {
+  object-fit: cover;
+  border: 1px solid var(--border);
+}
+.fig-oauth-avatar-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--dev-green-soft);
+  color: var(--dev-green);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.fig-oauth-meta {
+  min-width: 0;
+}
+
+.fig-oauth-handle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+
+.fig-oauth-pill {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--dev-green);
+  background: var(--dev-green-soft);
+  padding: 1px 6px;
+  border-radius: 99px;
+}
+
+.fig-oauth-sub {
+  font-size: 10px;
+  color: var(--text-3);
+  margin-top: 1px;
+}
+
+.fig-oauth-cta-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fig-oauth-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  height: 34px;
+  border-radius: 7px;
+  background: var(--text-1);
+  color: var(--bg-panel);
+  font-size: 12px;
+  font-weight: 600;
+  transition: opacity 0.12s;
+}
+.fig-oauth-btn:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.fig-oauth-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 10px;
+  color: var(--text-3);
+}
+.fig-oauth-divider::before,
+.fig-oauth-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.fig-oauth-setup-hint {
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface-2);
+  padding: 7px 9px;
+}
+
+.fig-oauth-setup-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+.fig-oauth-setup-toggle:hover {
+  color: var(--text-1);
+}
+
+.fig-oauth-guide-body {
+  margin-top: 7px;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--text-2);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.fig-oauth-guide-body code {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-1);
+}
+
+.fig-plugin-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 99px;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--dev-green);
+  background: var(--dev-green-soft);
+  vertical-align: middle;
+}
+
+.fig-plugin-caps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.fig-plugin-caps span {
+  font-size: 10px;
+  color: var(--text-2);
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border);
+  padding: 2px 7px;
+  border-radius: 5px;
+}
+
 
 
 

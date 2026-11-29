@@ -24,6 +24,18 @@ import {
 } from './lib/storage';
 import { decodeClipboardOrJson, decodeHashBundle, loadCloudShareLink } from './lib/transfer';
 import { fetchFigmaBundle, parseFigmaUrl } from './lib/figmaApi';
+import { consumeFigmaOAuthCallbackFromUrl, getFigmaSession } from './lib/figmaAuth';
+import {
+  addTeamComment,
+  deleteTeamComment,
+  fetchTeamSync,
+  getSavedAuthorName,
+  makeSyncRoomId,
+  saveAuthorName,
+  syncScreenStatus,
+  toggleResolveTeamComment,
+  type TeamSyncState
+} from './lib/teamSync';
 import { buildAiPrompt, buildMcpJson } from './lib/aiContext';
 import { fmtMod } from './lib/platform';
 import { InspectCanvas, type PadSide } from './components/InspectCanvas';
@@ -53,8 +65,6 @@ const VariablesTableModal = lazy(() =>
 const ReadyForDevFeed = lazy(() =>
   import('./components/ReadyForDevFeed').then(m => ({ default: m.ReadyForDevFeed }))
 );
-
-const FIGMA_PAT_STORAGE_KEY = 'devready:figma-pat';
 
 function shouldStartInEditor(): boolean {
   if (typeof window === 'undefined') return false;
@@ -116,6 +126,9 @@ export const App: React.FC = () => {
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [toast, setToast] = useState<{ msg: string; onUndo?: () => void } | null>(null);
   const [loadingCloud, setLoadingCloud] = useState(false);
+  const [activeShareId, setActiveShareId] = useState<string | null>(null);
+  const [teamSync, setTeamSync] = useState<TeamSyncState | null>(null);
+  const [teamAuthor, setTeamAuthor] = useState<string>(() => getSavedAuthorName());
   const vpRef = useRef({ w: 1280, h: 800 });
 
   const activeScreen = useMemo(
@@ -373,6 +386,20 @@ export const App: React.FC = () => {
         setScreens(merged);
       }
 
+      // Consume Figma OAuth callback fragment if returning from /api/figma-auth
+      const oauthRes = consumeFigmaOAuthCallbackFromUrl();
+      if (oauthRes.connected) {
+        notify(`Connected Figma as ${oauthRes.connected.user?.handle || 'your account'}`);
+        setImportTab('figma-url');
+        setShowImport(true);
+      } else if (oauthRes.unconfigured) {
+        notify('Figma OAuth is not configured on this server — use a Personal Access Token instead');
+        setImportTab('figma-url');
+        setShowImport(true);
+      } else if (oauthRes.error) {
+        notify(oauthRes.error);
+      }
+
       const url = new URL(window.location.href);
       const pathMatch = url.pathname.match(/^\/s\/([A-Za-z0-9_-]{4,32})$/);
       const shareId = url.searchParams.get('s') || (pathMatch ? pathMatch[1] : null);
@@ -386,6 +413,7 @@ export const App: React.FC = () => {
       }
 
       if (shareId) {
+        setActiveShareId(shareId);
         setLoadingCloud(true);
         setShowSamplePill(false);
         try {
@@ -515,22 +543,18 @@ export const App: React.FC = () => {
       return;
     }
 
-    // 2. Figma URL with node-id + saved token -> 1-step direct import!
+    // 2. Figma URL with node-id + active Figma session (OAuth or saved PAT) -> 1-step direct import!
     const parsed = parseFigmaUrl(trimmed);
-    let token = '';
-    try {
-      token = localStorage.getItem(FIGMA_PAT_STORAGE_KEY) || '';
-    } catch {
-      token = '';
-    }
-    if (parsed?.nodeId && token) {
+    const session = getFigmaSession();
+    if (parsed?.nodeId && session?.token) {
       setQuickImporting(true);
       try {
         const bundle = await fetchFigmaBundle({
           fileKey: parsed.fileKey,
           nodeId: parsed.nodeId,
           canonicalUrl: parsed.canonicalUrl,
-          token
+          token: session.token,
+          authType: session.authType
         });
         await upsertScreen(bundle, `Imported "${bundle.name}" from Figma`);
       } catch (e) {
@@ -542,7 +566,7 @@ export const App: React.FC = () => {
       return;
     }
 
-    // 3. Otherwise pre-fill TransferModal with the exact URL (frame picker or token setup)
+    // 3. Otherwise pre-fill TransferModal with the exact URL (frame picker or token/OAuth setup)
     openImportModal('figma-url', trimmed);
   };
 
@@ -553,15 +577,10 @@ export const App: React.FC = () => {
       openImportModal('figma-url', activeScreen.figmaUrl);
       return;
     }
-    let token = '';
-    try {
-      token = localStorage.getItem(FIGMA_PAT_STORAGE_KEY) || '';
-    } catch {
-      token = '';
-    }
-    if (!token) {
+    const session = getFigmaSession();
+    if (!session?.token) {
       openImportModal('figma-url', activeScreen.figmaUrl);
-      notify('Enter your Figma token once to sync latest changes');
+      notify('Connect Figma or enter your token once to sync latest changes');
       return;
     }
     setSyncingFigma(true);
@@ -572,7 +591,8 @@ export const App: React.FC = () => {
         fileName: activeScreen.fileName,
         pageName: activeScreen.pageName,
         canonicalUrl: activeScreen.figmaUrl,
-        token
+        token: session.token,
+        authType: session.authType
       });
       await upsertScreen(
         { ...fresh, id: activeScreen.id },
@@ -599,6 +619,79 @@ export const App: React.FC = () => {
     setShowReadyFeed(false);
   }, []);
 
+  const activeSyncRoom = useMemo(
+    () => makeSyncRoomId(activeScreen.id, activeScreen.source === 'cloud-link' ? activeShareId : null),
+    [activeScreen.id, activeScreen.source, activeShareId]
+  );
+
+  const refreshTeamSync = useCallback(async () => {
+    const synced = await fetchTeamSync(activeSyncRoom);
+    setTeamSync(synced);
+    if (synced.status && synced.status !== activeScreen.status) {
+      setScreens(prev =>
+        prev.map(s => (s.id === activeScreen.id ? { ...s, status: synced.status! } : s))
+      );
+    }
+  }, [activeSyncRoom, activeScreen.id, activeScreen.status]);
+
+  useEffect(() => {
+    if (activeView !== 'editor') return;
+    let alive = true;
+    fetchTeamSync(activeSyncRoom).then(synced => {
+      if (!alive) return;
+      setTeamSync(synced);
+      if (synced.status && synced.status !== activeScreen.status) {
+        setScreens(prev =>
+          prev.map(s => (s.id === activeScreen.id ? { ...s, status: synced.status! } : s))
+        );
+      }
+    });
+
+    // Poll every 15s on shared links + refresh on tab focus
+    const onFocus = () => {
+      refreshTeamSync().catch(() => {});
+    };
+    window.addEventListener('focus', onFocus);
+    const interval = activeShareId
+      ? window.setInterval(() => {
+          refreshTeamSync().catch(() => {});
+        }, 15000)
+      : undefined;
+
+    return () => {
+      alive = false;
+      window.removeEventListener('focus', onFocus);
+      if (interval !== undefined) window.clearInterval(interval);
+    };
+  }, [activeView, activeSyncRoom, activeShareId, activeScreen.id, activeScreen.status, refreshTeamSync]);
+
+  const handleTeamAuthorChange = (name: string) => {
+    setTeamAuthor(name);
+    saveAuthorName(name);
+  };
+
+  const handleAddTeamComment = async (opts: { text: string; pinToLayer: boolean }) => {
+    const next = await addTeamComment(activeSyncRoom, {
+      author: teamAuthor || 'Developer',
+      text: opts.text,
+      layerId: opts.pinToLayer ? selectedLayer.id : undefined,
+      layerName: opts.pinToLayer ? selectedLayer.name : undefined
+    });
+    setTeamSync(next);
+    notify(opts.pinToLayer ? `Commented on "${selectedLayer.name}"` : 'Posted team comment');
+  };
+
+  const handleToggleResolveTeamComment = async (commentId: string) => {
+    const next = await toggleResolveTeamComment(activeSyncRoom, commentId, teamAuthor || 'Developer');
+    setTeamSync(next);
+  };
+
+  const handleDeleteTeamComment = async (commentId: string) => {
+    const next = await deleteTeamComment(activeSyncRoom, commentId, teamAuthor || 'Developer');
+    setTeamSync(next);
+    notify('Deleted comment');
+  };
+
   const handleStatusChange = async (id: string, status: ScreenStatus) => {
     const target = screens.find(s => s.id === id);
     if (!target || target.status === status) return;
@@ -618,6 +711,13 @@ export const App: React.FC = () => {
     };
     await saveScreen(updated);
     setScreens(prev => prev.map(s => (s.id === id ? updated : s)));
+    // Sync status live to shared room
+    const room = makeSyncRoomId(id, target.source === 'cloud-link' ? activeShareId : null);
+    syncScreenStatus(room, status, teamAuthor || 'Developer')
+      .then(st => {
+        if (id === activeScreen.id) setTeamSync(st);
+      })
+      .catch(() => {});
   };
 
   const handleChecklistChange = async (items: ChecklistItem[]) => {
@@ -891,6 +991,14 @@ export const App: React.FC = () => {
                 }}
                 onSelectLayer={setSelectedLayerId}
                 onNotify={notify}
+                teamSync={teamSync}
+                teamSyncLive={Boolean(teamSync && teamSync.backend !== 'local')}
+                teamAuthor={teamAuthor}
+                onTeamAuthorChange={handleTeamAuthorChange}
+                onAddTeamComment={handleAddTeamComment}
+                onToggleResolveTeamComment={handleToggleResolveTeamComment}
+                onDeleteTeamComment={handleDeleteTeamComment}
+                onRefreshTeamSync={refreshTeamSync}
               />
             )
           )}

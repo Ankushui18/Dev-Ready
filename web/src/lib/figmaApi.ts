@@ -10,6 +10,7 @@ import type {
   TypographySpec
 } from '../types';
 import { validateBundle } from './transfer';
+import { buildFigmaAuthHeader } from './figmaAuth';
 
 export interface ParsedFigmaUrl {
   fileKey: string;
@@ -454,15 +455,13 @@ async function fetchWithTimeout(url: string, init?: RequestInit, timeoutMs = FIG
   }
 }
 
-async function figmaFetch(path: string, token: string): Promise<Response> {
+async function figmaFetch(path: string, token: string, authType?: 'oauth' | 'pat'): Promise<Response> {
   const res = await fetchWithTimeout(`https://api.figma.com/v1${path}`, {
-    headers: {
-      'X-Figma-Token': token.trim()
-    }
+    headers: buildFigmaAuthHeader(token, authType)
   });
   if (!res.ok) {
     if (res.status === 403) {
-      throw new Error('Figma rejected the token (403). Check your Personal Access Token and file permissions.');
+      throw new Error('Figma rejected the credential (403). Reconnect Figma or check your access token permissions.');
     }
     if (res.status === 404) {
       throw new Error('Figma file or frame not found (404). Verify the URL and node-id.');
@@ -480,7 +479,8 @@ async function fetchScreenshotDataUrl(
   nodeId: string,
   token: string,
   width: number,
-  height: number
+  height: number,
+  authType?: 'oauth' | 'pat'
 ): Promise<string | undefined> {
   const maxDim = Math.max(width, height);
   const attempts: Array<{ scale: number; format: 'png' | 'jpg' }> =
@@ -505,7 +505,8 @@ async function fetchScreenshotDataUrl(
     try {
       const imgRes = await figmaFetch(
         `/images/${encodeURIComponent(fileKey)}?ids=${encodeURIComponent(nodeId)}&scale=${scale}&format=${format}`,
-        token
+        token,
+        authType
       );
       const data = (await imgRes.json()) as { images?: Record<string, string | null> };
       const imageUrl = data.images?.[nodeId];
@@ -532,9 +533,10 @@ async function fetchScreenshotDataUrl(
 
 export async function listFigmaFrames(
   fileKey: string,
-  token: string
+  token: string,
+  authType?: 'oauth' | 'pat'
 ): Promise<{ fileName: string; frames: FigmaFrameCandidate[] }> {
-  const res = await figmaFetch(`/files/${encodeURIComponent(fileKey)}?depth=2`, token);
+  const res = await figmaFetch(`/files/${encodeURIComponent(fileKey)}?depth=2`, token, authType);
   const data = (await res.json()) as { name?: string; document?: { children?: FigmaNode[] } };
   const fileName = data.name || 'Figma File';
   const frames: FigmaFrameCandidate[] = [];
@@ -571,14 +573,16 @@ export async function fetchFigmaBundle(opts: {
   pageName?: string;
   canonicalUrl?: string;
   token: string;
+  authType?: 'oauth' | 'pat';
   onStage?: (msg: string) => void;
 }): Promise<DevReadyBundle> {
-  const { fileKey, nodeId, token, onStage } = opts;
+  const { fileKey, nodeId, token, authType, onStage } = opts;
 
   onStage?.('Fetching frame layers from Figma…');
   const nodeRes = await figmaFetch(
     `/files/${encodeURIComponent(fileKey)}/nodes?ids=${encodeURIComponent(nodeId)}`,
-    token
+    token,
+    authType
   );
   const payload = (await nodeRes.json()) as {
     name?: string;
@@ -608,7 +612,8 @@ export async function fetchFigmaBundle(opts: {
     nodeId,
     token,
     Math.max(1, Math.round(rootBox.width)),
-    Math.max(1, Math.round(rootBox.height))
+    Math.max(1, Math.round(rootBox.height)),
+    authType
   );
 
   const bgFill = root.fills?.find(f => f.type === 'SOLID' && f.color)?.color;
