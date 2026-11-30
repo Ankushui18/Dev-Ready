@@ -290,8 +290,10 @@ def run_suite() -> None:
                 "the app injected a stylesheet for weights index.html already loads"
             )
             sheet = page.evaluate(
-                "() => [...document.querySelectorAll('link[href*=\'fonts.googleapis.com/css2\']')]"
-                ".map(l => l.getAttribute('href')).join(' ')"
+                """() => {
+                const sel = 'link[href*="fonts.googleapis.com/css2"]';
+                return [...document.querySelectorAll(sel)].map(l => l.getAttribute('href')).join(' ');
+            }"""
             )
             assert "family=Inter:wght@400;500;600;700" in sheet, f"studio sheet not on the page: {sheet!r}"
             for url in font_requests:
