@@ -133,12 +133,34 @@ def start_dist_server() -> tuple[ThreadingSpaServer, str]:
     return httpd, f"http://127.0.0.1:{port}"
 
 
+FONT_FAILURES: list[str] = []
+
+
+def note_font_failure(req) -> None:
+    """Records a Google Fonts request the page could not finish.
+
+    A `srcdoc` iframe (the live preview, the standalone viewer) is destroyed the moment its modal
+    closes, and Chromium then reports every request still in flight inside that frame as a failure —
+    `net::ERR_ABORTED`, which says nothing about the app. What the live pane must fetch is checked
+    structurally from its own srcdoc below, so an abort is ignored only outside the main frame: a
+    face the studio document itself never loaded is still the signal it was meant to be.
+    """
+    if "fonts.g" not in req.url:
+        return
+    aborted = (req.failure or "").startswith("net::ERR_ABORTED")
+    main_frame = req.frame is not None and req.frame is req.frame.page.main_frame
+    if aborted and not main_frame:
+        return
+    where = req.frame.url if req.frame is not None else "?"
+    FONT_FAILURES.append(f"{req.url} (in {where})")
+
+
 def run_suite() -> None:
     httpd, base_url = start_dist_server()
     page_errors: list[str] = []
     catalog = load_font_catalog()
     font_requests: list[str] = []
-    font_failures: list[str] = []
+    font_failures = FONT_FAILURES  # the request listener above appends to this same list
 
     try:
         with sync_playwright() as p:
@@ -147,7 +169,7 @@ def run_suite() -> None:
             page = context.new_page()
             page.on("pageerror", lambda err: page_errors.append(str(err)))
             page.on("request", lambda req: font_requests.append(req.url) if "fonts.googleapis.com/css2" in req.url else None)
-            page.on("requestfailed", lambda req: font_failures.append(req.url) if "fonts.g" in req.url else None)
+            page.on("requestfailed", note_font_failure)
 
             # Stub external Google Fonts & API calls so CI stays 100% deterministic
             page.route("https://fonts.googleapis.com/**", lambda route: route.fulfill(status=200, body=""))
@@ -340,9 +362,9 @@ def run_suite() -> None:
             for href in links:
                 requested = check_css2_url(href, catalog, "live pane")
                 assert "Inter" in requested, f"the live pane never asks for the body family it styles with: {href}"
+            assert not font_failures, f"font requests the browser could not load: {font_failures}"
             page.keyboard.press("Escape")
             preview.wait_for(state="hidden", timeout=5000)
-            assert not font_failures, f"font requests the browser could not load: {font_failures}"
             print(
                 f"  \u2713 Webfonts: {len(font_requests)} css2 request(s) from the running app, every one"
                 " a family Google hosts at a weight it publishes; canvas stack and preview <link> agree"
