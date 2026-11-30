@@ -10,7 +10,10 @@ rendering, interactions, accessibility, security sandboxing, and mobile layout:
   4. Share Modal (24h/7d/30d TTL & burn-after-N view limits + Escape close)
   5. Compare / Pixel-Diff QA Overlay mode activation
   6. Mobile (390x844) slide-over Layers / Inspect drawer toggle & backdrop dismissal
-  7. Zero uncaught JavaScript page errors across the entire flow
+  7. Webfonts: every css2 request the running app sends names a hosted family at a published weight,
+     the canvas renders with the design's family, and the handed-over HTML fetches what its CSS names
+  8. PWA manifest, service worker precache & a true offline reload
+  9. Zero uncaught JavaScript page errors across the entire flow
 """
 
 from __future__ import annotations
@@ -18,9 +21,11 @@ from __future__ import annotations
 import functools
 import http.server
 import pathlib
+import re
 import socketserver
 import sys
 import threading
+from urllib.parse import parse_qs, unquote_plus, urlparse
 
 from playwright.sync_api import sync_playwright
 
@@ -54,6 +59,64 @@ class ThreadingSpaServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
 
+def load_font_catalog() -> dict[str, int]:
+    """Google's catalog as {lowercased family: weight bitmask}, read from the file the app bundles.
+
+    The web engine builds its <link> URLs from exactly this table (web/src/data/googleFontsCatalog.ts,
+    vendored from the plugin by `npm run sync:fonts`), so the browser test can check the URLs the
+    running app asked for against the same source of truth: a family in a request must be hosted, and
+    every weight must be one that family publishes. Parsed here rather than imported so the test stays
+    a plain script — the record format is `family|category|base36 bitmask|min-max` per `;`-row, with
+    bits 0-8 the upright 100..900 weights and bits 9-17 the italics."""
+    src = (WEB_DIR / "src" / "data" / "googleFontsCatalog.ts").read_text(encoding="utf-8")
+    literal = re.search(r"export const GOOGLE_FONTS_CATALOG = '([^']*)'", src)
+    assert literal, "could not read GOOGLE_FONTS_CATALOG — did the catalog file change shape?"
+    out: dict[str, int] = {}
+    for row in literal.group(1).split(";"):
+        if not row:
+            continue
+        parts = row.split("|")
+        out[parts[0].lower()] = int(parts[2], 36) if len(parts) > 2 else 0
+    return out
+
+
+def check_css2_url(url: str, catalog: dict[str, int], where: str) -> list[str]:
+    """Asserts one css2 request is a URL Google can answer, and returns the families it names.
+
+    This is the whole point of the font fix: `css2` never errors on a family it does not host or a
+    weight it does not publish, it answers *without* that face, so a bad request looks like a font
+    that silently failed to load. Checked from the request the browser actually sent.
+    """
+    query = parse_qs(urlparse(url).query, keep_blank_values=True)
+    families = query.get("family", [])
+    assert families, f"{where}: css2 request with no family= param: {url}"
+    assert len(families) <= 10, f"{where}: more than 10 families in one request ({len(families)}): {url}"
+    assert re.search(r"[?&]display=swap(?:&|$)", url), f"{where}: request does not ask for font-display:swap: {url}"
+    seen: set[str] = []
+    for entry in families:
+        name = unquote_plus(entry.split(":", 1)[0]).strip()
+        spec = entry.split(":", 1)[1] if ":" in entry else ""
+        assert name, f"{where}: empty family in {url}"
+        key = name.lower()
+        assert key not in seen, f"{where}: {name!r} requested twice in one URL: {url}"
+        seen.append(key)
+        mask = catalog.get(key)
+        assert mask is not None, (
+            f"{where}: the app asked Google Fonts for {name!r}, which it does not host — a request "
+            f"that names an unhosted family comes back without it and the text falls back in silence: {url}"
+        )
+        axis = spec.split("@", 1)[1] if "@" in spec else ""
+        if spec.startswith("ital,"):
+            asked = [(int(w), it == "1") for it, w in re.findall(r"(\d),(\d{3})", axis)]
+        else:
+            asked = [(int(w), False) for w in re.findall(r"\d{3}", axis)] or [(400, False)]
+        for weight, italic in asked:
+            assert weight % 100 == 0 and 100 <= weight <= 900, f"{where}: {name} asked for off-ladder weight {weight}: {url}"
+            bit = (9 if italic else 0) + weight // 100 - 1
+            assert mask & (1 << bit), f"{where}: {name} does not publish {weight}{' italic' if italic else ''}, so css2 would answer without it: {url}"
+    return seen
+
+
 def start_dist_server() -> tuple[ThreadingSpaServer, str]:
     if not (DIST_DIR / "index.html").exists():
         raise RuntimeError(f"Missing {DIST_DIR / 'index.html'} — run `npm --prefix web run build` first.")
@@ -68,6 +131,9 @@ def start_dist_server() -> tuple[ThreadingSpaServer, str]:
 def run_suite() -> None:
     httpd, base_url = start_dist_server()
     page_errors: list[str] = []
+    catalog = load_font_catalog()
+    font_requests: list[str] = []
+    font_failures: list[str] = []
 
     try:
         with sync_playwright() as p:
@@ -75,6 +141,8 @@ def run_suite() -> None:
             context = browser.new_context(viewport={"width": 1366, "height": 860})
             page = context.new_page()
             page.on("pageerror", lambda err: page_errors.append(str(err)))
+            page.on("request", lambda req: font_requests.append(req.url) if "fonts.googleapis.com/css2" in req.url else None)
+            page.on("requestfailed", lambda req: font_failures.append(req.url) if "fonts.g" in req.url else None)
 
             # Stub external Google Fonts & API calls so CI stays 100% deterministic
             page.route("https://fonts.googleapis.com/**", lambda route: route.fulfill(status=200, body=""))
@@ -207,7 +275,73 @@ def run_suite() -> None:
             assert stage.get_attribute("data-mobile-drawer") == "none"
             print("  ✓ Mobile (390x844) slide-over Layers/Inspect drawers & backdrop dismissal")
 
-            # 7. PWA Manifest, Service Worker Registration & True Offline Mode Reload
+            # 7. Webfonts in a real browser: what the app asks Google for, and what it writes down
+            page.set_viewport_size({"width": 1366, "height": 860})
+            font_requests.clear()
+            font_failures.clear()
+            page.goto(base_url, wait_until="networkidle")
+            page.locator(".ws-card").first.click()
+            page.locator("[role='tree'][aria-label='Layer hierarchy']").wait_for(state="visible", timeout=10000)
+
+            # The demo file is set in Inter 400-700, which the studio's own stylesheet already covers,
+            # so the app must not fire a second request for faces that are on screen. Requesting what
+            # is already loaded and skipping what is not are the same bug seen from two sides.
+            assert page.locator("link[data-devready-gfonts]").count() == 0, (
+                "the app injected a stylesheet for weights index.html already loads"
+            )
+            sheet = page.evaluate(
+                "() => [...document.querySelectorAll('link[href*=\'fonts.googleapis.com/css2\']')]"
+                ".map(l => l.getAttribute('href')).join(' ')"
+            )
+            assert "family=Inter:wght@400;500;600;700" in sheet, f"studio sheet not on the page: {sheet!r}"
+            for url in font_requests:
+                check_css2_url(url, catalog, "studio document")
+
+            # The artboard has to render with the design's family named, not the UA default.
+            canvas = page.evaluate(
+                """() => {
+                const host = document.querySelector('.ui3-stage .artboard-vector-root')
+                    || document.querySelector('.artboard-vector-root');
+                if (!host) return { error: 'no .artboard-vector-root canvas rendered on the stage' };
+                const nodes = [...host.querySelectorAll('div')].filter(
+                    d => d.style.fontFamily && d.textContent.trim().length > 3
+                );
+                if (!nodes.length) return { error: 'no canvas text layer carries an inline font-family' };
+                const n = nodes[0];
+                return { count: nodes.length, inline: n.style.fontFamily, computed: getComputedStyle(n).fontFamily };
+            }"""
+            )
+            assert "error" not in canvas, f"canvas font check: {canvas['error']}"
+            assert "Inter" in canvas["inline"], f"canvas dropped the design's family: {canvas['inline']!r}"
+            assert re.search(r"(sans-serif|serif|monospace|cursive)\s*$", canvas["computed"]), (
+                f"canvas stack ends on no generic, so a missing face has nothing to fall back to: {canvas['computed']!r}"
+            )
+
+            # And the live pane must fetch what it names. It is a srcdoc document, so it can never see
+            # the studio's own <link> — a frame that writes `font-family: 'Poppins'` and fetches nothing
+            # is exactly the "font loaded in the app but not in the preview" report.
+            assert page.locator(".font-missing-note").count() == 0, (
+                "the artboard claims a demo family is not on Google Fonts"
+            )
+            page.locator(".p-tab").filter(has_text="Inspect").click()
+            page.locator(".live-preview-pill").click()
+            preview = page.locator(".pg-modal-live")
+            preview.wait_for(state="visible", timeout=10000)
+            srcdoc = preview.locator("iframe.pg-live-iframe").get_attribute("srcdoc") or ""
+            links = re.findall(r"<link[^>]*href=\"([^\"]*fonts\.googleapis\.com/css2[^\"]*)\"", srcdoc)
+            assert links, "the live pane fetches no webfont at all, so any family it names renders in the fallback"
+            for href in links:
+                requested = check_css2_url(href, catalog, "live pane")
+                assert "Inter" in requested, f"the live pane never asks for the body family it styles with: {href}"
+            page.keyboard.press("Escape")
+            preview.wait_for(state="hidden", timeout=5000)
+            assert not font_failures, f"font requests the browser could not load: {font_failures}"
+            print(
+                f"  \u2713 Webfonts: {len(font_requests)} css2 request(s) from the running app, every one"
+                " a family Google hosts at a weight it publishes; canvas stack and preview <link> agree"
+            )
+
+            # 8. PWA Manifest, Service Worker Registration & True Offline Mode Reload
             page.set_viewport_size({"width": 1366, "height": 860})
             page.goto(base_url, wait_until="networkidle")
             manifest_ok = page.evaluate("""async () => {
@@ -244,7 +378,7 @@ def run_suite() -> None:
             browser.close()
 
         assert not page_errors, f"Uncaught JS page errors detected: {page_errors}"
-        print("\nSummary: All 7 real-browser Playwright E2E checks PASSED (0 JS errors).\n")
+        print("\nSummary: All 8 real-browser Playwright E2E checks PASSED (0 JS errors).\n")
     finally:
         httpd.shutdown()
         httpd.server_close()
