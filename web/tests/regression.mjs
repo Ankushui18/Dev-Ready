@@ -72,6 +72,7 @@ try {
       path.join(WEB_DIR, 'src/lib/aiContext.ts'),
       path.join(WEB_DIR, 'src/lib/assetExport.ts'),
       path.join(WEB_DIR, 'src/lib/codegen.ts'),
+      path.join(WEB_DIR, 'src/lib/color.ts'),
       path.join(WEB_DIR, 'src/lib/responsive.ts'),
       path.join(WEB_DIR, 'src/lib/transfer.ts'),
       path.join(WEB_DIR, 'src/lib/a11y.ts'),
@@ -1420,6 +1421,162 @@ try {
       assert.ok(
         srcdoc.includes('background-color: #FFFFFF;'),
         'The root layer fill must reach the Live pane stylesheet too'
+      );
+    }
+  );
+
+  await runTest(
+    'Codegen colours: every target gets the colour the design asked for, in syntax it can compile',
+    async () => {
+      const cg = await import(pathToFileURL(path.join(OUT_DIR, 'lib/codegen.js')).href);
+      const col = await import(pathToFileURL(path.join(OUT_DIR, 'lib/color.js')).href);
+
+      // --- the parser itself: the formats a design tool actually writes, and nothing else ---
+      assert.deepEqual({ r: col.parseCssColor('#abc').r, g: col.parseCssColor('#abc').g, b: col.parseCssColor('#abc').b }, { r: 170, g: 187, b: 204 }, '3-digit hex must expand per channel');
+      assert.equal(col.parseCssColor('#0D99FF').a, 1, 'opaque hex must not gain alpha');
+      assert.equal(Math.round(col.parseCssColor('#0D99FF80').a * 100), 50, '8-digit hex carries its own alpha');
+      assert.equal(Math.round(col.parseCssColor('rgba(9, 153, 255, 0.4)').a * 10), 4, 'legacy rgba() with commas');
+      assert.equal(col.parseCssColor('rgb(13 153 255 / 50%)').r, 13, 'modern rgb() with slashes');
+      assert.equal(col.canonicalColor('hsl(210deg 100% 50%)').hex, '#0080ff', 'hsl() must convert, not pass through as a name');
+      assert.equal(col.canonicalColor('rebeccapurple').hex, '#663399', 'CSS colour keywords');
+      assert.equal(col.parseCssColor('transparent').a, 0, 'transparent is black at zero alpha');
+      assert.equal(col.parseCssColor('nonsense'), null, 'an unreadable colour must come back null, never guessed');
+      assert.equal(col.parseCssColor('rgb(999, 0, 0)'), null, 'out-of-range channels are not a colour');
+      assert.equal(col.canonicalColor('#0D99FF').hex, '#0D99FF', 'an opaque hex keeps the spelling the design used');
+      assert.equal(col.canonicalColor('rgba(9, 153, 255, 0.4)').argbUpper, '660999FF', 'AARRGGBB for the compiled targets');
+
+      const CORPUS = ['#0D99FF', '#FFF', '#FFFFFF', '#000', '#0D99FF80', 'rgba(0, 0, 0, 0.5)', 'rgb(13 153 255 / 50%)', 'hsl(210deg 100% 50%)', 'hsla(210, 100%, 50%, 0.5)', 'rebeccapurple', 'transparent', 'currentColor', 'nonsense-color'];
+      const swatch = (color, opacity) => ({
+        id: 'c',
+        name: 'Swatch',
+        type: 'RECTANGLE',
+        x: 0,
+        y: 0,
+        width: 120,
+        height: 48,
+        fills: [{ type: 'SOLID', color, ...(opacity === undefined ? {} : { opacity }), token: '--color-surface' }],
+        strokes: [{ color, width: 1, align: 'INSIDE' }],
+        effects: [{ type: 'DROP_SHADOW', x: 0, y: 8, blur: 24, spread: -2, color }, { type: 'INNER_SHADOW', x: 0, y: 1, blur: 2, color: 'rgba(0, 0, 0, 0.2)' }],
+        radius: 8
+      });
+
+      for (const color of CORPUS) {
+        // --- Tailwind: a space inside an arbitrary value ends the class, so the rule never exists ---
+        const tw = cg.generateCode(swatch(color), 'tailwind', 'px');
+        const classes = (tw.match(/class(?:Name)?="([^"]*)"/) || [, tw])[1].split(/\s+/).filter(Boolean);
+        for (const cls of classes) {
+          assert.equal(
+            (cls.match(/\[/g) || []).length,
+            (cls.match(/\]/g) || []).length,
+            `"${cls}" from ${color}: a bracket that does not close inside one class token means Tailwind generated no rule`
+          );
+          assert.ok(!cls.includes(' '), `"${cls}" from ${color}: a raw space splits the class attribute in two`);
+        }
+        assert.ok(classes.some(c => /^(bg|text)-/.test(c)), `${color}: the fill produced no colour utility at all`);
+        assert.ok(
+          !classes.some(c => /-\[\]/.test(c)),
+          `${color}: an empty arbitrary value is a class that styles nothing`
+        );
+
+        // --- compiled targets: one bad character is a build error, so the literal must be well-formed ---
+        for (const target of ['compose', 'flutter']) {
+          const out = cg.generateCode(swatch(color), target, 'px');
+          for (const lit of out.match(/Color\(0x[0-9A-Fa-f(), .]+\)/g) || []) {
+            const body = lit.slice('Color(0x'.length, -1);
+            assert.match(body, /^[0-9A-F]{8}$/u, `${target}: "${lit}" from ${color} is not a 0xAARRGGBB literal (the file would not compile)`);
+          }
+          assert.ok(!/Color\(0x[^)]*[G-Za-z][^)]*\)/u.test(out), `${target}: ${color} leaked raw CSS text into a numeric literal`);
+        }
+        // --- React Native takes a colour *string*, so anything we can read is handed over as a hex ---
+        const rn = cg.generateCode(swatch(color), 'react-native', 'px');
+        const rnColors = [...rn.matchAll(/(?:backgroundColor|borderColor|color): '([^']+)'/g)].map(m => m[1]);
+        assert.ok(rnColors.length >= 2, `${color}: React Native lost the fill and the border`);
+        if (col.parseCssColor(color)) {
+          for (const value of rnColors) {
+            assert.match(
+              value,
+              /^(#[0-9a-fA-F]{3,8}|(rgba?|hsla?)\([^)]*\))$/u,
+              `react-native: "${value}" should have been written as a colour React Native can parse, from ${color}`
+            );
+          }
+        }
+      }
+
+      // --- a fill opacity must reach the colour, whatever notation it arrived in ---
+      // Same swatch without a token, so the declaration shows the colour itself rather than the
+      // `var(--token, …)` wrapper the theme-aware targets add.
+      const plain = (color, opacity) => ({ ...swatch(color, opacity), fills: [{ type: 'SOLID', color, ...(opacity === undefined ? {} : { opacity }) }], strokes: undefined, effects: [] });
+      assert.match(cg.generateCode(plain('#FFF', 0.5), 'html-css', 'px'), /background-color: rgba\(255, 255, 255, 0\.5\);/u, 'a 3-digit hex lost its layer opacity');
+      assert.match(cg.generateCode(plain('#0D99FF80', 0.5), 'html-css', 'px'), /background-color: rgba\(13, 153, 255, 0\.25\);/u, 'colour alpha and layer opacity must multiply');
+      assert.ok(cg.generateCode(plain('#FFF', 0.5), 'tailwind', 'px').includes('bg-white/50'), 'Tailwind lost a layer opacity');
+      assert.ok(
+        /bg-\[#00000080\](?!\/)/u.test(cg.generateCode(plain('rgba(0, 0, 0, 0.5)'), 'tailwind', 'px')),
+        'a translucent colour must keep its alpha in the hex without a second /NN modifier'
+      );
+      assert.ok(
+        !/bg-\[[^\]]* /u.test(cg.generateCode(plain('rgba(0, 0, 0, 0.5)'), 'tailwind', 'px')),
+        'a colour utility may never contain a space'
+      );
+
+      // --- SwiftUI builds from channels, so alpha has to be carried explicitly ---
+      assert.match(
+        cg.generateCode(swatch('rgba(0, 0, 0, 0.5)'), 'swiftui', 'px'),
+        /Color\(red: 0\.000, green: 0\.000, blue: 0\.000, opacity: 0\.5\)/u,
+        'SwiftUI flattened a translucent fill to opaque'
+      );
+
+      // --- the shadow must say what the design said, in both Tailwind flavours ---
+      const shadowed = cg.generateCode(swatch('#0D99FF'), 'tailwind', 'px');
+      assert.ok(!/\bshadow-md\b/.test(shadowed), 'a blanket shadow-md discards the design offset, blur, spread and colour');
+      assert.match(shadowed, /shadow-\[0px_8px_24px_-2px_#0D99FF[^\]]*\]/u, 'Tailwind must carry the real shadow geometry');
+      assert.ok(/inset/u.test(shadowed), 'the inner shadow vanished from the Tailwind output');
+      const cssShadow = cg.generateCode(swatch('#0D99FF'), 'html-css', 'px').match(/box-shadow: ([^;]+);/)[1];
+      assert.ok(cssShadow.includes('inset') && cssShadow.includes('24px'), 'CSS output lost a shadow layer');
+      const [twGeom] = shadowed.match(/shadow-\[([^\]]+)\]/u);
+      for (const geom of ['0px', '8px', '24px', '-2px']) {
+        assert.ok(cssShadow.includes(geom) && twGeom.includes(geom.replace(/_/g, '_')), `${geom} differs between the CSS and Tailwind shadow for the same layer`);
+      }
+    }
+  );
+
+  await runTest(
+    'Codegen budget: the React Native markup, keys and styles stop at the same layer as the note claims',
+    async () => {
+      const cg = await import(pathToFileURL(path.join(OUT_DIR, 'lib/codegen.js')).href);
+      const budget = cg.MAX_CODEGEN_NODES;
+      const kids = [];
+      for (let i = 0; i < budget + 100; i++) {
+        kids.push({
+          id: `k${i}`,
+          name: `Row ${i}`,
+          type: 'FRAME',
+          x: 0,
+          y: i * 40,
+          width: 300,
+          height: 36,
+          children: [{ id: `t${i}`, name: `Label ${i}`, type: 'TEXT', x: 0, y: 0, width: 120, height: 20, text: `copy ${i}` }]
+        });
+      }
+      const huge = { id: 'r', name: 'Huge', type: 'FRAME', x: 0, y: 0, width: 1440, height: (budget + 100) * 40, children: kids };
+      const out = cg.generateCode(huge, 'react-native', 'px');
+
+      assert.match(out, /Note: this selection has/u, 'an over-budget selection must say that layers were left out');
+      assert.ok(!/styles\.undefined/.test(out), 'a style key the StyleSheet never defines renders the element unstyled, silently');
+      const defined = new Set([...out.matchAll(/^ {2}([A-Za-z0-9_]+): \{/gm)].map(m => m[1]));
+      const refs = [...out.matchAll(/styles\.([A-Za-z0-9_]+)/g)].map(m => m[1]);
+      assert.ok(refs.length > 0, 'expected the generated component to reference its styles');
+      for (const ref of refs) {
+        assert.ok(defined.has(ref), `styles.${ref} is referenced but never defined`);
+      }
+      // The markup cannot be bigger than the budget the note describes: an earlier version walked the
+      // whole tree here, so ~800 of the 1400 emitted elements carried no style at all.
+      const elements = (out.match(/<(View|Text)\b/g) || []).length;
+      assert.ok(elements <= budget, `${elements} elements emitted for a ${budget}-layer budget`);
+      const [file] = cg.generateCodeFiles(huge, 'react-native', 'px', 'HugeScreen');
+      assert.equal(
+        (file.code.match(/<(View|Text)\b/g) || []).length,
+        elements,
+        'the file export and the code panel must emit the same elements for one tree'
       );
     }
   );

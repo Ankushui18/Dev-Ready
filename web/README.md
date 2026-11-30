@@ -45,6 +45,29 @@ bundles, and fails the build if a request names a family Google does not host or
 
 ---
 
+## Colours in generated code
+
+`FillSpec.color` is documented as a hex string, and both importers write hex — but a bundle can also
+arrive as pasted JSON, an uploaded `.devready.json`, or a share link, and those say
+`rgba(0, 0, 0, 0.5)` or `hsl(210deg 100% 50%)` as often as not. Generated code therefore parses the
+colour once, in `web/src/lib/color.ts`, and re-emits it in the notation each target needs:
+
+| Target | Emitted as |
+| --- | --- |
+| HTML/CSS, React, Vue, Svelte | the author's own hex, or `rgba(…)` when a layer opacity applies |
+| Tailwind, React + Tailwind | `bg-[#rrggbb]/NN` — never a space, because a space ends the class and Tailwind then generates no rule at all |
+| Compose, Flutter | `Color(0xAARRGGBB)`; a colour that cannot be read is left out rather than spliced into a numeric literal the compiler rejects |
+| SwiftUI | `Color(red:, green:, blue:, opacity:)`, so alpha survives the channel form |
+| React Native | a hex string, which is what `processColor` reads |
+
+A layer's opacity multiplies with the colour's own alpha in every target, and the box-shadow emitted
+for Tailwind carries the design's real offset, blur, spread and colour — the same values the CSS
+targets write. `canonicalColor()` returns `null` rather than guessing: an unreadable string is passed
+through where a browser would still understand it and dropped where a generated build would break.
+
+
+---
+
 ## Zero-Cost ($0) Figma → Web Transfer Architecture
 
 | Mode | How it works | Cost |

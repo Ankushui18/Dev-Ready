@@ -4,6 +4,17 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Fixed
+- **Generated code now speaks every colour a bundle can carry.** A fill written as `rgba(0, 0, 0, 0.5)`, `rgb(13 153 255 / 50%)`, `hsl(210deg 100% 50%)` or `#FFF` was spliced into the output verbatim. In the Tailwind targets a space ends a class, so `bg-[rgba(0, 0, 0, 0.5)]` became four classes that match nothing and the colour disappeared from the page while the CSS target kept painting it (36 of 1,228 arbitrary-value classes in a fuzz pass compiled to no rule at all). In Compose and Flutter the same text went into a numeric literal — `Color(0xFFrgba(0, 0, 0, 0.5))`, and `#FFF` gave `Color(0xFFFFF)` — which is not a wrong colour but a file that does not compile. Colours are parsed once (`web/src/lib/color.ts`) and re-emitted per target: canonical hex plus a `/NN` alpha modifier for Tailwind, `0xAARRGGBB` for the compiled targets, channels plus `opacity:` for SwiftUI, a hex string for React Native. Something unrecognisable keeps its text where a browser would still read it and is left out where a guess would break a build.
+- **A layer's opacity is no longer tied to one hex notation.** `primaryFillCss` applied the fill opacity only when the string was exactly `#rrggbb`, so `#FFF` at 50% emitted `background-color: #FFF`. Colour alpha and layer opacity now multiply in every target, and Tailwind writes the result as `#rrggbbaa` rather than double-counting it with a second `/NN` modifier.
+- **Tailwind keeps the design's shadow.** Every drop shadow collapsed to the `shadow-md` utility — offset, blur, spread and colour discarded — and inner shadows were not emitted at all, while the CSS targets used the real values. The utility now carries the same geometry, with spaces escaped as Tailwind expects (`shadow-[0px_8px_24px_-2px_#0d99ff66,inset_0px_1px_2px_0px_#00000033]`).
+
+### Added
+- `web/src/lib/color.ts`: one CSS-colour parser for every code target (3/4/6/8-digit hex, `rgb()`, `rgba()`, `hsl()`, `hsla()` in both legacy and modern syntax, and the common keywords), returning the canonical forms each emitter needs. `web/README.md` documents the contract.
+
+### Changed
+- Demo-screen output for the Tailwind and React + Tailwind targets carries the real elevation shadow instead of `shadow-md`.
+
 ## [2.0.0] — 2026-11-22
 
 ### Breaking changes
