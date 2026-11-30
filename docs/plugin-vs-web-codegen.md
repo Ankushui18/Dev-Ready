@@ -228,6 +228,7 @@ Reading it: fluid output replaces fixed geometry with intrinsic sizing — `clam
 | Variable *themes* → generated `:root`/`[data-theme]` blocks from Figma mode ids | `preview/index.html` + `preview/styles.css` and an offline `preview/inspect.html` inspector |
 | `figma.exportAsync` for real PNG/SVG bytes | WCAG contrast lint, multi-artboard canvas, live srcdoc preview, team handoff |
 | — | **Responsive (fluid) code mode**: intrinsic boxes, `clamp()` type and wrapping rows, opt-in per panel and honoured by the ZIP, the AI prompt and the MCP context |
+| — | **Font resolution against Google's own catalog**: every family name Figma reports is canonicalised, its weight snapped to one the family publishes, and italic requested on the right axis — in the canvas, the CSS, the sandbox and the AI prompt (`npm run sync:fonts` vendors the plugin's table) |
 
 ## Reading of the numbers
 
