@@ -1426,6 +1426,102 @@ try {
   );
 
   await runTest(
+    'Share transfers: the code stays pasteable, the file keeps everything, and old codes still open',
+    async () => {
+      const tf = await import(pathToFileURL(path.join(OUT_DIR, 'lib/transfer.js')).href);
+      const cg = await import(pathToFileURL(path.join(OUT_DIR, 'lib/codegen.js')).href);
+      const dm = await import(pathToFileURL(path.join(OUT_DIR, 'data/demoScreens.js')).href);
+      const zlib = await import('node:zlib');
+      const nodeCrypto = await import('node:crypto');
+      const screen = dm.DEMO_SCREENS[0];
+      // A PNG body is already DEFLATEd, so gzip cannot shrink it twice — pseudo-random chained hashes
+      // behave the same way, deterministically.
+      const incompressible = bytes => {
+        const chunks = [];
+        let carry = Buffer.from('devready');
+        for (let made = 0; made < bytes; made += 32) {
+          carry = nodeCrypto.createHash('sha256').update(carry).digest();
+          chunks.push(carry);
+        }
+        return Buffer.concat(chunks).subarray(0, bytes).toString('base64');
+      };
+
+      // A bridge capture shaped the way the plugin sends it: a 2× PNG backdrop and three diff snapshots.
+      const png = 'data:image/png;base64,' + incompressible(120000);
+      const captured = {
+        ...structuredClone(screen),
+        screenshotDataUrl: png,
+        history: [0, 1, 2].map(i => ({ at: `2026-11-2${i}T10:00:00.000Z`, author: 'Ankush', note: `v${i}`, rootSnapshot: screen.root }))
+      };
+
+      // 1. The lean payload drops what nothing reads back, and only that.
+      const leanNoPng = JSON.stringify(tf.leanShareBundle(captured, { dropScreenshot: true }));
+      const leanPng = JSON.stringify(tf.leanShareBundle(captured, { dropScreenshot: false }));
+      assert.ok(!leanNoPng.includes('rootSnapshot'), 'a snapshot tree is a second copy of the payload');
+      assert.ok(!leanPng.includes('rootSnapshot'), 'snapshots must never travel, in any transfer shape');
+      assert.ok(leanPng.includes('data:image/png;base64,'), 'the PNG is the sender choice, not an automatic casualty');
+      assert.ok(leanNoPng.includes('"author":"Ankush"'), 'history labels still belong to the receiver');
+      assert.ok(leanNoPng.includes('Recharts') || leanNoPng.includes('tokens'), 'the inspectable screen must survive');
+
+      // 2. The share code stays short enough to paste into a chat window at all.
+      const code = await tf.encodeClipboardBundle(captured);
+      assert.ok(code.startsWith('DEVREADY1:'), 'the clipboard prefix is how paste detection works');
+      assert.ok(code.length < 20000, `share code is ${code.length} characters for a ${Math.round(JSON.stringify(captured).length / 1024)} KB screen`);
+      const naive = 'DEVREADY1:' + zlib.gzipSync(Buffer.from(JSON.stringify(captured)), { level: 6 }).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      assert.ok(code.length < naive.length / 10, `the code only shrank ${(1 - code.length / naive.length).toFixed(2)}× over sending everything`);
+
+      // 3. Nothing the developer copies changes: same tree in, same code out.
+      const back = await tf.decodeClipboardOrJson(code);
+      assert.equal(back.id, captured.id);
+      assert.equal(back.screenshotDataUrl, undefined, 'the backdrop is what the code leaves out');
+      for (const target of ['html-css', 'react-tailwind', 'compose', 'swiftui']) {
+        assert.equal(
+          cg.generateCode(back.root, target, 'px'),
+          cg.generateCode(captured.root, target, 'px'),
+          `${target} must generate identically from a pasted code and from the screen itself`
+        );
+      }
+
+      // 4. Codes written before this change still open — and keep their PNG.
+      const legacy = await tf.decodeClipboardOrJson(naive);
+      assert.ok(legacy.screenshotDataUrl?.startsWith('data:image/png'), 'a past code must not lose its backdrop on import');
+      assert.ok(legacy.history?.[0]?.rootSnapshot, 'legacy snapshots must still load');
+
+      // 5. The portable URL drops the raster only once it genuinely does not fit.
+      const { hash } = await tf.encodeHashBundle(captured);
+      assert.ok(hash.length < 96000, 'the portable link must stay under the URL ceiling');
+      const reopened = await tf.decodeHashBundle(hash);
+      assert.equal(reopened.root.children.length, captured.root.children.length, 'the link must still carry the whole screen');
+
+      // 6. The cloud handoff stays under the store's 4 MB body cap, dropping the raster if needed.
+      const bodies = [];
+      const prevFetch = globalThis.fetch;
+      const prevWindow = globalThis.window;
+      globalThis.window = { location: { origin: 'https://devready.example.app' } };
+      globalThis.fetch = async (_url, init) => {
+        bodies.push(String(init.body));
+        return { ok: true, status: 200, json: async () => ({ id: 'lnk1', backend: 'upstash', revokeToken: 'r', expiresAt: null, ttlDays: 7 }) };
+      };
+      try {
+        // Over the store's cap: the upload must shed the raster and still land, rather than 413.
+        const big = { ...captured, screenshotDataUrl: 'data:image/png;base64,' + incompressible(3200000) };
+        const link = await tf.createEncryptedShareLink(big);
+        assert.ok(bodies.length === 1, 'one upload per link');
+        assert.ok(link.url.includes('?s=lnk1'), `expected the cloud link, got ${link.url}`);
+        assert.ok(link.strippedScreenshot, 'a PNG that pushes the payload past the cap must be dropped instead of failing the upload');
+        const bodyBytes = Buffer.byteLength(bodies[0], 'utf8');
+        assert.ok(bodyBytes < 4 * 1024 * 1024, `uploaded body is ${Math.round(bodyBytes / 1024)} KB against a 4096 KB cap`);
+        assert.ok(bodyBytes < 3200000 * 1.34, 'the backdrop must actually leave the payload');
+        assert.ok(bodies[0].length > 0 && !bodies[0].includes('data:image/png'), 'the trimmed upload carries no raster at all');
+        assert.ok(!bodies[0].includes('rootSnapshot'), 'the cloud copy must not carry snapshot trees either');
+      } finally {
+        globalThis.fetch = prevFetch;
+        globalThis.window = prevWindow;
+      }
+    }
+  );
+
+  await runTest(
     'Codegen colours: every target gets the colour the design asked for, in syntax it can compile',
     async () => {
       const cg = await import(pathToFileURL(path.join(OUT_DIR, 'lib/codegen.js')).href);

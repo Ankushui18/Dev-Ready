@@ -76,6 +76,13 @@ through where a browser would still understand it and dropped where a generated 
 | **Offline Clipboard Bridge** | Click **Copy for Web** → opens Web Studio → press `Ctrl+V` / `Cmd+V`. Works with zero server and unlimited size. | **$0 forever** |
 | **Portable `.html` / `.devready.json`** | Export a self-contained interactive `.html` inspect file or `.devready.json` bundle to share on Slack/Drive. | **$0 forever** |
 
+**What travels.** A share code (`DEVREADY1:…`) and a portable `#b=` link carry the inspectable screen —
+layers, tokens, vectors, redlines and the generated code — and leave behind the two fields that exist
+only for the sender: `history[].rootSnapshot`, a second full copy of the tree per snapshot that nothing
+reads back, and `screenshotDataUrl`, a base64 PNG the bridge allows up to 2.2 MB, which gzip cannot
+shrink twice (~3.9 million characters of code nobody can paste). `.devready.json` and the browser's own
+store keep everything, and codes written before this rule still open with their PNG intact.
+
 ---
 
 ## Run Locally

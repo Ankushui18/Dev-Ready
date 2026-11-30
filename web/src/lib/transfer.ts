@@ -252,9 +252,31 @@ export function validateBundles(raw: unknown): DevReadyBundle[] {
   return [validateBundle(raw)];
 }
 
+/**
+ * A copy of the bundle shaped for transfer rather than for the local store. Two fields are dropped:
+ *
+ * - `history[].rootSnapshot` — a whole extra copy of the layer tree per snapshot, so three of them
+ *   triple the payload. Nothing in the studio ever reads it back (the Diff tab works from the live
+ *   tree and the QA shot), so on the wire it is pure weight;
+ * - `screenshotDataUrl` — a base64 PNG. Raster has already been compressed once, so gzip cannot
+ *   shrink it again: the plugin's 2.2 MB ceiling becomes ~3.9 million characters of code, which no
+ *   one can paste into Slack, and it is also what pushes the 4 MB cloud-handoff cap.
+ *
+ * `.devready.json` keeps both — a file has no length limit — and so does the local store.
+ */
+export function leanShareBundle(bundle: DevReadyBundle, opts: { dropScreenshot?: boolean } = {}): DevReadyBundle {
+  const dropScreenshot = Boolean(opts.dropScreenshot);
+  const history = bundle.history?.slice(0, 6).map(({ rootSnapshot: _snapshot, ...meta }) => meta);
+  const lean: DevReadyBundle = { ...bundle, history: history?.length ? history : undefined };
+  if (dropScreenshot) delete lean.screenshotDataUrl;
+  return lean;
+}
+
 /** Encode bundle into compact clipboard / hash string: DEVREADY1:<gzip-b64url> */
 export async function encodeClipboardBundle(bundle: DevReadyBundle): Promise<string> {
-  const raw = new TextEncoder().encode(JSON.stringify(bundle));
+  // The code is meant to be pasted into a chat window, so it carries the inspectable screen —
+  // layers, tokens, vectors, code — and never the PNG backdrop or the diff snapshots.
+  const raw = new TextEncoder().encode(JSON.stringify(leanShareBundle(bundle, { dropScreenshot: true })));
   const compressed = await gzipCompress(raw);
   return CLIPBOARD_PREFIX + toBase64Url(compressed);
 }
@@ -307,12 +329,8 @@ export async function decodeClipboardOrJson(text: string): Promise<DevReadyBundl
 export async function encodeHashBundle(
   bundle: DevReadyBundle
 ): Promise<{ hash: string; strippedScreenshot: boolean }> {
-  // Always strip heavy historical rootSnapshots from share links so URLs stay compact
-  const leanHistory = bundle.history?.slice(0, 6).map(({ rootSnapshot: _snap, ...meta }) => meta);
-  const shareable: DevReadyBundle = {
-    ...bundle,
-    history: leanHistory
-  };
+  // Snapshots never travel: a URL has to stay short enough for Slack's link preview to survive it.
+  const shareable = leanShareBundle(bundle, { dropScreenshot: false });
   const raw = new TextEncoder().encode(JSON.stringify(shareable));
   let compressed = await gzipCompress(raw);
   let hash = toBase64Url(compressed);
@@ -435,10 +453,17 @@ export async function createEncryptedShareLink(
   encrypted: boolean;
   strippedScreenshot?: boolean;
 }> {
-  const raw = new TextEncoder().encode(JSON.stringify(bundle));
-  const compressed = await gzipCompress(raw);
-
   const canEncrypt = typeof crypto !== 'undefined' && Boolean(crypto.subtle);
+  // The handoff store caps one payload at 4 MB of base64 ciphertext, and a PNG backdrop alone can
+  // eat most of it, so the upload is attempted lean first and without the raster if that is still too
+  // big — a link that 413s shares nothing at all.
+  const CLOUD_GZIP_BUDGET = 2_900_000;
+  let droppedRaster = false;
+  let compressed = await gzipCompress(new TextEncoder().encode(JSON.stringify(leanShareBundle(bundle, { dropScreenshot: false }))));
+  if (compressed.length > CLOUD_GZIP_BUDGET && bundle.screenshotDataUrl) {
+    droppedRaster = true;
+    compressed = await gzipCompress(new TextEncoder().encode(JSON.stringify(leanShareBundle(bundle, { dropScreenshot: true }))));
+  }
   let envelope: Record<string, unknown>;
   let keyFragment = '';
 
@@ -520,7 +545,8 @@ export async function createEncryptedShareLink(
       expiresAt: cloudData.expiresAt,
       backend: cloudData.backend,
       ttlDays: cloudData.ttlDays || 7,
-      encrypted: canEncrypt
+      encrypted: canEncrypt,
+      strippedScreenshot: droppedRaster
     };
   }
 

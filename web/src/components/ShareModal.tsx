@@ -180,7 +180,10 @@ export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotif
     try {
       const encoded = await encodeClipboardBundle(bundle);
       await navigator.clipboard.writeText(encoded);
-      onNotify('Copied clipboard bundle');
+      // A code this long is pasted into a chat window, so say how long it is and what it left out —
+      // the raster backdrop is the one thing that turns a 6 KB code into a 400 KB one.
+      const size = `${Math.max(1, Math.round(encoded.length / 1024))} KB`;
+      onNotify(bundle.screenshotDataUrl ? `Copied ${size} code · PNG backdrop stays in .devready.json` : `Copied ${size} code`);
     } catch {
       setError('Could not access clipboard — export .devready.json instead.');
     }
@@ -417,8 +420,8 @@ export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotif
           <button className="fig-menu-row" onClick={handleCopyClipboardBundle}>
             <Copy size={14} className="fig-menu-ic" />
             <div className="fig-menu-text">
-              <span className="fig-menu-title">Copy clipboard bundle</span>
-              <span className="fig-menu-sub">Paste directly with {fmtMod('V')} in another browser</span>
+              <span className="fig-menu-title">Copy share code</span>
+              <span className="fig-menu-sub">Layers, tokens &amp; code · paste with {fmtMod('V')} anywhere</span>
             </div>
             <Copy size={12} className="fig-menu-trail" />
           </button>
