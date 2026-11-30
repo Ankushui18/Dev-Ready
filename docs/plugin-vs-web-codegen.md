@@ -15,7 +15,7 @@ This is a **fair test of each engine's decisions** (tag choice, class naming, to
 | Engine | Output size | Elements rendered | Inline vectors | Token refs (`var(--`) |
 | --- | --- | --- | --- | --- |
 | Figma plugin | 287.4 KB | 1414 | 14 | 0 |
-| Web Studio | 256.4 KB | 1408 | 35 | 214 |
+| Web Studio | 260.0 KB | 1414 | 35 | 214 |
 
 Element counts use HTML tags for the web targets and view constructors (`Box(`, `Text(`, `VStack(` …) for the mobile DSLs, summed over every screen and target.
 
@@ -26,11 +26,11 @@ Columns, per screen average: **Files** — artifacts the engine emits. **Size** 
 
 | Target | Files (P/W) | Size P/W (KB) | Elements P/W | Inline vectors P/W | Nodes paired | Δprops | Δval |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `react-tailwind` | 2.0 / 1.0 | 16.0 / 17.9 | 122 / 146 | 0 / 7 | 0 | 0 | 0 |
-| `react-css` | 2.0 / 2.0 | 32.7 / 39.8 | 122 / 149 | 0 / 7 | 77 | 411 | 41 |
-| `html-css` | 2.0 / 2.0 | 33.0 / 37.9 | 152 / 176 | 0 / 7 | 77 | 329 | 41 |
-| `vue` | 1.0 / 1.0 | 31.6 / 39.0 | 128 / 155 | 0 / 7 | 77 | 411 | 41 |
-| `svelte` | 1.0 / 1.0 | 31.2 / 38.6 | 125 / 152 | 0 / 7 | 77 | 411 | 41 |
+| `react-tailwind` | 2.0 / 1.0 | 16.0 / 20.5 | 122 / 149 | 0 / 7 | 0 | 0 | 0 |
+| `react-css` | 2.0 / 2.0 | 32.7 / 39.9 | 122 / 149 | 0 / 7 | 77 | 411 | 41 |
+| `html-css` | 2.0 / 2.0 | 33.0 / 38.6 | 152 / 179 | 0 / 7 | 77 | 329 | 41 |
+| `vue` | 1.0 / 1.0 | 31.6 / 39.1 | 128 / 155 | 0 / 7 | 77 | 411 | 41 |
+| `svelte` | 1.0 / 1.0 | 31.2 / 38.7 | 125 / 152 | 0 / 7 | 77 | 411 | 41 |
 | `react-native` | 1.0 / 1.0 | 25.4 / 27.4 | 122 / 122 | 0 / 0 | 0 | 0 | 0 |
 | `swiftui` | 1.0 / 1.0 | 30.8 / 19.3 | 138 / 111 | 7 / 0 | 0 | 0 | 0 |
 | `compose` | 1.0 / 1.0 | 42.8 / 16.0 | 162 / 129 | 7 / 0 | 0 | 0 | 0 |
@@ -147,7 +147,7 @@ export function DevReadyScreen() {
 2. **Coverage: web engine is now ahead.** Plugin output loses 10 of 603 copy blocks across the three screens (its mobile renderers cap children per container), the web output loses 0.
 3. **Tokens: web engine is ahead.** 214 declarations reference a design token with the design's own value as fallback (`var(--color-surface, #FFFFFF)`), so a themed app re-skins the component for free; the plugin inlines literals for 0 token references in this fixture.
 4. **Assets: different, both valid.** The plugin exports real files and renders `<img src="assets/x.svg">` (49 references, 14 inline); the web engine inlines sanitized `<svg>` (35) so a copy-pasted snippet carries its icons. Inline wins for the Code panel, files win for cacheability.
-5. **Markup size is a wash** (144.5 KB vs 173.1 KB over the 15 generations of the five HTML/JSX targets — 17% apart). The plugin is leaner per rule because it hoists `font-family` to the root and emits one `:where()` reset block per component (12 box-sizing declarations vs 75, which is the same rule expressed once for all descendants); the web engine repeats those per node so the rules survive CSS-Modules/scoped rewriting, and it shortens shorthand (`padding: 20px 14px` vs `20px 14px 20px 14px`).
+5. **Markup size is a wash** (144.5 KB vs 176.7 KB over the 15 generations of the five HTML/JSX targets — 18% apart). The plugin is leaner per rule because it hoists `font-family` to the root and emits one `:where()` reset block per component (12 box-sizing declarations vs 75, which is the same rule expressed once for all descendants); the web engine repeats those per node so the rules survive CSS-Modules/scoped rewriting, and it shortens shorthand (`padding: 20px 14px` vs `20px 14px 20px 14px`).
 6. **Value agreement on paired nodes is ~93.3%.** 164 differing values over roughly 2464 declarations across 27 comparable generations; the residual `Δprops` column is inflated by pairing noise (a node the plugin rendered as an `<img>` asset has no CSS rule to pair with).
 7. **Two places the web engine is the more careful one.** The plugin gives every nav *item* row its own `<nav>` landmark (`…__overview`, `…__activity`, `…__cards` — a landmark per clickable row) where the web engine emits `<button type="button">` for the same layers, and it loads fonts with `@import url(…)` inside the component stylesheet (`withImport` in `code.js`), a render-blocking request, while the web engine puts a `<link>` in the page head and leaves a one-line comment for component targets. Both checked by grepping the generated files, not by reading the emitters.
 8. **Outdated-code lint: 0 outdated patterns in the web output vs 12 in the plugin's** (its `@import`s account for all of them) across 27 generations — no float layout, `!important`, legacy vendor prefix, `inline-block`/`vertical-align`/`text-indent` hack, table layout, `role="button"` div, giant `z-index` or inline `style` attribute on either side.
@@ -160,6 +160,7 @@ export function DevReadyScreen() {
 - **Token-aware colours with a literal fallback** — `var(--token, #HEX)` in CSS-class targets and `bg-[var(--token,#HEX)]` in Tailwind (verified to compile with the Tailwind v4 CLI); `border-radius` keeps the literal because Tailwind's `rounded-` namespace rejects a var-with-fallback arbitrary value.
 - **`<main>` landmark and block-level text** — a wide root frame becomes `<main>`, and a text layer becomes `<p>` unless it sits inside a control, matching the plugin's semantics instead of the old size-only heading guess.
 - **Fonts in the exported page** — `preview/index.html` (the `html-css` artifact) now loads the design's Google Fonts like the plugin's `index.html` does, instead of letting the text drop to Arial.
+- **Font names resolved against Google's own catalog** — the web engine now reads the same `GF_DATA` table the plugin plans with (`web/src/data/googleFontsCatalog.ts`, kept in sync by `npm run sync:fonts`, parity pinned by a regression suite). A design that reports `Manrope SemiBold` at weight 850 used to be asked for verbatim, which css2 answers without that face, so the page fell back to the system font; it is now resolved to `family=Manrope:wght@800` and a stack that matches what loads. The Tailwind targets gained `font-[family-name:…]`, which the plugin had and the web never emitted.
 
 ## Old-style vs modern — lint over the same artifacts
 
@@ -207,7 +208,7 @@ The plugin has no fluid output, so this is the web engine compared with itself: 
 
 | Metric | Web, fixed | Web, responsive |
 | --- | --- | --- |
-| Output size (all 27 generations) | 256.4 KB | 279.8 KB |
+| Output size (all 27 generations) | 260.0 KB | 283.5 KB |
 | Fluid values (`clamp()`) | 0 | 350 |
 | Boxes sized from their parent (`width: 100%` / `w-full`) | 0 | 130 |
 | `max-width` holding the design width | 0 | 430 |

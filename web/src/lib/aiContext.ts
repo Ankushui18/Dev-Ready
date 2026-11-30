@@ -2,6 +2,7 @@ import type { CodeTarget, DevReadyBundle, InspectLayer, UnitMode } from '../type
 import { runA11yAudit } from './a11y';
 import { CODE_TARGETS, generateCode } from './codegen';
 import { formatRadius, formatUnit } from './measure';
+import { buildGoogleFontsHrefs, missingFontFamilies, planFonts, resolveFontFamily, stackFor } from './googleFonts';
 
 export type AiExportScope = 'layer' | 'screen';
 
@@ -102,11 +103,42 @@ export function buildAiPrompt(
     }
   }
 
+  // Typography without a loadable face is the single most common way an AI reproduction "ignores
+  // the font", so name the families, the weights and the exact <link> to add.
+  const fontHrefs = buildGoogleFontsHrefs(bundle.root, [], true);
+  const missingFonts = missingFontFamilies(bundle.root);
+  if (fontHrefs.length || missingFonts.length) {
+    lines.push('');
+    lines.push('## Fonts');
+    for (const href of fontHrefs) {
+      lines.push(`- **Load with:** \`<link href="${href}" rel="stylesheet">\``);
+    }
+    // The plan, not a per-node guess: one family may appear at three weights and under two spellings.
+    for (const face of planFonts(bundle.root, true).loadable) {
+      lines.push(
+        `- **\`${face.family}\`:** weights ${face.weights.join(', ')}${
+          face.italics.length ? ` + italic at ${face.italics.join(', ')}` : ''
+        } — write \`font-family: ${stackFor(face)};\``
+      );
+    }
+    if (missingFonts.length) {
+      lines.push(
+        `- **Not on Google Fonts:** ${missingFonts.join(', ')} — licensed faces. Keep the name in the stack and self-host them; do **not** substitute a similar hosted family.`
+      );
+    }
+  }
+
   if (targetNode.typography) {
     const t = targetNode.typography;
+    const resolved = resolveFontFamily(t.fontFamily, t.fontWeight, Boolean(t.italic));
+    const loadedWeight = resolved.weights[0] || t.fontWeight;
     lines.push('');
     lines.push('## Typography');
-    lines.push(`- **Font:** ${t.fontFamily} ${t.fontWeight} · ${formatUnit(t.fontSize, unit)} / ${formatUnit(t.lineHeight, unit)}`);
+    lines.push(
+      `- **Font:** \`${resolved.onGoogle ? resolved.family : t.fontFamily}\` ${loadedWeight}${
+        resolved.renamed ? ` (Figma called this \`${t.fontFamily}\`; that is not a family Google Fonts hosts)` : ''
+      }${t.italic ? ' · italic' : ''} · ${formatUnit(t.fontSize, unit)} / ${formatUnit(t.lineHeight, unit)}`
+    );
     if (t.letterSpacing) lines.push(`- **Letter Spacing:** \`${t.letterSpacing}px\``);
     if (t.textAlign) lines.push(`- **Align:** \`${t.textAlign}\``);
     if (targetNode.text) lines.push(`- **Text:** "${targetNode.text}"`);
@@ -262,3 +294,4 @@ export function buildMcpJson(
 
   return JSON.stringify(payload, null, 2);
 }
+

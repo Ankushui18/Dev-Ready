@@ -1772,6 +1772,282 @@ try {
     }
   );
 
+  await runTest(
+    'Font loading: canonical families, weights Google actually publishes, chunked links & licensed-face notes',
+    async () => {
+      const gf = await loadBuilt('lib/googleFonts.js');
+      const cg = await loadBuilt('lib/codegen.js');
+      const lp = await loadBuilt('lib/livePreview.js');
+
+      // --- 1. one catalog, two consumers -----------------------------------------------
+      // The plugin and the web must agree on which faces exist; a css2 request built from a name
+      // Google does not host returns nothing for it, and the page silently falls back.
+      const pluginSrc = fs.readFileSync(path.join(WEB_DIR, '..', 'devready-plugin', 'code.js'), 'utf8');
+      const pluginGf = pluginSrc.match(/const GF_DATA = '([\s\S]*?)';\n/);
+      assert.ok(pluginGf, 'the plugin must still carry GF_DATA for the catalog parity check');
+      const webCatalog = fs
+        .readFileSync(path.join(WEB_DIR, 'src/data/googleFontsCatalog.ts'), 'utf8')
+        .match(/export const GOOGLE_FONTS_CATALOG = '([\s\S]*?)';\n/)[1];
+      assert.equal(
+        webCatalog,
+        pluginGf[1],
+        'web/src/data/googleFontsCatalog.ts is stale — run `npm run sync:fonts` so the web asks Google for the same faces the plugin does'
+      );
+      const catalog = new Map();
+      for (const row of webCatalog.split(';')) {
+        if (!row) continue;
+        const [family, cat, mask] = row.split('|');
+        catalog.set(family.toLowerCase(), { family, cat, mask: parseInt(mask, 36) || 0 });
+      }
+      const published = (family, weight, italic = false) => {
+        const rec = catalog.get(family.toLowerCase());
+        if (!rec) return false;
+        const step = Math.round(weight / 100);
+        return step >= 1 && step <= 9 && ((rec.mask >> (step - 1 + (italic ? 9 : 0))) & 1) === 1;
+      };
+
+      const text = (id, fontFamily, fontWeight, italic) => ({
+        id,
+        name: id,
+        type: 'TEXT',
+        x: 0,
+        y: 0,
+        width: 240,
+        height: 28,
+        text: 'Hello',
+        typography: { fontFamily, fontWeight, fontSize: 18, lineHeight: 26, ...(italic ? { italic: true } : {}) }
+      });
+      const frame = kids => ({ id: 'root', name: 'Screen', type: 'FRAME', x: 0, y: 0, width: 1200, height: 800, children: kids });
+
+      /** `ital,wght@0,400;1,700` / `wght@400;700` → the pairs a browser would be handed. */
+      const parseAxis = axis => {
+        const body = axis.replace(/^ital,wght@/, '').replace(/^wght@/, '');
+        return body.split(';').map(tup =>
+          tup.includes(',')
+            ? { weight: Number(tup.split(',')[1]), italic: tup.split(',')[0] === '1' }
+            : { weight: Number(tup), italic: false }
+        );
+      };
+
+      /** Parses every family/weight pair out of the URLs the lib emitted for a tree. */
+      const pairsIn = hrefs =>
+        hrefs.flatMap(href => {
+          const out = [];
+          for (const part of href.replace(/^https:\/\/fonts\.googleapis\.com\/css2\?/, '').split('&')) {
+            if (!part.startsWith('family=')) continue;
+            const [spec] = [part.slice('family='.length)];
+            const [name, axis] = spec.split(':');
+            out.push({
+              family: decodeURIComponent(name).replace(/\+/g, ' '),
+              weights: axis ? parseAxis(axis) : []
+            });
+          }
+          return out;
+        });
+
+      // --- 2. the reported bug: Manrope at a weight/suffix that is not a css2 request ------
+      const manrope = gf.buildGoogleFontsHrefs(frame([text('h', 'Manrope', 850), text('b', 'Manrope', 400)]), [], true);
+      assert.equal(manrope.length, 1, 'two weights of one family must stay in a single request');
+      assert.ok(manrope[0].includes('family=Manrope:wght@400;800'), `850 must snap to the 800 Manrope ships, got ${manrope[0]}`);
+      assert.ok(!/900/.test(manrope[0]), 'Manrope has no 900 — asking for it costs the page its font');
+      assert.ok(manrope[0].includes('display=swap'), 'every request must ask for display=swap or the text hides during the swap');
+
+      const suffixed = gf.buildGoogleFontsHrefs(frame([text('h', 'Manrope SemiBold', 600)]), [], true);
+      assert.ok(suffixed[0].includes('family=Manrope:wght@600'), `a static instance must load its family, not "Manrope+SemiBold": ${suffixed[0]}`);
+      assert.ok(!suffixed[0].includes('SemiBold'), 'the style suffix must never reach the URL');
+
+      const postScript = gf.buildGoogleFontsHrefs(frame([text('h', 'InterTight-Regular', 400)]), [], true);
+      assert.ok(postScript[0].includes('family=Inter+Tight:wght@400'), `a PostScript name must resolve to the hosted family: ${postScript[0]}`);
+
+      // --- 3. an unhosted family cannot be fetched, so it must be said out loud -----------
+      const licensed = frame([text('h', 'GT America', 500), text('b', 'Manrope', 700)]);
+      const licensedHrefs = gf.buildGoogleFontsHrefs(licensed, [], true);
+      assert.equal(licensedHrefs.length, 1, 'only the fetchable family gets a link');
+      assert.ok(!licensedHrefs[0].includes('GT'), 'Google returns 400 for a family it does not host — never ask it');
+      assert.deepEqual(gf.missingFontFamilies(licensed), ['GT America'], 'the unhosted family must be reported, not dropped silently');
+      const licensedBlob = cg.generateCode(licensed, 'html-css', 'px');
+      assert.ok(
+        /not on Google Fonts[\s\S]*GT America|GT America[\s\S]*not on Google Fonts/.test(licensedBlob),
+        'the CSS the Code panel shows must explain the face it cannot link'
+      );
+      const [licensedPage] = cg.generateCodeFiles(licensed, 'html-css', 'px');
+      assert.ok(
+        /<!-- Not on Google Fonts[\s\S]*GT America/.test(licensedPage.code),
+        'the downloaded page must say in its <head> why that face falls back'
+      );
+      const licensedPreview = cg.buildPreviewHtml({
+        id: 'preview-licensed',
+        name: 'Licensed',
+        width: 400,
+        height: 200,
+        root: licensed,
+        tokens: [],
+        backgroundColor: '#ffffff'
+      });
+      assert.ok(/not on Google Fonts/.test(licensedPreview), 'the standalone preview must not fall back in silence');
+
+      // --- 4. many families: chunked, never truncated ------------------------------------
+      // 23 real hosted families — more than one css2 request can carry.
+      const wide = [...catalog.values()].slice(0, 23);
+      const many = gf.buildGoogleFontsHrefs(frame(wide.map((rec, i) => text(`t${i}`, rec.family, 400))), [], true);
+      assert.equal(many.length, 3, `23 families at 10 per request must be 3 links, got ${many.length}`);
+      const seenFamilies = pairsIn(many);
+      for (const link of many) {
+        const qs = new URL(link).searchParams.getAll('family');
+        assert.ok(qs.length > 0 && qs.length <= 10, `a chunk must stay at ten families or fewer, got ${qs.length}`);
+      }
+      assert.equal(
+        seenFamilies.length,
+        wide.length,
+        'every hosted family must reach a request — the old 10-family cap dropped the rest in silence'
+      );
+      assert.deepEqual(
+        seenFamilies.map(f => f.family).sort(),
+        wide.map(r => r.family).sort(),
+        'the families in the URL must be exactly the families in the design'
+      );
+
+      // --- 5. every emitted URL is a request Google can answer ----------------------------
+      // Exhaustive: ask for every named weight (and the off-ladder ones a design really carries —
+      // a variable-font slider at 750, Figma's 850, a missing 0) for every family Google hosts,
+      // upright and italic, then check the URLs against a catalog read parsed here from the plugin
+      // source. An entry Google has no face for is a request that loads nothing, so none may exist.
+      const stressKids = [];
+      for (const rec of catalog.values()) {
+        for (const weight of [100, 250, 450, 500, 750, 850, 900, 1000, 0]) {
+          stressKids.push(text(`u-${rec.family}-${weight}`, rec.family, weight));
+          stressKids.push(text(`i-${rec.family}-${weight}`, rec.family, weight, true));
+        }
+      }
+      const stressHrefs = gf.buildGoogleFontsHrefs(frame(stressKids), [], true);
+      const stressPairs = pairsIn(stressHrefs);
+      assert.equal(
+        new Set(stressPairs.map(p => p.family.toLowerCase())).size,
+        catalog.size,
+        'every hosted family must reach a request — none may be dropped by a cap'
+      );
+      let badWeight = null;
+      let badShape = null;
+      for (const link of stressHrefs) {
+        const query = link.replace(/^https:\/\/fonts\.googleapis\.com\/css2\?/, '');
+        if (!/&display=swap$/.test(query)) badShape = `${link} — no display=swap`;
+        const specs = query.split('&').filter(part => part.startsWith('family='));
+        if (!specs.length || specs.length > 10) badShape = `${specs.length} families in one request`;
+        for (const spec of specs) {
+          if (!/^[^:]+(:ital,wght@[01],[0-9]{3}(?:;[01],[0-9]{3})*|:wght@[0-9]{3}(?:;[0-9]{3})*)$/.test(spec.slice(7))) {
+            badShape = `${spec.slice(7)} — not a css2 axis Google accepts`;
+          }
+          const [rawName, axis] = spec.slice(7).split(':');
+          const name = decodeURIComponent(rawName).replace(/\+/g, ' ');
+          if (!axis) continue;
+          for (const { weight, italic } of parseAxis(axis)) {
+            if (!published(name, weight, italic)) badWeight = `${name} ${weight}${italic ? ' italic' : ''}`;
+          }
+        }
+      }
+      assert.equal(badWeight, null, `a request Google would answer with nothing must never be built: ${badWeight}`);
+      assert.equal(badShape, null, `malformed css2 request: ${badShape}`);
+
+      // A family with no upright cut at all (Molle) still has to be served — on its italic axis.
+      const molle = gf.buildGoogleFontsHrefs(frame([text('h', 'Molle', 400)]), [], true);
+      assert.ok(
+        molle.length === 1 && /family=Molle:ital,wght@1,400(&display=swap)$/.test(molle[0]),
+        `italic-only family: ${molle[0]}`
+      );
+      assert.ok(
+        !molle[0].includes('wght@400'),
+        'Molle publishes no upright 400 — asking for one loses the family from the response'
+      );
+
+      // --- 6. the studio\u2019s own sheet only covers the weights it loaded ---------------
+      assert.deepEqual(gf.buildGoogleFontsHrefs(frame([text('h', 'Inter', 400)])), [], 'Inter 400 is already on screen; a second request is a wasted round trip');
+      const interExtra = gf.buildGoogleFontsHrefs(frame([text('h', 'Inter', 400), text('x', 'Inter', 800)]));
+      assert.ok(interExtra.length === 1 && interExtra[0].includes('Inter:wght@800'), `only the missing weight should be fetched: ${interExtra[0]}`);
+      assert.ok(!interExtra[0].includes('400'), 're-fetching a weight the studio already loaded costs a render-blocking request');
+      const exportInter = gf.buildGoogleFontsHrefs(frame([text('h', 'Inter', 400)]), [], true);
+      assert.ok(exportInter[0].includes('family=Inter:wght@400'), 'exported code always ships the faces it names — the host app has no studio sheet');
+
+      // --- 7. italics are a real axis, and only when the family has one ------------------
+      const italic = gf.buildGoogleFontsHrefs(frame([text('h', 'Playfair Display', 500, true)]), [], true);
+      assert.ok(italic[0].includes('family=Playfair+Display:ital,wght@0,500;1,500'), `an italic cut must be asked for: ${italic[0]}`);
+      const noItalic = gf.buildGoogleFontsHrefs(frame([text('h', 'Manrope', 700, true)]), [], true);
+      assert.ok(
+        !noItalic[0].includes('ital,'),
+        'Manrope publishes no italic cuts: asking for one leaves the family out of the response'
+      );
+      assert.ok(noItalic[0].includes('wght@700'), 'the upright cut must still load so the browser can slant it');
+
+      // --- 8. what the code and the canvas actually write --------------------------------
+      const cssOut = cg.generateCode(frame([text('h', 'Manrope SemiBold', 600)]), 'html-css', 'px');
+      assert.ok(cssOut.includes("font-family: 'Manrope', 'Manrope SemiBold', sans-serif;"), 'CSS must lead with the family the link loads, then the name the design used');
+      const twOut = cg.generateCode(frame([text('h', 'Manrope SemiBold', 600)]), 'react-tailwind', 'px');
+      assert.ok(
+        twOut.includes("font-[family-name:'Manrope']"),
+        'Tailwind output used to drop the family entirely, so a design pasted in rendered in the app default'
+      );
+      assert.ok(
+        cg.generateCode(frame([text('h', 'Bricolage Grotesque', 600)]), 'react-tailwind', 'px').includes(
+          "font-[family-name:'Bricolage_Grotesque']"
+        ),
+        'a spaced family name must stay quoted — Tailwind turns the underscores back into spaces'
+      );
+      const serif = gf.fontFamilyStack(text('h', 'Playfair Display', 500).typography);
+      assert.ok(serif.endsWith('serif') && !serif.includes('sans-serif'), `a serif design must not fall back to Arial: ${serif}`);
+      const mono = gf.fontFamilyStack(text('h', 'DM Mono', 400).typography);
+      assert.ok(mono.endsWith('monospace'), `a mono design must fall back to a mono: ${mono}`);
+
+      // --- 9. the studio's own <head> gets the faces, once per weight set ----------------
+      const savedDocument = globalThis.document;
+      const injected = [];
+      globalThis.document = {
+        createElement: () => ({
+          rel: '',
+          href: '',
+          setAttribute() {},
+          addEventListener() {}
+        }),
+        head: { appendChild: el => injected.push(el.href) }
+      };
+      try {
+        gf.resetFontLoading();
+        const first = gf.ensureGoogleFontsLoaded(frame([text('h', 'Manrope', 400)]));
+        assert.deepEqual(first.requested, ['Manrope'], 'the canvas must ask for the family the design uses');
+        assert.equal(injected.length, 1, 'one link per import');
+        const second = gf.ensureGoogleFontsLoaded(frame([text('h', 'Manrope', 700)]));
+        assert.equal(injected.length, 2, 'a second screen using a new weight of an already-loaded family must still get it — the old set was keyed by family alone');
+        assert.ok(injected[1].includes('wght@700'), `the second link must carry the new weight, got ${injected[1]}`);
+        const third = gf.ensureGoogleFontsLoaded(frame([text('h', 'Manrope', 400)]));
+        assert.equal(injected.length, 2, 'the same family and weight twice must not be fetched again');
+        assert.deepEqual(third.requested, [], 'nothing new to load means nothing to report');
+        const unhosted = gf.ensureGoogleFontsLoaded(frame([text('h', 'GT America', 500)]));
+        assert.deepEqual(unhosted.missing, ['GT America'], 'a face nobody can fetch has to be named to the user');
+        assert.equal(injected.length, 2, 'and must not be requested');
+      } finally {
+        gf.resetFontLoading();
+        if (savedDocument === undefined) delete globalThis.document;
+        else globalThis.document = savedDocument;
+      }
+
+      // --- 10. the sandboxes declare their own fonts -------------------------------------
+      const doc = lp.buildSandboxedPreviewDoc({
+        html: '<div class="x">Hi</div>',
+        css: '.x{color:red}',
+        state: 'default',
+        surface: 'light',
+        scale: 1,
+        fontsHref: gf.buildGoogleFontsHrefs(licensed, [], true)
+      });
+      assert.ok(doc.includes('<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope'), 'a srcdoc iframe cannot see the studio\u2019s links, so it must carry its own');
+      assert.ok(!doc.includes('GT+America'), 'the live pane must not request an unhosted family either');
+      const multi = lp.buildSandboxedPreviewDoc({ html: '', css: '', state: 'default', surface: 'light', scale: 1, fontsHref: many });
+      assert.equal(
+        (multi.match(/rel="stylesheet" href="https:\/\/fonts\.googleapis\.com/g) || []).length,
+        many.length,
+        'one <link> per chunk, or the second half of a big design never loads'
+      );
+    }
+  );
+
   const failed = results.filter(r => !r.ok);
   console.log(`\nSummary: ${results.length - failed.length}/${results.length} regression suites passed.\n`);
   if (failed.length > 0) process.exitCode = 1;

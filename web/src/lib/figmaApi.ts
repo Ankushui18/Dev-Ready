@@ -81,6 +81,11 @@ interface FigmaNode {
   characters?: string;
   style?: {
     fontFamily?: string;
+    /** Figma's PostScript name — the only family spelling some files expose. */
+    fontPostScriptName?: string;
+    /** The REST style object spells the slant out; `fontStyle` is what older payloads carry. */
+    italic?: boolean;
+    fontStyle?: string;
     fontWeight?: number;
     fontSize?: number;
     lineHeightPx?: number;
@@ -285,6 +290,14 @@ function convertAutoLayout(node: FigmaNode): AutoLayoutSpec | undefined {
   };
 }
 
+/** `InterTight-Regular` → `InterTight`: the family half of a PostScript name, if there is one. */
+function postScriptFamily(postScriptName: unknown): string | undefined {
+  const raw = typeof postScriptName === 'string' ? postScriptName.trim() : '';
+  if (!raw) return undefined;
+  const family = raw.replace(/[-_][A-Za-z0-9]+$/, '');
+  return family && family !== raw ? family : undefined;
+}
+
 function convertTypography(node: FigmaNode): TypographySpec | undefined {
   if (node.type !== 'TEXT' || !node.style) return undefined;
   const st = node.style;
@@ -304,8 +317,11 @@ function convertTypography(node: FigmaNode): TypographySpec | undefined {
         ? 'RIGHT'
         : 'LEFT';
   return {
-    fontFamily: st.fontFamily || 'Inter',
+    // `fontFamily` is what the style object gives; a file whose REST payload names only a
+    // PostScript name must not be reported as "Inter" — that lie then decides which face to fetch.
+    fontFamily: st.fontFamily || postScriptFamily(st.fontPostScriptName) || 'Inter',
     fontWeight: st.fontWeight || 400,
+    italic: st.italic === true || /italic|oblique/i.test(String(st.fontStyle || '')) || undefined,
     fontSize,
     lineHeight: Math.round((st.lineHeightPx || fontSize * 1.4) * 100) / 100,
     letterSpacing:

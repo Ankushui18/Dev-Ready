@@ -57,6 +57,7 @@ import { loadCodegenResponsive, saveCodegenResponsive } from '../lib/storage';
 /** Native targets already lay out with their own system, so the fluid switch is a web-CSS one. */
 const MOBILE_CODE_TARGETS = new Set(['react-native', 'swiftui', 'compose', 'flutter']);
 import { runA11yAudit } from '../lib/a11y';
+import { fontFamilyStack, resolveFontFamily } from '../lib/googleFonts';
 import { SyntaxCode } from '../lib/syntax';
 import { PopoverSelect } from './PopoverSelect';
 import { findSuggestedToken, findTokenByRef } from '../lib/tokens';
@@ -489,7 +490,17 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     }
     if (layer.typography) {
       const t = layer.typography;
-      rows.push({ label: 'Font', value: `${t.fontFamily} · ${t.fontWeight}` });
+      // Both spellings matter: the family is what a browser can load, `fontFamily` is what Figma
+      // called it — and a developer told "Manrope SemiBold" who sees a `Manrope` @import has a
+      // mismatch they cannot explain. Same for a weight Google does not publish for that family.
+      const face = resolveFontFamily(t.fontFamily, t.fontWeight, Boolean(t.italic));
+      const loaded = face.weights[0];
+      rows.push({
+        label: 'Font',
+        value: `${face.onGoogle ? face.family : t.fontFamily} · ${t.fontWeight}${
+          loaded && loaded !== t.fontWeight ? ` (loads ${loaded})` : ''
+        }${face.renamed ? ` · Figma name: ${t.fontFamily}` : ''}${face.onGoogle ? '' : ' · not on Google Fonts'}`
+      });
       rows.push({ label: 'Size / Line', value: `${formatUnit(t.fontSize, unit)} / ${formatUnit(t.lineHeight, unit)}` });
     }
     if (layer.opacity !== undefined && layer.opacity < 1) {
@@ -1060,7 +1071,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     <div
                       className="fig-typo-aa"
                       style={{
-                        fontFamily: `${layer.typography.fontFamily}, Inter, sans-serif`,
+                        fontFamily: fontFamilyStack(layer.typography),
                         fontWeight: layer.typography.fontWeight
                       }}
                     >

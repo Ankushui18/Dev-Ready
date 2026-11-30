@@ -635,7 +635,8 @@ lines.push([
   '- **Mobile child caps removed** — SwiftUI / Compose / Flutter now walk the same budget as the web targets, which is why their text coverage matches.',
   '- **Token-aware colours with a literal fallback** — \`var(--token, #HEX)\` in CSS-class targets and \`bg-[var(--token,#HEX)]\` in Tailwind (verified to compile with the Tailwind v4 CLI); \`border-radius\` keeps the literal because Tailwind\'s `rounded-` namespace rejects a var-with-fallback arbitrary value.',
   '- **`<main>` landmark and block-level text** — a wide root frame becomes `<main>`, and a text layer becomes `<p>` unless it sits inside a control, matching the plugin\'s semantics instead of the old size-only heading guess.',
-  '- **Fonts in the exported page** — `preview/index.html` (the `html-css` artifact) now loads the design\'s Google Fonts like the plugin\'s `index.html` does, instead of letting the text drop to Arial.'
+  '- **Fonts in the exported page** — `preview/index.html` (the `html-css` artifact) now loads the design\'s Google Fonts like the plugin\'s `index.html` does, instead of letting the text drop to Arial.',
+  '- **Font names resolved against Google\'s own catalog** — the web engine now reads the same \`GF_DATA\` table the plugin plans with (\`web/src/data/googleFontsCatalog.ts\`, kept in sync by \`npm run sync:fonts\`, parity pinned by a regression suite). A design that reports \`Manrope SemiBold\` at weight 850 used to be asked for verbatim, which css2 answers without that face, so the page fell back to the system font; it is now resolved to \`family=Manrope:wght@800\` and a stack that matches what loads. The Tailwind targets gained \`font-[family-name:…]\`, which the plugin had and the web never emitted.'
 ].join('\n'));
 lines.push('');
 lines.push('## Old-style vs modern — lint over the same artifacts');

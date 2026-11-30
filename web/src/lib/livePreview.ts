@@ -1,5 +1,6 @@
 import type { DevReadyBundle, InspectLayer, UnitMode } from '../types';
 import { sanitizeSvg } from './transfer';
+import { fontFamilyStack } from './googleFonts';
 
 export type PreviewInteractiveState = 'default' | 'hover' | 'focus' | 'active' | 'disabled';
 export type PreviewStageSurface = 'dark' | 'light' | 'checker';
@@ -300,9 +301,12 @@ export function buildLiveLayerHtmlCss(
     // Typography
     if (node.typography) {
       const t = node.typography;
-      decls.push(`font-family: '${t.fontFamily.replace(/'/g, '')}', Inter, system-ui, sans-serif;`);
+      // Canonical family first (see lib/googleFonts): "Manrope SemiBold" is not a family Google
+      // serves, and a preview that asks for it shows Inter while the design shows Manrope.
+      decls.push(`font-family: ${fontFamilyStack(t)};`);
       decls.push(`font-size: ${fmtSize(t.fontSize, unit)};`);
       decls.push(`font-weight: ${t.fontWeight};`);
+      if (t.italic) decls.push('font-style: italic;');
       if (t.lineHeight) decls.push(`line-height: ${fmtSize(t.lineHeight, unit)};`);
       if (t.letterSpacing) decls.push(`letter-spacing: ${fmtSize(t.letterSpacing, unit)};`);
       if (t.textAlign && t.textAlign !== 'LEFT') decls.push(`text-align: ${t.textAlign.toLowerCase()};`);
@@ -457,7 +461,7 @@ export function buildSandboxedPreviewDoc(opts: {
    * never see the <link> the studio injects into its own <head> — without this every non-system
    * family (Poppins, DM Sans, …) silently fell back to Arial only in the Live pane.
    */
-  fontsHref?: string;
+  fontsHref?: string | string[];
 }): string {
   const safeHtml = sanitizePreviewHtml(opts.html);
   const safeCss = sanitizePreviewCss(opts.css);
@@ -495,12 +499,18 @@ export function buildSandboxedPreviewDoc(opts: {
     ? `width: ${opts.width}px;\n    height: ${opts.height}px;\n    transform: scale(${safeScale});\n    transform-origin: top left;`
     : `transform: scale(${safeScale});\n    transform-origin: top left;`;
 
-  // Only allow a well-formed Google Fonts css2 URL through — the srcDoc is still an attribute string.
-  const fontsLink =
-    typeof opts.fontsHref === 'string' &&
-    /^https:\/\/fonts\.googleapis\.com\/css2\?[\w%&;:.,=+*@-]*$/.test(opts.fontsHref)
-      ? `<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />\n<link rel="stylesheet" href="${opts.fontsHref}" />\n`
-      : '';
+  // Only well-formed Google Fonts css2 URLs through — the srcDoc is still an attribute string.
+  // An array is the chunked form: one family Google cannot serve must not cost the frame the rest.
+  const fontHrefs = (Array.isArray(opts.fontsHref) ? opts.fontsHref : [opts.fontsHref]).filter(
+    (href): href is string =>
+      typeof href === 'string' &&
+      /^https:\/\/fonts\.googleapis\.com\/css2\?[\w%&;:.,=+*@-]*$/.test(href)
+  );
+  const fontsLink = fontHrefs.length
+    ? `<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />\n${fontHrefs
+        .map(href => `<link rel="stylesheet" href="${href}" />`)
+        .join('\n')}\n`
+    : '';
 
   return `<!doctype html>
 <html lang="en">
