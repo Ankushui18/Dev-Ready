@@ -391,4 +391,8 @@ if __name__ == "__main__":
         run_suite()
     except Exception as exc:
         print(f"\nPlaywright E2E FAILED: {exc}\n", file=sys.stderr)
+        # Actions turns an ::error line into an annotation on the check run, so `gh api
+        # .../check-runs/<id>/annotations` explains a red browser job without the raw log.
+        one_line = " ".join(str(exc).split())[:500].replace("%", "%25")
+        print(f"::error file=web/tests/browser_e2e.py::{type(exc).__name__}: {one_line}")
         sys.exit(1)
