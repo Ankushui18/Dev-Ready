@@ -1540,6 +1540,30 @@ button {
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   -webkit-font-smoothing: antialiased;
 }
+.font-missing-note {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: calc(100% - 16px);
+  padding: 4px 8px;
+  border: 1px solid rgba(217, 119, 6, 0.4);
+  border-radius: 7px;
+  background: rgba(255, 251, 235, 0.94);
+  color: #92400e;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.3;
+  pointer-events: auto;
+}
+
+.font-missing-note svg {
+  flex-shrink: 0;
+}
+
 .vector-svg-host svg {
   width: 100%;
   height: 100%;

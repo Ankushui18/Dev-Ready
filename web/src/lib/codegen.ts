@@ -2,7 +2,7 @@ import type { AutoLayoutSpec, CodeTarget, DevReadyBundle, InspectLayer, TokenEnt
 import { formatRadius, formatUnit } from './measure';
 import { sanitizeSvg } from './transfer';
 import { resolveSvgRenderBox } from './livePreview';
-import { buildGoogleFontsHref } from './googleFonts';
+import { buildGoogleFontsHrefs, fontFamilyStack, missingFontFamilies } from './googleFonts';
 import {
   countResponsive,
   derivedAutoLayout,
@@ -426,11 +426,14 @@ export function layerToCssMap(
   if (layer.typography) {
     const t = layer.typography;
     const ratio = responsive ? fluidLineHeight(t.lineHeight, t.fontSize) : null;
-    props.push(['font-family', `'${t.fontFamily}', sans-serif`]);
+    // The stack resolves what Figma called the face into what can actually be fetched: a design
+    // that says "Manrope SemiBold" must still match the `Manrope` family the <link> loads.
+    props.push(['font-family', fontFamilyStack(t)]);
     // The design size is the ceiling of a clamp(), and line-height a unitless ratio: px leading
     // would hold the text box open while the type shrinks, which is the classic "responsive" bug.
     props.push(['font-size', responsive ? fluidFontSize(t.fontSize, unit) : formatUnit(t.fontSize, unit)]);
     props.push(['font-weight', String(t.fontWeight)]);
+    if (t.italic) props.push(['font-style', 'italic']);
     props.push(['line-height', ratio || formatUnit(t.lineHeight, unit)]);
     if (t.letterSpacing) props.push(['letter-spacing', formatUnit(t.letterSpacing, unit)]);
     if (t.textTransform && t.textTransform !== 'NONE') {
@@ -627,6 +630,12 @@ export function layerToTailwind(
 
   if (layer.typography) {
     const t = layer.typography;
+    // Tailwind output used to carry no family at all, so a Poppins design pasted into a Tailwind app
+    // rendered in the app's default face. First name of the stack, quoted (an unquoted `GT America`
+    // is invalid CSS) with spaces as underscores, which is how Tailwind spells them back.
+    const fam = fontFamilyStack(t).split(',')[0].trim().replace(/\s+/g, '_');
+    if (fam) cls.push(`font-[family-name:${fam}]`);
+    if (t.italic) cls.push('italic');
     cls.push(
       ...(responsive
         ? fluidTypeClasses(t.fontSize, t.lineHeight, 'px')
@@ -789,20 +798,61 @@ function renderTree(
  * browser default — the Arial-fallback bug the Live Preview already fixed. Component targets get a
  * comment instead, because an `@import` inside a component stylesheet is a render-blocking request.
  */
+/**
+ * One <link> per request chunk. `buildGoogleFontsHrefs` splits because css2 drops every family it
+ * has no face for — and 400s the whole request if nothing in it is valid — so a page that asks for
+ * one licensed family alongside ten hosted ones must not put them on one URL.
+ */
 function fontLinksFor(layer: InspectLayer): string {
-  const href = buildGoogleFontsHref(layer, [], true);
-  if (!href) return '';
-  return (
+  const hrefs = buildGoogleFontsHrefs(layer, [], true);
+  const missing = missingFontFamilies(layer);
+  if (!hrefs.length && !missing.length) return '';
+  const head =
     `  <link rel="preconnect" href="https://fonts.googleapis.com" />\n` +
-    `  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />\n` +
-    `  <link href="${href}" rel="stylesheet" />\n`
-  );
+    `  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />\n`;
+  const links = hrefs.map(href => `  <link href="${href}" rel="stylesheet" />\n`).join('');
+  const warn = missing.length
+    ? `  <!-- Not on Google Fonts, so nothing is fetched for them — self-host these or the text renders in the fallback face: ${missing.join(', ')} -->\n`
+    : '';
+  return head + links + warn;
+}
+
+/** The font instructions as bare lines, so each target can wrap them in its own comment syntax. */
+function fontNoteLines(layer: InspectLayer): string[] {
+  const hrefs = buildGoogleFontsHrefs(layer, [], true);
+  const missing = missingFontFamilies(layer);
+  if (!hrefs.length && !missing.length) return [];
+  const parts: string[] = [];
+  if (hrefs.length) {
+    parts.push(
+      `Fonts used below: add ${hrefs.length === 1 ? 'a' : `${hrefs.length}`} <link> tag${
+        hrefs.length === 1 ? '' : 's'
+      } to your app's root document`
+    );
+    for (const href of hrefs) parts.push(`  ${href}`);
+    parts.push('or @import them in your stylesheet, or self-host the faces — without them the text falls back to the system font.');
+  }
+  if (missing.length) {
+    parts.push(
+      `${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} not on Google Fonts, so self-host ${
+        missing.length === 1 ? 'that face' : 'those faces'
+      } rather than substituting one.`
+    );
+  }
+  return parts;
 }
 
 function fontNoteFor(layer: InspectLayer): string {
-  const href = buildGoogleFontsHref(layer, [], true);
-  if (!href) return '';
-  return `/* Fonts used below: add <link href="${href}" rel="stylesheet"> to your app, or self-host the faces — without it the text falls back to the system font. */\n`;
+  const lines = fontNoteLines(layer);
+  if (!lines.length) return '';
+  return `/* ${lines.join('\n')} */\n`;
+}
+
+/** Tailwind targets have no stylesheet of their own, so the note rides above the component. */
+function fontNoteJs(layer: InspectLayer): string {
+  const lines = fontNoteLines(layer);
+  if (!lines.length) return '';
+  return `${lines.map(l => `// ${l}`).join('\n')}\n`;
 }
 
 /** Resolves the class name assigned to a node by the shared assignClassNames() pass. */
@@ -868,11 +918,12 @@ function renderMarkupWithCss(
   return {
     markup: renderTree(layer, { mode, useTw: false, unit, classes, tags, keep, responsive }, indentDepth, '0', null),
     // A standalone page loads its fonts; a component cannot, so its stylesheet says what to add.
-    css: scopedReset
-      ? [scopedComponentReset(rootClass), `${fluidNote}${cssRules.join('\n\n')}`].join('\n\n')
-      : [fontNoteFor(layer).trim(), `${fluidNote}${cssRules.join('\n\n')}`.trim(), '']
-          .filter(Boolean)
-          .join('\n\n'),
+    // The note belongs in both branches: html-css takes the scoped reset, and that is the target
+    // people copy straight out of the Code panel — without the link list their text silently drops
+    // to the system font once it leaves this page.
+    css: [fontNoteFor(layer).trim(), scopedReset ? scopedComponentReset(rootClass) : '', `${fluidNote}${cssRules.join('\n\n')}`]
+      .filter(Boolean)
+      .join('\n\n'),
     rootClass
   };
 }
@@ -1185,10 +1236,10 @@ export function generateCode(
       return responsive ? layerToTailwind(layer, { responsive, isRoot: true }) : layerToTailwind(layer);
 
     case 'react-tailwind-ts':
-      return `${note}${fluidNote}export interface ${compName}Props {\n  className?: string;\n}\n\nexport function ${compName}({ className = '' }: ${compName}Props) {\n  return (\n${jsxTree(layer, unit, true, 2, keep, responsive)}\n  );\n}\n`;
+      return `${note}${fluidNote}${fontNoteJs(layer)}export interface ${compName}Props {\n  className?: string;\n}\n\nexport function ${compName}({ className = '' }: ${compName}Props) {\n  return (\n${jsxTree(layer, unit, true, 2, keep, responsive)}\n  );\n}\n`;
 
     case 'react-tailwind':
-      return `${note}${fluidNote}export function ${compName}() {\n  return (\n${jsxTree(layer, unit, true, 2, keep, responsive)}\n  );\n}\n`;
+      return `${note}${fluidNote}${fontNoteJs(layer)}export function ${compName}() {\n  return (\n${jsxTree(layer, unit, true, 2, keep, responsive)}\n  );\n}\n`;
 
     case 'react-css': {
       const { markup, css } = renderMarkupWithCss(layer, unit, 2, 'jsx', false, keep, responsive);
@@ -1333,7 +1384,10 @@ export function buildPreviewHtml(bundle: DevReadyBundle, activeMode?: string): s
     '#FFFFFF'
   );
 
-  const fontsHref = buildGoogleFontsHref(bundle.root, [{ family: 'Inter', weights: [400, 500, 600, 700] }]);
+  // `true` because the preview is a standalone document: the studio's own <link> is not in it, so
+  // every face the design uses — Inter included, which is not installed on Windows or Linux — has
+  // to be asked for here or the page renders in its fallback while the canvas looks right.
+  const fontsHref = buildGoogleFontsHrefs(bundle.root, [{ family: 'Inter', weights: [400, 500, 600, 700] }], true).join('\n');
 
   function renderAbs(node: InspectLayer, parentX: number, parentY: number): string {
     if (node.visible === false) return '';
@@ -1354,7 +1408,7 @@ export function buildPreviewHtml(bundle: DevReadyBundle, activeMode?: string): s
       if (node.typography) {
         const t = node.typography;
         styles.push(
-          `font-family:'${safeCssVal(t.fontFamily, 'Inter')}', Inter, system-ui, sans-serif`,
+          `font-family:${fontFamilyStack(t)}`,
           `font-size:${Number(t.fontSize) || 14}px`,
           `font-weight:${Number(t.fontWeight) || 400}`,
           `line-height:${Number(t.lineHeight) || 20}px`
@@ -1425,9 +1479,17 @@ export function buildPreviewHtml(bundle: DevReadyBundle, activeMode?: string): s
     return `<div style="${styleAttr}">${kids}</div>`;
   }
 
-  const fontLinks = fontsHref
-    ? `<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="${fontsHref}" rel="stylesheet">`
-    : `<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">`;
+  const previewMissing = missingFontFamilies(bundle.root);
+  const fontLinks =
+    (fontsHref
+      ? `<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>${fontsHref
+          .split('\n')
+          .map(href => `<link href="${href}" rel="stylesheet">`)
+          .join('')}`
+      : `<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">`) +
+    (previewMissing.length
+      ? `<!-- ${previewMissing.join(', ')} ${previewMissing.length === 1 ? 'is' : 'are'} not on Google Fonts: this preview shows the fallback face for them. -->`
+      : '');
 
   return `<!doctype html><html><head><meta charset="utf-8">${fontLinks}<style>*{box-sizing:border-box;margin:0;padding:0}button{font:inherit;color:inherit;background:none;border:none;padding:0;margin:0;text-align:inherit}body{width:${Number(bundle.width) || 0}px;height:${Number(bundle.height) || 0}px;overflow:hidden;background:${rootBg};font-family:Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased}</style></head><body>${renderAbs(bundle.root, bundle.root.x, bundle.root.y)}</body></html>`;
 }

@@ -14,6 +14,31 @@ A standalone, **open design-to-code inspection workspace on the web** — isolat
 
 ---
 
+## Typography & Webfonts
+
+A design's `fontName.family` is whatever the designer's machine called the face, and that string is
+regularly not a family Google Fonts hosts — `Manrope SemiBold` is a static instance of `Manrope`,
+`InterTight-Regular` is a PostScript name for `Inter Tight`, and a licensed family is on Google Fonts
+never at all. Asking `fonts.googleapis.com/css2` for a face it does not publish does not raise an
+error in the browser: it answers **without that face**, so the text drops to the system font and every
+non-default typeface in the file looks like it "didn't load".
+
+So `src/lib/googleFonts.ts` is the one place that turns a name into a request, and it resolves against
+`src/data/googleFontsCatalog.ts` — the same `GF_DATA` table `devready-plugin/code.js` plans fonts
+with, vendored by `npm run sync:fonts` at the repo root and pinned by a regression test:
+
+- family names are canonicalised (suffix, PostScript and case variants), and both spellings stay in the CSS stack;
+- weights are snapped to what that family actually publishes, off-ladder values (a variable-axis 750) included;
+- italic cuts are requested only for families that ship an italic axis, and `Molle` — the one hosted family with no upright cut — is asked on the italic axis instead of failing;
+- one licensed family in a file never takes the others down: unhosted families are left out of the URLs and reported by `missingFontFamilies()` (chip on the artboard, comment in the generated page, note in `HANDOFF.md` and the AI prompt);
+- requests are chunked at 10 families, so nothing is silently truncated, and a face the studio's own sheet does not already carry at that weight is always fetched.
+
+The canvas, the Live pane (`srcdoc`, which cannot see the app's `<head>`), the standalone preview and
+every generated target go through the same functions. If you are tempted to build a `family → url`
+helper anywhere else, use `buildGoogleFontsHrefs()` instead.
+
+---
+
 ## Zero-Cost ($0) Figma → Web Transfer Architecture
 
 | Mode | How it works | Cost |

@@ -254,9 +254,14 @@ function extractTypography(node) {
   } else if (rawTextCase === 'TITLE') {
     textTransform = 'CAPITALIZE';
   }
+  // `fontName.style` is the only place the slant lives: Figma reports a static instance as
+  // "Manrope SemiBold Italic" in family+style, and dropping "Italic" here means the web has no way
+  // to ask Google for the italic face and renders an upright one.
+  var fontStyle = String(fontName.style || '');
   return {
     fontFamily: fontName.family || 'Inter',
     fontWeight: weight,
+    italic: /italic|oblique/i.test(fontStyle) || undefined,
     fontSize: fontSize,
     lineHeight: lineHeight,
     letterSpacing: letterSpacing,

@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronUp, Code2, Columns2, Copy, Download, Eye, RotateCcw, ShieldCheck, X } from 'lucide-react';
 import type { CodeConnectEntry, CodeTarget, DevReadyBundle, InspectLayer, UnitMode } from '../types';
 import { generateCode } from '../lib/codegen';
-import { buildGoogleFontsHref } from '../lib/googleFonts';
+import { buildGoogleFontsHrefs } from '../lib/googleFonts';
 import {
   buildLiveLayerHtmlCss,
   buildSandboxedPreviewDoc,
@@ -142,7 +142,9 @@ export const ComponentPlaygroundModal: React.FC<ComponentPlaygroundModalProps> =
   // A srcdoc iframe is an opaque-origin document: it cannot inherit the studio's own <link>,
   // so every family used by this layer (plus the Inter body default) has to be re-declared.
   const fontsHref = useMemo(
-    () => buildGoogleFontsHref(layer, [{ family: 'Inter', weights: [400, 500, 600, 700] }]),
+    // The live pane is a srcdoc iframe — a fresh opaque-origin document that cannot see the links
+    // the studio injects into its own <head> — so it has to ask for every face itself.
+    () => buildGoogleFontsHrefs(layer, [{ family: 'Inter', weights: [400, 500, 600, 700] }], true),
     [layer]
   );
 

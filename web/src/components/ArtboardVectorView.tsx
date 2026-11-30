@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo } from 'react';
 import type { DevReadyBundle, InspectLayer } from '../types';
-import { ensureGoogleFontsLoaded } from '../lib/googleFonts';
+import { ensureGoogleFontsLoaded, fontFamilyStack } from '../lib/googleFonts';
+import { AlertTriangle } from 'lucide-react';
 import { sanitizeSvg } from '../lib/transfer';
 
 interface ArtboardVectorViewProps {
@@ -55,18 +56,22 @@ const MAX_RENDER_NODES = 1800;
  * Native DOM vector renderer scaled directly at `scale` (zoom).
  * Memoized + node-capped so huge Figma frames stay 60fps even while hovering/panning.
  */
-const ArtboardVectorViewInner: React.FC<ArtboardVectorViewProps> = ({
-  bundle,
-  scale,
-  activeMode
-}) => {
+const ArtboardVectorViewInner: React.FC<ArtboardVectorViewProps> = ({ bundle, scale, activeMode }) => {
   // For miniature thumbnails (< 0.55), render at native 1:1 resolution and CSS-scale down
   // so browser minimum font-size clamping never breaks typography or proportions.
   const isMini = scale < 0.55;
   const s = isMini ? 1 : scale;
 
+  // The face a design names is often not the family Google serves ("Manrope SemiBold" is the static
+  // instance of `Manrope`), so asking for the raw name here is what made Manrope files render in
+  // Inter. The stack resolves both spellings; the link itself comes from ensureGoogleFontsLoaded.
+  // Nothing here is measured from the rendered font — boxes and line counts come from Figma's own
+  // numbers and the browser re-lays text out on its own when a swapped face lands — so the only
+  // thing worth holding in state is the list of faces nobody can fetch.
+  const [missingFonts, setMissingFonts] = React.useState<string[]>([]);
   useEffect(() => {
-    ensureGoogleFontsLoaded(bundle.root);
+    const { missing } = ensureGoogleFontsLoaded(bundle.root);
+    setMissingFonts(prev => (prev.length === missing.length && prev.every((f, i) => f === missing[i]) ? prev : missing));
   }, [bundle.id, bundle.root]);
 
   const { tokenByName, tokenByDefaultVal } = useMemo(() => {
@@ -173,9 +178,10 @@ const ArtboardVectorViewInner: React.FC<ArtboardVectorViewProps> = ({
         style.wordBreak = 'break-word';
         if (node.typography) {
           const t = node.typography;
-          style.fontFamily = `'${t.fontFamily}', Inter, system-ui, sans-serif`;
+          style.fontFamily = fontFamilyStack(t);
           style.fontSize = t.fontSize * s;
           style.fontWeight = t.fontWeight;
+          if (t.italic) style.fontStyle = 'italic';
           style.lineHeight = `${t.lineHeight * s}px`;
           if (t.letterSpacing) {
             style.letterSpacing = `${t.letterSpacing * s}px`;
@@ -308,6 +314,21 @@ const ArtboardVectorViewInner: React.FC<ArtboardVectorViewProps> = ({
       }}
     >
       {renderedTree}
+      {/* A licensed face Google Fonts does not host cannot be fetched by anybody — say so on the
+          artboard instead of letting the designer conclude the import dropped their font. Hidden on
+          thumbnails, where there is no room and no decision to make. */}
+      {!isMini && missingFonts.length > 0 && (
+        <div
+          className="font-missing-note"
+          title="Google Fonts does not host these families, so neither the studio nor any generated code can load them. Self-host the woff2 files, or swap to a hosted family."
+        >
+          <AlertTriangle size={12} />
+          <span>
+            {missingFonts.slice(0, 3).join(', ')}
+            {missingFonts.length > 3 ? ` +${missingFonts.length - 3} more` : ''} not on Google Fonts
+          </span>
+        </div>
+      )}
     </div>
   );
 };

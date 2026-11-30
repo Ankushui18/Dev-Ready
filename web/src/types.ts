@@ -75,6 +75,8 @@ export interface TypographySpec {
   fontSize: number;
   lineHeight: number; // in px
   letterSpacing?: number; // in px
+  /** The face is slanted. Figma reports it as a style ("Manrope SemiBold Italic"), CSS needs it asked for. */
+  italic?: boolean;
   textAlign?: 'LEFT' | 'CENTER' | 'RIGHT';
   textTransform?: 'NONE' | 'UPPERCASE' | 'LOWERCASE' | 'CAPITALIZE';
   token?: string;
