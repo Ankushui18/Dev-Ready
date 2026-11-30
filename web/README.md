@@ -37,6 +37,12 @@ The canvas, the Live pane (`srcdoc`, which cannot see the app's `<head>`), the s
 every generated target go through the same functions. If you are tempted to build a `family → url`
 helper anywhere else, use `buildGoogleFontsHrefs()` instead.
 
+Both halves are pinned. `web/tests/regression.mjs` checks the plan, the stacks and the DOM injection
+directly — including an exhaustive pass over all 1,950 catalog families at nine weights, upright and
+italic, asserting every request is one Google can answer. Step 7 of `web/tests/browser_e2e.py` then
+repeats the check in real Chromium against the *running* app, parsing the same catalog file the app
+bundles, and fails the build if a request names a family Google does not host or a weight it drops.
+
 ---
 
 ## Zero-Cost ($0) Figma → Web Transfer Architecture
