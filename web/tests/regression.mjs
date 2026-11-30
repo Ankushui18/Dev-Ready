@@ -1894,7 +1894,7 @@ try {
       const seenFamilies = pairsIn(many);
       for (const link of many) {
         const qs = new URL(link).searchParams.getAll('family');
-        assert.ok(qs.length > 0 && qs.length <= 10, `a css2 request takes at most 10 families, got ${qs.length}`);
+        assert.ok(qs.length > 0 && qs.length <= 10, `a chunk must stay at ten families or fewer, got ${qs.length}`);
       }
       assert.equal(
         seenFamilies.length,

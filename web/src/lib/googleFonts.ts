@@ -87,7 +87,11 @@ const STYLE_WEIGHT_WORDS: Record<string, number> = {
 
 const STYLE_NOISE_WORDS = new Set(['italic', 'oblique', 'upright', 'static', 'true', 'txt', 'std']);
 
-/** Google's css2 endpoint accepts a limited number of families per request. */
+/**
+ * Families per `<link>`. Not a published css2 limit — a practical one: it keeps each request small
+ * enough to stay in a browser's URL budget, and it bounds the damage when one family in a page is
+ * not on Google Fonts at all, since a stylesheet that fails takes the faces sharing it with it.
+ */
 const FAMILIES_PER_REQUEST = 10;
 
 export interface FontResolution {
@@ -338,9 +342,9 @@ function hrefFor(families: FontResolution[]): string {
 }
 
 /**
- * The css2 URLs a page needs — chunked, because the endpoint only takes so many families at once
- * and, more importantly, so one family that fails cannot take the rest of the page's typography
- * down with it. Empty when there is nothing to fetch.
+ * The css2 URLs a page needs, chunked so that a request carrying a family Google cannot serve (which
+ * returns a 400 and no faces at all) cannot also swallow the hosted families that shared its URL.
+ * Empty when there is nothing to fetch.
  */
 export function buildGoogleFontsHrefs(
   root: InspectLayer,
