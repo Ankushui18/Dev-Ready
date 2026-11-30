@@ -218,6 +218,7 @@ Every push runs [CI](.github/workflows/ci.yml):
 - **Keyboard and preflight checks** exercise menu and row interaction, focus, scan limits and the read-only handoff flow in mocks and a browser.
 - **Panel contrast regression checks** run axe on representative light/dark fallback and simulated Figma themes, plus explicit placeholder measurements. Intentional design-colour samples and generated-preview iframes are excluded; automated checks do not establish full accessibility compliance.
 - **The preview iframe is sandboxed** — a hostile document can't run scripts, reach other hosts or touch the panel (checked in a real browser).
+- **The web studio's browser suite** drives the built bundle in Chromium and checks its font pipeline against the same catalog the app bundles: every `css2` URL the running app sends names a family Google hosts at a weight it publishes, the artboard styles text with the design's own family rather than the UA default, and the live pane's `srcdoc` fetches the stylesheet its CSS depends on. A request Google would answer only *partially* fails this test — that is how a font silently stops loading.
 - **Repository layout** is correct, so a mis-placed upload fails the build.
 
 Latest results: [docs/test-report.md](docs/test-report.md).
