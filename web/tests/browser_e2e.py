@@ -81,7 +81,10 @@ def load_font_catalog() -> dict[str, int]:
 
 
 def check_css2_url(url: str, catalog: dict[str, int], where: str) -> list[str]:
-    """Asserts one css2 request is a URL Google can answer, and returns the families it names.
+    """Asserts one css2 request is a URL Google can answer, returning the family names it carries.
+
+    Names come back as the URL spelled them, so a caller can assert a design's family is present;
+    the dedupe check below is case-insensitive, because that is how a browser matches families.
 
     This is the whole point of the font fix: `css2` never errors on a family it does not host or a
     weight it does not publish, it answers *without* that face, so a bad request looks like a font
@@ -92,14 +95,16 @@ def check_css2_url(url: str, catalog: dict[str, int], where: str) -> list[str]:
     assert families, f"{where}: css2 request with no family= param: {url}"
     assert len(families) <= 10, f"{where}: more than 10 families in one request ({len(families)}): {url}"
     assert re.search(r"[?&]display=swap(?:&|$)", url), f"{where}: request does not ask for font-display:swap: {url}"
-    seen: set[str] = []
+    seen: set[str] = set()
+    names: list[str] = []
     for entry in families:
         name = unquote_plus(entry.split(":", 1)[0]).strip()
         spec = entry.split(":", 1)[1] if ":" in entry else ""
         assert name, f"{where}: empty family in {url}"
         key = name.lower()
         assert key not in seen, f"{where}: {name!r} requested twice in one URL: {url}"
-        seen.append(key)
+        seen.add(key)
+        names.append(name)
         mask = catalog.get(key)
         assert mask is not None, (
             f"{where}: the app asked Google Fonts for {name!r}, which it does not host — a request "
@@ -114,7 +119,7 @@ def check_css2_url(url: str, catalog: dict[str, int], where: str) -> list[str]:
             assert weight % 100 == 0 and 100 <= weight <= 900, f"{where}: {name} asked for off-ladder weight {weight}: {url}"
             bit = (9 if italic else 0) + weight // 100 - 1
             assert mask & (1 << bit), f"{where}: {name} does not publish {weight}{' italic' if italic else ''}, so css2 would answer without it: {url}"
-    return seen
+    return names
 
 
 def start_dist_server() -> tuple[ThreadingSpaServer, str]:
