@@ -1565,6 +1565,14 @@ try {
       assert.ok(!iconBack.root.children[0].children[0].svg.includes('</svg></svg>'), 'a shared SVG must not be concatenated into its users');
       assert.equal(iconBack.assets.filter(a => a.svg).length, 14, 'the assets tab must still see all 14 icons');
       assert.ok(iconBack.svgTable === undefined, 'the expanded bundle must not keep the table around');
+      assert.ok(!JSON.stringify(iconBack).includes('"svgRef"'), 'no index may survive into the imported tree');
+      const naiveIconCode =
+        'DEVREADY1:' +
+        zlib.gzipSync(Buffer.from(JSON.stringify(iconHeavy))).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      assert.ok(
+        iconCode.length < naiveIconCode.length,
+        `packing must beat carrying 720 copies: ${iconCode.length} vs ${naiveIconCode.length}`
+      );
       assert.equal(
         cg.generateCode(iconBack.root, 'html-css', 'px'),
         cg.generateCode(iconHeavy.root, 'html-css', 'px'),
