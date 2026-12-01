@@ -225,6 +225,83 @@ function expandSvgTable(obj: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
+/**
+ * Figma's node API writes a colour as `{ r, g, b, a }` with 0–1 channels. The bridge plugin and the REST
+ * importer convert to hex, but a hand-written or third-party bundle carries the object shape through
+ * untouched — and every consumer reads colours as CSS strings, so one such object was enough to take the
+ * whole workspace down (`color.toLowerCase is not a function`). Normalising at the boundary keeps the
+ * colour instead of losing it, and fixes it once for all 11 targets instead of per call site.
+ */
+export function normalizeColorField(value: unknown): string | undefined {
+  if (typeof value === 'string') return value;
+  if (!value || typeof value !== 'object') return undefined;
+  const c = value as Record<string, unknown>;
+  if (typeof c.r !== 'number' || typeof c.g !== 'number' || typeof c.b !== 'number') return undefined;
+  if (!Number.isFinite(c.r) || !Number.isFinite(c.g) || !Number.isFinite(c.b)) return undefined;
+  const byte = (v: number) => Math.max(0, Math.min(255, Math.round(v >= 0 && v <= 1 ? v * 255 : Math.round(v))));
+  const hex = (v: number) => byte(v).toString(16).padStart(2, '0');
+  const alpha = typeof c.a === 'number' && Number.isFinite(c.a) && c.a < 1 ? hex(c.a) : '';
+  return `#${hex(c.r)}${hex(c.g)}${hex(c.b)}${alpha}`.toUpperCase();
+}
+
+const COLOR_KEYS = ['color', 'backgroundColor', 'primaryColor', 'secondaryColor'];
+const COLOR_LIST_KEYS = ['fills', 'strokes', 'gradientStops', 'effects'];
+
+/** In-place, on a node this function already copied: strings pass through, channel objects become hex,
+ *  anything else that claims to be a colour is dropped rather than shipped to a `.toLowerCase()`. */
+function normalizeLayerColors(node: Record<string, unknown>): void {
+  for (const key of COLOR_KEYS) {
+    if (!(key in node) || node[key] === undefined) continue;
+    const css = normalizeColorField(node[key]);
+    if (css) node[key] = css;
+    else delete node[key];
+  }
+  for (const key of COLOR_LIST_KEYS) {
+    const list = node[key];
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (item && typeof item === 'object') normalizeLayerColors(item as Record<string, unknown>);
+    }
+  }
+}
+
+const TOKEN_CATEGORIES = ['color', 'spacing', 'radius', 'typography', 'shadow'] as const;
+
+/**
+ * A token list arrives written four different ways (plugin, REST, Tokens Studio export, by hand) and the
+ * UI reads every entry as strings. So validate it here: an entry with no usable name or value is dropped,
+ * a colour object under `value` becomes hex, and `category` can only be one the consumers switch on.
+ */
+function sanitizeTokens(raw: unknown): DevReadyBundle['tokens'] {
+  if (!Array.isArray(raw)) return [];
+  const out: DevReadyBundle['tokens'] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const src = entry as Record<string, unknown>;
+    const name = typeof src.name === 'string' && src.name.trim() ? src.name : undefined;
+    const color = normalizeColorField(src.value);
+    const value = color ?? (typeof src.value === 'number' || typeof src.value === 'boolean' ? String(src.value) : undefined);
+    if (!name || value === undefined) continue;
+    const modes: Record<string, string> = {};
+    if (src.modes && typeof src.modes === 'object') {
+      for (const [mode, modeValue] of Object.entries(src.modes as Record<string, unknown>)) {
+        const css = normalizeColorField(modeValue);
+        if (css) modes[mode] = css;
+        else if (typeof modeValue === 'number') modes[mode] = String(modeValue);
+      }
+    }
+    out.push({
+      name,
+      value,
+      category: (TOKEN_CATEGORIES as readonly string[]).includes(String(src.category))
+        ? (src.category as (typeof TOKEN_CATEGORIES)[number])
+        : 'color',
+      ...(Object.keys(modes).length ? { modes } : {})
+    });
+  }
+  return out;
+}
+
 function sanitizeLayerTree(layer: InspectLayer, depth = 0, counter = { n: 0 }): InspectLayer {
   counter.n++;
   const { children: rawChildren, svg: rawSvg, ...rest } = layer;
@@ -243,7 +320,7 @@ function sanitizeLayerTree(layer: InspectLayer, depth = 0, counter = { n: 0 }): 
       }
     }
   }
-  return {
+  const out = {
     ...rest,
     x: safeX,
     y: safeY,
@@ -252,6 +329,8 @@ function sanitizeLayerTree(layer: InspectLayer, depth = 0, counter = { n: 0 }): 
     ...(nextSvg !== undefined ? { svg: nextSvg } : {}),
     ...(nextChildren !== undefined ? { children: nextChildren } : {})
   };
+  normalizeLayerColors(out as unknown as Record<string, unknown>);
+  return out;
 }
 
 function sanitizeCodeConnect(raw: unknown): DevReadyBundle['codeConnect'] {
@@ -335,13 +414,13 @@ export function validateBundle(raw: unknown): DevReadyBundle {
     canvasY: typeof obj.canvasY === 'number' && Number.isFinite(obj.canvasY) ? obj.canvasY : undefined,
     width: typeof obj.width === 'number' && Number.isFinite(obj.width) && obj.width > 0 ? obj.width : root.width,
     height: typeof obj.height === 'number' && Number.isFinite(obj.height) && obj.height > 0 ? obj.height : root.height,
-    backgroundColor: typeof obj.backgroundColor === 'string' ? obj.backgroundColor : '#FFFFFF',
+    backgroundColor: normalizeColorField(obj.backgroundColor) || '#FFFFFF',
     screenshotDataUrl:
       typeof obj.screenshotDataUrl === 'string' && SAFE_SCREENSHOT_RE.test(obj.screenshotDataUrl)
         ? obj.screenshotDataUrl
         : undefined,
     root: sanitizeLayerTree(obj.root as DevReadyBundle['root']),
-    tokens: Array.isArray(obj.tokens) ? (obj.tokens as DevReadyBundle['tokens']) : [],
+    tokens: sanitizeTokens(obj.tokens),
     tokenModes: Array.isArray(obj.tokenModes) ? (obj.tokenModes as string[]) : undefined,
     assets: Array.isArray(obj.assets)
       ? (obj.assets as AssetEntry[]).map(a => (a.svg ? { ...a, svg: sanitizeSvg(a.svg) } : a))

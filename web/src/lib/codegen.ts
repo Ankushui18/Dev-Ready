@@ -1408,7 +1408,7 @@ export function buildPreviewHtml(bundle: DevReadyBundle, activeMode?: string): s
       const clean = t.name.replace(/^--/, '');
       tokenByName.set(clean, modeVal);
       tokenByName.set(`--${clean}`, modeVal);
-      if (t.category === 'color') {
+      if (t.category === 'color' && typeof t.value === 'string') {
         tokenByDefaultVal.set(t.value.toLowerCase(), modeVal);
       }
     }
@@ -1416,7 +1416,7 @@ export function buildPreviewHtml(bundle: DevReadyBundle, activeMode?: string): s
 
   const resolveColor = (color?: string, token?: string): string | undefined => {
     if (token && tokenByName.has(token)) return tokenByName.get(token);
-    if (color && tokenByDefaultVal.has(color.toLowerCase())) {
+    if (typeof color === 'string' && color && tokenByDefaultVal.has(color.toLowerCase())) {
       return tokenByDefaultVal.get(color.toLowerCase());
     }
     return color;

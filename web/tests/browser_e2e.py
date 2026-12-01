@@ -154,7 +154,7 @@ def build_handoff_code() -> str:
         "width": 320,
         "height": 180,
         "backgroundColor": "#FFFFFF",
-        "tokens": [],
+        "tokens": [{"name": "--color-ink", "category": "color", "value": "#111827"}],
         "assets": [],
         "root": {
             "id": "root",
@@ -164,7 +164,7 @@ def build_handoff_code() -> str:
             "y": 0,
             "width": 320,
             "height": 180,
-            "fills": [{"type": "SOLID", "color": {"r": 1, "g": 1, "b": 1}}],
+            "fills": [{"type": "SOLID", "color": "#FFFFFF"}],
             "children": [
                 {
                     "id": "title",
@@ -176,6 +176,7 @@ def build_handoff_code() -> str:
                     "height": 30,
                     "text": "Handed over from Figma",
                     "typography": {"fontFamily": "Manrope", "fontWeight": 700, "fontSize": 24, "lineHeight": 30},
+                    "fills": [{"type": "SOLID", "color": "#111827"}],
                 }
             ],
         },
@@ -491,6 +492,17 @@ def run_suite() -> None:
             body_text = hpage.locator("body").inner_text()
             assert "Handoff Checkout" in body_text, "the pasted artboard must be the active project"
             assert "PulsePay" not in body_text, "the sample design must not stay presented as the user's file"
+            assert "Screens (1)" in body_text, "the handoff must be its own project, not the sample plus one"
+            # the same code again must update the screen in place, not duplicate it
+            hpage.evaluate(
+                """async (t) => {
+                    const dt = new DataTransfer();
+                    dt.setData('text/plain', t);
+                    window.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true }));
+                }""",
+                code,
+            )
+            hpage.wait_for_function("() => document.body.innerText.includes('Screens (1)')", timeout=8000)
             print("  ✓ Figma handoff opens an empty workspace and the paste prompt retires on arrival")
 
             browser.close()

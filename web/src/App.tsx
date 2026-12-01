@@ -164,7 +164,13 @@ export const App: React.FC = () => {
   const [showCmdK, setShowCmdK] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showSamplePill, setShowSamplePill] = useState(true);
-  const [figmaBanner, setFigmaBanner] = useState(false);
+  // Whether a handoff is still waiting for its transfer. Derived instead of pushed, because the boot
+  // effect is async: it used to run `setFigmaBanner(true)` *after* a quick ⌘V had already imported the
+  // bundle, so the prompt came back by itself and the sample design took the canvas back — the two
+  // "nothing happened" symptoms in one race. Now a landed transfer can never be overwritten by the boot.
+  const [handoffPrompt, setHandoffPrompt] = useState<'waiting' | 'off'>('off');
+  const transferLandedRef = useRef(false);
+  const figmaBanner = handoffPrompt === 'waiting';
   // True while a handoff is in flight and the workspace still holds nothing of the user's own: the
   // sample design must not be presented as their project while we wait for the paste. Scoped to the
   // editor — on the workspace home the small pill is the right amount of prompting.
@@ -525,9 +531,10 @@ export const App: React.FC = () => {
     setHasVisitedEditor(true);
     setShowReadyFeed(false);
     if (toPersist.some(b => b.source !== 'demo')) setShowSamplePill(false);
-    // "Ready from Figma — press ⌘V" is a promise about the next transfer. Clear it here rather than in
+    // "Ready from Figma — press ⌘V" is a promise about the next transfer. Retire it here rather than in
     // each caller so it can never survive a paste that worked (clipboard, pill button, link, file drop).
-    setFigmaBanner(false);
+    transferLandedRef.current = true;
+    setHandoffPrompt('off');
     if (announce) notify(announce);
   }, [notify, activeScreenId, activeView, fitPageToScreen]);
 
@@ -665,8 +672,8 @@ export const App: React.FC = () => {
       // A link from the plugin is a handoff, not a visit: ask for the paste, and never present the
       // built-in sample file as if it were the user's project.
       const handoff = url.searchParams.get('from') === 'figma';
-      if (handoff) {
-        setFigmaBanner(true);
+      if (handoff && !transferLandedRef.current) {
+        setHandoffPrompt('waiting');
         setShowSamplePill(false);
       }
 
@@ -732,7 +739,7 @@ export const App: React.FC = () => {
         // On a handoff entry (?from=figma) or an /inspect reload, open the user's own most recently
         // opened screen. Before this, only /inspect did — so a handoff link to `/` landed on the sample
         // project and looked like the paste had failed.
-        if (url.pathname === '/inspect' || handoff) {
+        if ((url.pathname === '/inspect' || handoff) && !transferLandedRef.current) {
           const landing = decideHandoffLanding(mergedScreens, loadRecentsMap());
           if (landing.kind === 'screen') {
             const best = mergedScreens.find(sc => sc.id === landing.id);
@@ -1441,7 +1448,7 @@ export const App: React.FC = () => {
               <button className="text-action" onClick={() => openImportModal('figma-url')}>
                 Import instead
               </button>
-              <button className="text-action" onClick={() => setFigmaBanner(false)}>
+              <button className="text-action" onClick={() => setHandoffPrompt('off')}>
                 Use the sample design
               </button>
             </div>
@@ -1456,7 +1463,7 @@ export const App: React.FC = () => {
           <button className="btn-figma-blue" onClick={handleQuickPasteBanner}>
             Paste
           </button>
-          <button className="text-action" onClick={() => setFigmaBanner(false)}>
+          <button className="text-action" onClick={() => setHandoffPrompt('off')}>
             Dismiss
           </button>
         </div>

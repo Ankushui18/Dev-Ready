@@ -703,6 +703,47 @@ try {
     assert.equal(clean.figmaUrl, undefined);
     assert.ok(!clean.assets[0].svg.includes('<script') && !clean.assets[0].svg.includes('onclick'));
 
+    // A bundle written in Figma's own colour shape must not take the workspace down. The bridge plugin and
+    // the REST importer both convert to hex, but the boundary is where a hand-written or third-party
+    // bundle arrives unnormalised — and every consumer reads colours as strings, so a `{r,g,b}` object
+    // used to reach `color.toLowerCase()` in the inspector and blank the app.
+    const channelColours = structuredClone(screen);
+    channelColours.backgroundColor = { r: 0.5, g: 0.25, b: 1 };
+    channelColours.tokens = [
+      { name: '--ink', category: 'color', value: { r: 0, g: 0, b: 0 } },
+      { name: '--gap', category: 'spacing', value: 16 },
+      { name: '', category: 'color', value: '#FFF' },
+      { name: '--broken', category: 'color', value: { x: 1 } },
+      { name: '--modes', category: 'color', value: '#111111', modes: { Light: { r: 1, g: 1, b: 1 }, Dark: '#000000' } }
+    ];
+    channelColours.root.fills = [{ type: 'SOLID', color: { r: 1, g: 0.5, b: 0 } }];
+    const firstChild = channelColours.root.children?.[0];
+    if (firstChild) {
+      firstChild.effects = [{ type: 'DROP_SHADOW', color: { r: 0, g: 0, b: 0, a: 0.35 }, radius: 8 }];
+    }
+    const normalized = transferMod.validateBundle(channelColours);
+    assert.equal(normalized.backgroundColor, '#8040FF', 'a 0-1 channel colour becomes the hex Figma means');
+    assert.equal(normalized.root.fills[0].color, '#FF8000');
+    if (firstChild) {
+      assert.equal(normalized.root.children[0].effects[0].color, '#00000059', 'and it keeps its alpha');
+    }
+    assert.deepEqual(
+      normalized.tokens.map(t => [t.name, t.value, t.category]),
+      [
+        ['--ink', '#000000', 'color'],
+        ['--gap', '16', 'spacing'],
+        ['--modes', '#111111', 'color']
+      ],
+      'a token with no name or no usable value is dropped, a number is stringified, a colour object becomes hex'
+    );
+    assert.deepEqual(normalized.tokens[2].modes, { Light: '#FFFFFF', Dark: '#000000' }, 'variable modes are colours too');
+    // The consumers the crash came from: the preview builder and every code target must survive it.
+    const preview = codegenMod.buildPreviewHtml(normalized);
+    assert.ok(preview.includes('#FF8000'), 'the normalised fill must reach the preview, not just the tree');
+    for (const target of ['html-css', 'react-tailwind', 'vue', 'svelte']) {
+      assert.ok(codegenMod.generateCode(normalized.root, target, 'px').length > 0, `${target} must still compile`);
+    }
+
     // Hash & Clipboard round-trip
     const { hash } = await transferMod.encodeHashBundle(screen);
     const decodedHash = await transferMod.decodeHashBundle(hash);

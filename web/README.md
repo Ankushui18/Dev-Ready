@@ -98,6 +98,12 @@ there is real repetition (an index costs ~12 bytes a node and breaks the adjacen
 free), so packing needs at least two users per icon and 3× the bytes it spends — a screen of one-off icons
 is shipped untouched, byte for byte. On a 720-copy icon list the code is 18% shorter.
 
+**Colours are normalised on the way in.** `validateBundle` converts Figma's `{ r, g, b, a }` channel
+objects to `#RRGGBB` / `#RRGGBBAA` and validates `tokens[]` (a string name, a string value, one of the five
+categories the consumers switch on), because every renderer, preview builder and code target reads colours
+as strings: a bundle that skipped that step used to crash the inspector — one bad field unmounted the
+workspace after a paste that had otherwise worked.
+
 ---
 
 ## Run Locally
