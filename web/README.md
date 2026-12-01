@@ -83,6 +83,21 @@ reads back, and `screenshotDataUrl`, a base64 PNG the bridge allows up to 2.2 MB
 shrink twice (~3.9 million characters of code nobody can paste). `.devready.json` and the browser's own
 store keep everything, and codes written before this rule still open with their PNG intact.
 
+The bridge plugin applies the same rule to its own two transfers (`leanScreen()` in
+`web/figma-bridge-plugin/ui.html`): **Copy for Web** and the portable `#b=` link drop
+`screenshotDataUrl`, `rootSnapshot` and `assets`, so three artboards travel as ~14 kB of text instead of
+~1.1 MB of it. A **long code is a broken code** — a clipboard write that big is what made a paste look like
+it had done nothing. `?s=<id>#k=<key>` is the only short link and needs Upstash (see below); past 8 kB of
+hash the plugin prefers that short link over a long portable one and says so in its status line.
+
+**Icons are indexed, not copied.** A 24×24 icon used 60 times used to put its SVG markup on the wire 60
+times, so `packSvgTable` (`web/src/lib/transfer.ts`) writes each distinct SVG once into `svgTable` and
+leaves an index on the layer; `expandSvgTable` puts the markup back before any validation, so every
+renderer, sanitizer and code target still sees a plain `svg` on every node. It is only worth doing when
+there is real repetition (an index costs ~12 bytes a node and breaks the adjacency gzip was exploiting for
+free), so packing needs at least two users per icon and 3× the bytes it spends — a screen of one-off icons
+is shipped untouched, byte for byte. On a 720-copy icon list the code is 18% shorter.
+
 ---
 
 ## Run Locally

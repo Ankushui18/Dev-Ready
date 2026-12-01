@@ -53,6 +53,7 @@ import {
 } from './lib/teamSync';
 import { buildAiPrompt, buildMcpJson } from './lib/aiContext';
 import { fmtMod } from './lib/platform';
+import { decideHandoffLanding, hasUserWork, pasteFailureNote } from './lib/handoff';
 import { registerFileLaunchHandler, usePwaState } from './lib/pwa';
 import { InspectCanvas, type PadSide } from './components/InspectCanvas';
 import { LeftSidebar } from './components/LeftSidebar';
@@ -95,6 +96,9 @@ function hasIncomingUrlBundle(): boolean {
   }
   return false;
 }
+
+/** Plugin builds whose payload the app understands without the "re-download" nag. */
+const LATEST_PLUGIN_VERSIONS = ['2.2.0', '2.3.0', '2.4.0'];
 
 function shouldStartInEditor(): boolean {
   if (typeof window === 'undefined') return false;
@@ -161,6 +165,10 @@ export const App: React.FC = () => {
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showSamplePill, setShowSamplePill] = useState(true);
   const [figmaBanner, setFigmaBanner] = useState(false);
+  // True while a handoff is in flight and the workspace still holds nothing of the user's own: the
+  // sample design must not be presented as their project while we wait for the paste. Scoped to the
+  // editor — on the workspace home the small pill is the right amount of prompting.
+  const handoffWaiting = figmaBanner && !hasUserWork(screens) && activeView === 'editor';
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [toast, setToast] = useState<{ msg: string; onUndo?: () => void } | null>(null);
   const [loadingCloud, setLoadingCloud] = useState<boolean>(() => hasIncomingUrlBundle());
@@ -517,6 +525,9 @@ export const App: React.FC = () => {
     setHasVisitedEditor(true);
     setShowReadyFeed(false);
     if (toPersist.some(b => b.source !== 'demo')) setShowSamplePill(false);
+    // "Ready from Figma — press ⌘V" is a promise about the next transfer. Clear it here rather than in
+    // each caller so it can never survive a paste that worked (clipboard, pill button, link, file drop).
+    setFigmaBanner(false);
     if (announce) notify(announce);
   }, [notify, activeScreenId, activeView, fitPageToScreen]);
 
@@ -651,7 +662,10 @@ export const App: React.FC = () => {
       const key = hashParams.get('k') || undefined;
       const inlineBundle = hashParams.get('b');
 
-      if (url.searchParams.get('from') === 'figma') {
+      // A link from the plugin is a handoff, not a visit: ask for the paste, and never present the
+      // built-in sample file as if it were the user's project.
+      const handoff = url.searchParams.get('from') === 'figma';
+      if (handoff) {
         setFigmaBanner(true);
         setShowSamplePill(false);
       }
@@ -673,7 +687,7 @@ export const App: React.FC = () => {
         isRelayingRef.current = false;
         if (incomingShareId) setActiveShareId(incomingShareId);
         const first = loadedList[0];
-        const isLatestPlugin = first.pluginVersion === '2.2.0' || first.pluginVersion === '2.3.0';
+        const isLatestPlugin = LATEST_PLUGIN_VERSIONS.includes(first.pluginVersion || '');
         const announceMsg =
           loadedList.length > 1
             ? `Synced ${loadedList.length} artboards from Figma`
@@ -715,16 +729,13 @@ export const App: React.FC = () => {
         }
       } else {
         isRelayingRef.current = false;
-        // When reloading /inspect directly, restore the most recently opened real screen instead of a demo screen
-        if (url.pathname === '/inspect') {
-          const realSaved = mergedScreens.filter(s => s.source !== 'demo');
-          if (realSaved.length > 0) {
-            const recentMap = loadRecentsMap();
-            const best = [...realSaved].sort(
-              (a, b) =>
-                (recentMap[b.id] || new Date(b.updatedAt).getTime()) -
-                (recentMap[a.id] || new Date(a.updatedAt).getTime())
-            )[0];
+        // On a handoff entry (?from=figma) or an /inspect reload, open the user's own most recently
+        // opened screen. Before this, only /inspect did — so a handoff link to `/` landed on the sample
+        // project and looked like the paste had failed.
+        if (url.pathname === '/inspect' || handoff) {
+          const landing = decideHandoffLanding(mergedScreens, loadRecentsMap());
+          if (landing.kind === 'screen') {
+            const best = mergedScreens.find(sc => sc.id === landing.id);
             if (best) {
               setActiveScreenId(best.id);
               setSelectedLayerId(best.root.id);
@@ -747,7 +758,6 @@ export const App: React.FC = () => {
       if (text.trim().startsWith('DEVREADY1:') || text.trim().startsWith('{')) {
         try {
           const bundles = await decodeClipboardOrJsonMany(text);
-          setFigmaBanner(false);
           await upsertScreens(
             bundles,
             bundles.length > 1
@@ -755,7 +765,8 @@ export const App: React.FC = () => {
               : `Transferred "${bundles[0].name}" from Figma`
           );
         } catch {
-          // ignore
+          // Never silent: a swallowed decode error is what made "press ⌘V" look like a broken promise.
+          notify(pasteFailureNote(text));
         }
       }
     };
@@ -1130,10 +1141,19 @@ export const App: React.FC = () => {
   };
 
   const handleQuickPasteBanner = async () => {
+    let txt = '';
     try {
-      const txt = await navigator.clipboard.readText();
+      txt = await navigator.clipboard.readText();
+    } catch {
+      notify('Clipboard is locked — press ' + fmtMod('V') + ' on this page instead.');
+      return;
+    }
+    if (!txt.trim()) {
+      notify(pasteFailureNote(txt));
+      return;
+    }
+    try {
       const bundles = await decodeClipboardOrJsonMany(txt);
-      setFigmaBanner(false);
       await upsertScreens(
         bundles,
         bundles.length > 1
@@ -1141,7 +1161,7 @@ export const App: React.FC = () => {
           : `Transferred "${bundles[0].name}" from Figma`
       );
     } catch {
-      setShowImport(true);
+      notify(pasteFailureNote(txt));
     }
   };
 
@@ -1405,7 +1425,31 @@ export const App: React.FC = () => {
         </>
       )}
 
-      {figmaBanner && (
+      {handoffWaiting && (
+        <div className="handoff-waiting" role="status">
+          <div className="handoff-card">
+            <ClipboardPaste size={20} />
+            <strong>Waiting for your Figma handoff</strong>
+            <p>
+              Nothing has been imported yet, so the workspace is blank rather than the sample design.
+              Press <kbd>{fmtMod('V')}</kbd> on this page to paste the code you copied in Figma.
+            </p>
+            <div className="handoff-actions">
+              <button className="btn-figma-blue" onClick={handleQuickPasteBanner}>
+                Paste now
+              </button>
+              <button className="text-action" onClick={() => openImportModal('figma-url')}>
+                Import instead
+              </button>
+              <button className="text-action" onClick={() => setFigmaBanner(false)}>
+                Use the sample design
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {figmaBanner && !handoffWaiting && (
         <div className="floating-paste-pill">
           <ClipboardPaste size={13} />
           <span>Ready from Figma — press <kbd>{fmtMod('V')}</kbd></span>

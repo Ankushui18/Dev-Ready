@@ -23,6 +23,9 @@ import http.server
 import pathlib
 import re
 import socketserver
+import base64
+import gzip
+import json
 import sys
 import threading
 from urllib.parse import parse_qs, unquote_plus, urlparse
@@ -134,6 +137,51 @@ def start_dist_server() -> tuple[ThreadingSpaServer, str]:
 
 
 FONT_FAILURES: list[str] = []
+
+
+def build_handoff_code() -> str:
+    """A `DEVREADY1:` code shaped like the bridge plugin's Copy-for-Web payload (lean: no PNG preview,
+    no assets), gzipped + base64url — the same bytes a user pastes after leaving Figma."""
+    bundle = {
+        "version": 1,
+        "id": "figma-handoff-checkout",
+        "name": "Handoff Checkout",
+        "fileName": "Handoff check",
+        "pageName": "Page 1",
+        "status": "ready",
+        "source": "figma-plugin",
+        "pluginVersion": "2.4.0",
+        "width": 320,
+        "height": 180,
+        "backgroundColor": "#FFFFFF",
+        "tokens": [],
+        "assets": [],
+        "root": {
+            "id": "root",
+            "name": "Handoff Checkout",
+            "type": "FRAME",
+            "x": 0,
+            "y": 0,
+            "width": 320,
+            "height": 180,
+            "fills": [{"type": "SOLID", "color": {"r": 1, "g": 1, "b": 1}}],
+            "children": [
+                {
+                    "id": "title",
+                    "name": "Heading / 24",
+                    "type": "TEXT",
+                    "x": 20,
+                    "y": 24,
+                    "width": 240,
+                    "height": 30,
+                    "text": "Handed over from Figma",
+                    "typography": {"fontFamily": "Manrope", "fontWeight": 700, "fontSize": 24, "lineHeight": 30},
+                }
+            ],
+        },
+    }
+    raw = gzip.compress(json.dumps(bundle, separators=(",", ":")).encode("utf-8"), 6)
+    return "DEVREADY1:" + base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
 def note_font_failure(req) -> None:
@@ -404,10 +452,51 @@ def run_suite() -> None:
             context.set_offline(False)
             print("  ✓ PWA Manifest, Service Worker precache & full Offline Mode reload/inspection")
 
+            # 9. Figma handoff entry: empty workspace, and the paste prompt retires on arrival.
+            #    Fresh context because sections 1-8 touched IndexedDB and offline mode.
+            handoff_ctx = browser.new_context(
+                viewport={"width": 1366, "height": 860},
+                permissions=["clipboard-read", "clipboard-write"],
+            )
+            hpage = handoff_ctx.new_page()
+            hpage.on("pageerror", lambda err: page_errors.append(str(err)))
+            hpage.route("https://fonts.googleapis.com/**", lambda route: route.fulfill(status=200, body=""))
+            hpage.route("https://fonts.gstatic.com/**", lambda route: route.fulfill(status=200, body=b""))
+            hpage.goto(base_url + "/?from=figma", wait_until="networkidle")
+
+            waiting = hpage.locator(".handoff-card")
+            waiting.wait_for(state="visible", timeout=10000)
+            assert "Waiting for your Figma handoff" in waiting.inner_text(), "a handoff must say it is waiting"
+            assert not hpage.locator(".floating-paste-pill").count(), "the pill and the waiting card must not both show"
+            assert not hpage.locator(".sample-onboarding-pill").count(), "the sample project must not be offered as the workspace"
+
+            code = build_handoff_code()
+            hpage.evaluate("async (t) => navigator.clipboard.writeText(t)", code)
+            hpage.locator("body").click(position={"x": 6, "y": 6})
+            hpage.keyboard.press("Control+v")
+            if not hpage.evaluate("() => document.body.innerText.includes('Handoff Checkout')"):
+                # Headless Chromium does not always route Ctrl+V to the document; fire the same event a
+                # real paste produces so the state transition under test is still covered.
+                hpage.evaluate(
+                    """async (t) => {
+                        const dt = new DataTransfer();
+                        dt.setData('text/plain', t);
+                        window.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true }));
+                    }""",
+                    code,
+                )
+            waiting.wait_for(state="hidden", timeout=8000)
+            assert not hpage.locator(".handoff-waiting").count(), "a paste that worked must retire the prompt"
+            assert not hpage.locator(".floating-paste-pill").count(), "the pill must not outlive the transfer"
+            body_text = hpage.locator("body").inner_text()
+            assert "Handoff Checkout" in body_text, "the pasted artboard must be the active project"
+            assert "PulsePay" not in body_text, "the sample design must not stay presented as the user's file"
+            print("  ✓ Figma handoff opens an empty workspace and the paste prompt retires on arrival")
+
             browser.close()
 
         assert not page_errors, f"Uncaught JS page errors detected: {page_errors}"
-        print("\nSummary: All 8 real-browser Playwright E2E checks PASSED (0 JS errors).\n")
+        print("\nSummary: All 9 real-browser Playwright E2E checks PASSED (0 JS errors).\n")
     finally:
         httpd.shutdown()
         httpd.server_close()

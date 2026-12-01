@@ -85,6 +85,7 @@ try {
       path.join(WEB_DIR, 'src/lib/measure.ts'),
       path.join(WEB_DIR, 'src/lib/tokenPack.ts'),
       path.join(WEB_DIR, 'src/lib/pageLayout.ts'),
+      path.join(WEB_DIR, 'src/lib/handoff.ts'),
       path.join(WEB_DIR, 'src/components/ComponentPlaygroundModal.tsx'),
       path.join(WEB_DIR, 'src/components/TrustSecurityModal.tsx'),
       path.join(WEB_DIR, 'src/components/WorkspaceHome.tsx'),
@@ -986,7 +987,36 @@ try {
         bridgeCode.includes('isPureIconContainer') &&
         bridgeCode.includes('collectPageArtboards') &&
         bridgeCode.includes('resolveExtractionTargets') &&
-        bridgeCode.includes("pluginVersion: '2.3.0'")
+        bridgeCode.includes("pluginVersion: '2.4.0'")
+    );
+
+    // The handoff codes the plugin writes are the ones users paste into chat windows, so the plugin has
+    // to apply the same lean rule the web app applies. Asserted on its source: the defect WAS "the
+    // clipboard got the whole payload, previews included", which no decode test can see.
+    const bridgeUi = fs.readFileSync(path.join(WEB_DIR, 'figma-bridge-plugin/ui.html'), 'utf8');
+    const leanFn = bridgeUi.match(/const leanScreen = \(b, keepAssets\) => \{([\s\S]*?)\};/);
+    assert.ok(leanFn, 'the bridge plugin must have one leanScreen() pass both transfers share');
+    assert.ok(
+      leanFn[1].includes('screenshotDataUrl = undefined') &&
+        leanFn[1].includes('rootSnapshot = undefined') &&
+        leanFn[1].includes('assets = []'),
+      'leanScreen must drop the PNG preview, the design-file snapshot and the SVG exports'
+    );
+    assert.ok(
+      /const encoded = 'DEVREADY1:' \+ toBase64Url\(leanWire\);/.test(bridgeUi),
+      'Copy for Web must encode the lean payload'
+    );
+    assert.ok(
+      !/'DEVREADY1:' \+ toBase64Url\(compressed\)/.test(bridgeUi),
+      'Copy for Web must never encode the full payload again'
+    );
+    assert.ok(
+      /let hashB64 = toBase64Url\(leanWire\);/.test(bridgeUi),
+      'the portable #b= hash must be built from the lean payload too'
+    );
+    assert.ok(
+      !/hashB64\.length > 22000/.test(bridgeUi),
+      'the hash must not be allowed to grow to 22 kB before anything is dropped'
     );
 
     // Multi-artboard devready-pack decode (4 artboards synced together from Figma)
@@ -995,7 +1025,7 @@ try {
       id: `figma-pup-screen-${n}`,
       name: `Artboard ${n}`,
       fileName: 'Pup Collar App',
-      pluginVersion: '2.3.0',
+      pluginVersion: '2.4.0',
       canvasX: 100 + idx * 455,
       canvasY: 200,
       root: { ...fidelityBundle.root, id: `root-${n}` }
@@ -1005,7 +1035,7 @@ try {
     assert.equal(decodedPack.length, 4, 'Expected devready-pack to decode all 4 artboards');
     assert.equal(decodedPack[0].name, 'Artboard 1');
     assert.equal(decodedPack[3].name, 'Artboard 4');
-    assert.equal(decodedPack[0].pluginVersion, '2.3.0');
+    assert.equal(decodedPack[0].pluginVersion, '2.4.0');
     assert.equal(decodedPack[1].canvasX, 555);
     assert.equal(decodedPack[1].canvasY, 200);
 
@@ -1462,6 +1492,46 @@ try {
       assert.ok(leanPng.includes('data:image/png;base64,'), 'the PNG is the sender choice, not an automatic casualty');
       assert.ok(leanNoPng.includes('"author":"Ankush"'), 'history labels still belong to the receiver');
       assert.ok(leanNoPng.includes('Recharts') || leanNoPng.includes('tokens'), 'the inspectable screen must survive');
+
+      // 1b. Icon markup is indexed once per distinct SVG and written back on import — a payload with
+      // 360 copies of 14 icons should not carry 360 copies.
+      const icon = i => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M${i} 2 L${i + 6} 12 L${i} 22 Z"/><circle cx="${i}" cy="12" r="3"/><rect x="1" y="1" width="22" height="22" rx="${i}"/></svg>`;
+      const rows = [];
+      for (let r = 0; r < 120; r++) {
+        rows.push({
+          id: `row${r}`,
+          name: 'Row',
+          type: 'FRAME',
+          x: 0,
+          y: r * 44,
+          width: 320,
+          height: 36,
+          children: [0, 1, 2].map(k => ({ id: `i${r}-${k}`, name: 'Icon', type: 'INSTANCE', x: k * 28, y: 4, width: 24, height: 24, svg: icon((r * 3 + k) % 14) }))
+        });
+      }
+      const iconHeavy = {
+        ...structuredClone(screen),
+        id: 'icon-heavy',
+        name: 'Icon heavy list',
+        root: { id: 'r', name: 'List', type: 'FRAME', x: 0, y: 0, width: 360, height: 120 * 44, children: rows },
+        assets: Array.from({ length: 14 }, (_, i) => ({ id: `a${i}`, name: `icon-${i}`, format: 'SVG', width: 24, height: 24, svg: icon(i) }))
+      };
+      const iconCode = await tf.encodeClipboardBundle(iconHeavy);
+      assert.ok(iconCode.length < 12000, `an icon-heavy screen should pack its 720 SVG copies into 14, got ${iconCode.length} characters`);
+      const iconBack = await tf.decodeClipboardOrJson(iconCode);
+      const svgCount = (n) => (typeof n.svg === 'string' ? 1 : 0) + (n.children || []).reduce((a, c) => a + svgCount(c), 0);
+      assert.equal(svgCount(iconBack.root), 360, 'every layer must have its markup back after import');
+      assert.ok(!iconBack.root.children[0].children[0].svg.includes('</svg></svg>'), 'a shared SVG must not be concatenated into its users');
+      assert.equal(iconBack.assets.filter(a => a.svg).length, 14, 'the assets tab must still see all 14 icons');
+      assert.ok(iconBack.svgTable === undefined, 'the expanded bundle must not keep the table around');
+      assert.equal(
+        cg.generateCode(iconBack.root, 'html-css', 'px'),
+        cg.generateCode(iconHeavy.root, 'html-css', 'px'),
+        'packed and unpacked trees must generate the same inline SVGs'
+      );
+      // A hand-written bundle that never went through the packer must be untouched by it.
+      const plainCode = 'DEVREADY1:' + zlib.gzipSync(Buffer.from(JSON.stringify(iconHeavy))).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      assert.equal(svgCount((await tf.decodeClipboardOrJson(plainCode)).root), 360, 'unpacked payloads must still import');
 
       // 2. The share code stays short enough to paste into a chat window at all.
       const code = await tf.encodeClipboardBundle(captured);
@@ -2298,6 +2368,104 @@ try {
         many.length,
         'one <link> per chunk, or the second half of a big design never loads'
       );
+    }
+  );
+
+  await runTest(
+    'Handoff landing: the sample project never stands in for a paste, the prompt retires on arrival, and the plugin code is as lean as the app code',
+    async () => {
+      const ho = await import(pathToFileURL(path.join(OUT_DIR, 'lib/handoff.js')).href);
+      const tf = await import(pathToFileURL(path.join(OUT_DIR, 'lib/transfer.js')).href);
+      const cg = await import(pathToFileURL(path.join(OUT_DIR, 'lib/codegen.js')).href);
+      const dm = await import(pathToFileURL(path.join(OUT_DIR, 'data/demoScreens.js')).href);
+      const zlib = await import('node:zlib');
+      const nodeCrypto = await import('node:crypto');
+      const demo = dm.DEMO_SCREENS;
+
+      // --- 1. a first-run handoff waits; it must not open on the sample design --------------------
+      assert.deepEqual(ho.decideHandoffLanding(demo, {}), { kind: 'waiting' }, 'a handoff with nothing of the user\u2019s own must wait, not show the sample');
+      assert.equal(ho.hasUserWork(demo), false);
+      assert.equal(ho.hasUserWork([{ id: 'a', source: 'demo' }, { id: 'b', source: 'figma-plugin' }]), true);
+
+      // --- 2. an existing screen is opened even when the sample sits at index 0 -------------------
+      const older = { id: 'figma-x', source: 'figma-plugin', name: 'Checkout', updatedAt: '2026-01-01T00:00:00.000Z' };
+      const newer = { id: 'figma-y', source: 'figma-plugin', name: 'Pricing', updatedAt: '2026-05-05T00:00:00.000Z' };
+      assert.deepEqual(ho.decideHandoffLanding([older, ...demo], {}), { kind: 'screen', id: 'figma-x' });
+      assert.deepEqual(ho.decideHandoffLanding([newer, older, ...demo], {}), { kind: 'screen', id: 'figma-y' }, 'the most recently updated real screen wins over the sample');
+      assert.deepEqual(
+        ho.decideHandoffLanding([newer, older], { [older.id]: Date.now() }),
+        { kind: 'screen', id: 'figma-x' },
+        'what the user last opened beats the update stamp — a re-sync must not steal their place'
+      );
+      assert.deepEqual(ho.decideHandoffLanding([], {}), { kind: 'waiting' });
+
+      // --- 3. a failed paste says what actually happened ----------------------------------------
+      assert.match(ho.pasteFailureNote(''), /Nothing on the clipboard/);
+      assert.match(ho.pasteFailureNote('   \n'), /Nothing on the clipboard/);
+      assert.match(ho.pasteFailureNote('DEVREADY1:abc'), /incomplete \(0 kB read\)/, 'the size is the useful part of the message');
+      assert.match(ho.pasteFailureNote('{"hello":1}'), /hold a DevReady code/);
+      assert.ok(
+        !/modal|import your file/i.test(ho.pasteFailureNote('DEVREADY1:abc')),
+        'a truncated code is not a reason to shove the user into another flow'
+      );
+
+      // --- 4. numbers: what the plugin put on the clipboard before vs. now ----------------------
+      // A 2x PNG export per artboard, built as a hash chain so gzip cannot shrink it twice.
+      const pngBytes = (() => {
+        const out = [];
+        let h = nodeCrypto.createHash('sha256').update('screenshot').digest();
+        while (out.length < 256 * 1024) {
+          h = nodeCrypto.createHash('sha256').update(h).digest();
+          for (const byte of h) out.push(byte);
+        }
+        return Buffer.from(out);
+      })();
+      const shot = 'data:image/png;base64,' + pngBytes.toString('base64');
+      const heavy = structuredClone(demo[0]);
+      heavy.assets = [
+        { id: 'i1', name: 'icon-1', format: 'SVG', width: 24, height: 24, svg: '<svg viewBox="0 0 24 24"><path d="M2 2 L22 22" /></svg>'.repeat(40) },
+        { id: 'i2', name: 'icon-2', format: 'SVG', width: 24, height: 24, svg: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /></svg>'.repeat(40) }
+      ];
+      heavy.screenshotDataUrl = shot;
+      heavy.rootSnapshot = { ...heavy.root, children: [...(heavy.root.children || [])] };
+      const toCode = obj => 'DEVREADY1:' + zlib.gzipSync(Buffer.from(JSON.stringify(obj)), { level: 6 }).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      // exactly what the plugin did: JSON.stringify(payload) with the whole bundle in it
+      const before = toCode({ version: 1, kind: 'devready-pack', screens: [heavy, heavy, heavy] }).length;
+      // ...and what the plugin NOW sends — run its own helpers out of ui.html rather than a copy of
+      // them here, so the shipped code is what the numbers and the round-trip describe.
+      const uiSrc = fs.readFileSync(path.join(WEB_DIR, 'figma-bridge-plugin/ui.html'), 'utf8');
+      const leanSrc = uiSrc.match(/const leanScreen = \(b, keepAssets\) => \{[\s\S]*?\n      \};/);
+      const packSrc = uiSrc.match(/const packOf = \(list\) =>\n\s*[^;]+;/);
+      assert.ok(leanSrc && packSrc, 'the bridge plugin must keep leanScreen() and packOf() findable, not inlined at each call site');
+      const plugin = new Function(`${leanSrc[0]}\n${packSrc[0]}\nreturn { leanScreen, packOf };`)();
+      const lean = plugin.leanScreen;
+      assert.equal(plugin.packOf([heavy]), heavy, 'one artboard must not be wrapped in a pack');
+      assert.equal(plugin.packOf([heavy, heavy]).kind, 'devready-pack', 'more than one has to be');
+      assert.equal(lean(heavy, true).screenshotDataUrl, undefined, 'not even the cloud body carries a PNG');
+      assert.equal(lean(heavy, true).assets, heavy.assets, 'the cloud body keeps the SVG exports');
+      assert.equal(lean(heavy, false).assets.length, 0, 'the clipboard and the URL hash do not');
+      const after = toCode(plugin.packOf([heavy, heavy, heavy].map(b => lean(b, false)))).length;
+      assert.ok(before > 300000, `the old payload should have been huge, got ${before}`);
+      assert.ok(after * 12 < before, `the plugin code must shrink by an order of magnitude: ${before} → ${after}`);
+      console.log(
+        `      3 artboards, clipboard code: ${before.toLocaleString()} → ${after.toLocaleString()} chars (${Math.round(before / after)}× smaller)`
+      );
+
+      // ...and the receiver must not lose anything the code panel needs.
+      const decoded = await tf.decodeClipboardOrJsonMany(toCode(plugin.packOf([lean(heavy, false)])));
+      assert.equal(decoded.length, 1);
+      const got = decoded[0];
+      assert.equal(got.screenshotDataUrl, undefined, 'the preview stays out');
+      assert.ok(!got.rootSnapshot, 'the snapshot stays out');
+      assert.equal(got.assets.length, 0, 'assets stay in Figma');
+      assert.ok(got.root && got.name === heavy.name, 'structure and identity come through');
+      for (const target of ['html-css', 'react-tailwind', 'compose', 'swiftui']) {
+        assert.equal(
+          cg.generateCode(got.root, target, 'px'),
+          cg.generateCode(heavy.root, target, 'px'),
+          `${target} must compile identically from a lean handoff`
+        );
+      }
     }
   );
 
