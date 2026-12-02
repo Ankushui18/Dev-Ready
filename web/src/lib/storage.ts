@@ -55,12 +55,17 @@ function forgetSavedId(id: string): void {
 }
 
 export function loadBootHint(): BootHint | null {
+  const ids = loadSavedIds();
   const hint = readJson<BootHint | null>(BOOT_KEY, null);
-  if (!hint || typeof hint.screenId !== 'string') return null;
-  if (hint.view !== 'home' && hint.view !== 'editor') return null;
+  if (!hint || typeof hint.screenId !== 'string' || (hint.view !== 'home' && hint.view !== 'editor')) {
+    // Work is persisted but there is no usable hint — an install upgrading into this build, or a browser
+    // that kept its IndexedDB and lost the mirror. The sample still must not flash while the store is being
+    // read, so veil the dashboard for this one boot; `saveBootHint` records the real view right after.
+    return ids.length ? { view: 'home', screenId: '', savedCount: ids.length } : null;
+  }
   // Trust the id mirror over the number written into the hint: they diverge after a delete elsewhere,
   // and the mirror is what decideBoot needs to be true about.
-  return { view: hint.view, screenId: hint.screenId, savedCount: loadSavedIds().length };
+  return { view: hint.view, screenId: hint.screenId, savedCount: ids.length };
 }
 
 export function saveBootHint(view: BootView, screenId: string): void {

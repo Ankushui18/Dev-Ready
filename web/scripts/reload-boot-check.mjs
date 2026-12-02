@@ -1,11 +1,13 @@
 /**
- * Reload & paste boot check — mounts the real App in jsdom and asks the three questions that a unit test
- * cannot answer, because all three are about what the *first paint* contains:
+ * Reload & paste boot check — mounts the real App in jsdom and asks the questions a unit test cannot answer,
+ * because each one is about what the *first paint* actually contains:
  *
  *   1. A first run shows the sample design immediately (nothing to load, so no veil either).
  *   2. A reload of a saved session lands back in the editor on the screen the user was in, and the built-in
  *      sample design never paints — that flash is what made the app look like it had forgotten the file.
- *   3. A ⌘V that lands while IndexedDB is still answering survives the answer. The paste shortcut is
+ *   3. The first reload *after this code lands* is clean too: screens are persisted but the boot hint is not,
+ *      and that upgrade boot must veil rather than flash the sample.
+ *   4. A ⌘V that lands while IndexedDB is still answering survives the answer. The paste shortcut is
  *      advertised on the very screen that waits for that read, so this is not a theoretical race.
  *
  * Not part of `npm test`: it needs jsdom, which is not a declared dependency of this project (CI installs
@@ -243,6 +245,21 @@ await check('a reload lands back in the editor, on the saved screen, with no fla
   assert.ok(!firstPaint.includes(DEMO_NAME), `the sample design painted as the user's project on reload: ${firstPaint.slice(0, 220)}`);
   assert.ok(settled.includes('My Checkout'), 'the saved screen never came back');
   assert.ok(!settled.includes('Opening your workspace'), 'the loader never lifted');
+});
+
+await check('an install upgrading into this build still does not flash the sample', async () => {
+  // The first reload after this code lands has persisted screens but no boot hint yet, because the mirror
+  // is written by the boot it is meant to protect. Without the veil that one boot is exactly what the user
+  // reported, so it gets its own scenario rather than being assumed away.
+  const { firstPaint, settled } = await scenario({
+    name: 'upgrade-boot',
+    seed: [storedScreen('My Checkout')],
+    savedIds: ['scr-9'],
+    readDelayMs: 40
+  });
+  assert.ok(!firstPaint.includes(DEMO_NAME), `the sample painted on an upgrading install: ${firstPaint.slice(0, 160)}`);
+  assert.ok(firstPaint.includes('Opening your workspace'), 'a veiled first frame is the whole point of the mirror being optional');
+  assert.ok(settled.includes('My Checkout'), 'and the workspace still arrives');
 });
 
 await check('⌘V while the store is still reading survives the read', async () => {

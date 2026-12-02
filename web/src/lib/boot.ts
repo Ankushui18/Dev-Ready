@@ -65,7 +65,11 @@ export function decideBoot(input: BootInput): BootDecision {
     return { view: 'editor', screenId: null, veil: true, why: 'url' };
   }
   const hint = input.hint;
-  if (hint && hint.savedCount > 0 && hint.screenId) {
+  // Stored work is what the veil is *for*; a screen to select is only needed when the session was inside a
+  // file. A boot that knows it has screens but not which one still hides the sample, then settles on the
+  // dashboard's own default — that shape is what an install upgrading into this build produces.
+  const usable = !!hint && hint.savedCount > 0 && (hint.view === 'home' || Boolean(hint.screenId));
+  if (usable) {
     return {
       view: hint.view === 'editor' ? 'editor' : 'home',
       screenId: hint.view === 'editor' ? hint.screenId : null,

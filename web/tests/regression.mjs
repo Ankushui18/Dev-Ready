@@ -3143,6 +3143,19 @@ try {
         store.set(bootKeyOf('SAVED_IDS_KEY'), JSON.stringify(['ghost-1', 'ghost-2', 'scr-9']));
         await st.loadSavedScreens();
         assert.deepEqual(st.loadSavedIds(), ['scr-9'], 'the mirror is refreshed from the store, not trusted blindly');
+
+        // Upgrading into this build: screens are persisted but no hint was ever written. The one boot that
+        // has nothing to restore still has to hide the sample, so the hint reads as a veiled dashboard.
+        st.saveBootHint('editor', 'scr-9');
+        store.delete(bootKeyOf('BOOT_KEY'));
+        assert.deepEqual(
+          st.loadBootHint(),
+          { view: 'home', screenId: '', savedCount: 1 },
+          'persisted work with no hint should still veil, on the dashboard, for exactly one boot'
+        );
+        assert.equal(boot.decideBoot({ ...home, hint: st.loadBootHint() }).veil, true, 'the upgrade boot must not paint the sample');
+        store.set(bootKeyOf('SAVED_IDS_KEY'), '[]');
+        assert.equal(st.loadBootHint(), null, 'and with nothing persisted, a first run shows the sample with no veil');
         // --- 6. the wiring, pinned structurally ----------------------------------------------------
         // These read App.tsx because the defect was never the helper — it was the call site choosing
         // `setScreens(merged)` over folding the read into live state. A unit test of mergeHydration cannot

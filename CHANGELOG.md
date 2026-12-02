@@ -41,7 +41,9 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   `src/lib/boot.ts` now decides the first frame from URL markers *or* a synchronous `localStorage` mirror of the
   last view and screen, a veil covers the window before the store answers (and before a `?s=` join resolves — a
   link that returns nothing leaves you on the editor with the paste prompt, not on the dashboard), and both the
-  restore and a remote adopt fold through `mergeHydration` so live edits win ties.
+  restore and a remote adopt fold through `mergeHydration` so live edits win ties. The veil lifts in a `finally`, never on a happy path only — an app
+  stranded on "Opening your workspace…" is worse than the flash it hides — and an install upgrading into this
+  build (screens persisted, no hint yet) veils the dashboard for that one boot instead of showing the sample.
 - **⌘V now reads every shape the decoder can, and says so when it cannot.** The paste listener gated on
   `startsWith('DEVREADY1:') || startsWith('{')` while `decodeClipboard` also accepts a JSON array and any DevReady
   share link, so an array or a `?s=`/`figma.com` link fell through the listener with no handler at all —

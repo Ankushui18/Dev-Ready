@@ -356,39 +356,42 @@ export function useTeamWorkspace({ screens, setScreens, notify, workspaceName, o
     bootedRef.current = true;
     let cancelled = false;
     (async () => {
-      const caps = await fetchProjectCapabilities();
-      if (cancelled) return;
-      setState(prev => ({ ...prev, durable: caps.durable, backend: caps.backend }));
+      try {
+        const caps = await fetchProjectCapabilities();
+        if (cancelled) return;
+        setState(prev => ({ ...prev, durable: caps.durable, backend: caps.backend }));
 
-      const joinId = joinProjectIdFromUrl();
-      const joinToken = joinProjectTokenFromUrl();
-      let cfg = settingsRef.current;
-      if (joinId && (joinId !== cfg?.id || (joinToken && joinToken !== cfg?.token))) {
-        // Same id, new fragment: the creator re-sent an edit link, so upgrade read-only to editable.
-        cfg = {
-          id: joinId,
-          token: joinToken || (joinId === cfg?.id ? cfg?.token || '' : ''),
-          rev: joinId === cfg?.id ? cfg?.rev || 0 : 0,
-          name: joinId === cfg?.id ? cfg?.name || '' : '',
-          enabled: true,
-          fingerprint: joinId === cfg?.id ? cfg?.fingerprint || '' : ''
-        };
-        persist(cfg);
-      }
-      const id = cfg?.id;
-      if (!id) {
+        const joinId = joinProjectIdFromUrl();
+        const joinToken = joinProjectTokenFromUrl();
+        let cfg = settingsRef.current;
+        if (joinId && (joinId !== cfg?.id || (joinToken && joinToken !== cfg?.token))) {
+          // Same id, new fragment: the creator re-sent an edit link, so upgrade read-only to editable.
+          cfg = {
+            id: joinId,
+            token: joinToken || (joinId === cfg?.id ? cfg?.token || '' : ''),
+            rev: joinId === cfg?.id ? cfg?.rev || 0 : 0,
+            name: joinId === cfg?.id ? cfg?.name || '' : '',
+            enabled: true,
+            fingerprint: joinId === cfg?.id ? cfg?.fingerprint || '' : ''
+          };
+          persist(cfg);
+        }
+        const id = cfg?.id;
+        if (!id) return;
+        setState(prev => ({ ...prev, enabled: cfg?.enabled !== false, id, editable: !!cfg?.token, name: cfg?.name || '' }));
+
+        const ok = await attach(id, cfg?.token || '', {
+          announce: joinId ? `Joined the shared workspace · ${id}` : undefined
+        });
+        if (ok && joinId) dropLinkParams();
+        // A link that resolves to nothing must not leave the app sitting on a design that is not yours.
+        if (!ok && joinId) onJoinFailedRef.current?.();
+      } finally {
+        // One place lifts the veil, including on a throw: an app stranded on "Opening your workspace…"
+        // is worse than the one-frame flash the veil exists to hide. `settleAttach` is a no-op once
+        // settled, so neither early return nor a failure path can leave it up.
         settleAttach();
-        return;
       }
-      setState(prev => ({ ...prev, enabled: cfg?.enabled !== false, id, editable: !!cfg?.token, name: cfg?.name || '' }));
-
-      const ok = await attach(id, cfg?.token || '', {
-        announce: joinId ? `Joined the shared workspace · ${id}` : undefined
-      });
-      if (ok && joinId) dropLinkParams();
-      settleAttach();
-      // A link that resolves to nothing must not leave the app sitting on a design that is not yours.
-      if (!ok && joinId) onJoinFailedRef.current?.();
     })();
     return () => {
       cancelled = true;
