@@ -68,6 +68,14 @@ jobs:
       - name: Automated regression suite (MCP, Team Sync, OAuth, Handoff, Export)
         run: npm --prefix web test
 
+      # Mount-level boot check: what the *first paint* contains. jsdom is deliberately not a declared
+      # dependency (a $0 hobby deploy keeps the install list honest), so this installs it for the job only
+      # and the script itself skips, with instructions, if the install cannot happen.
+      - name: Reload & paste boot check (jsdom)
+        run: |
+          npm --prefix web install --no-save --no-audit --no-fund jsdom@31
+          npm --prefix web run check:reload
+
   browser:
     name: Browser (panel + preview sandbox)
     runs-on: ubuntu-24.04

@@ -50,6 +50,26 @@ export function pasteFailureNote(text: string): string {
     const kb = Math.round(trimmed.length / 1024);
     return `That DevReady code is incomplete (${kb} kB read) — copy for Web again in Figma, then paste on this page.`;
   }
+  // A URL is the most likely paste after Share → Copy link, so say which half is missing rather than
+  // implying the clipboard held nothing useful at all.
+  if (/^https?:\/\//i.test(trimmed)) {
+    let link: URL | null = null;
+    try {
+      link = new URL(trimmed);
+    } catch {
+      link = null;
+    }
+    if (link && (link.searchParams.get('s') || /^\/s\//.test(link.pathname) || link.hash.includes('b='))) {
+      return 'That share link could not be opened — the key after # is required, and links expire after 7 days.';
+    }
+    if (link && /figma\.com/i.test(link.host)) {
+      return 'That is a Figma design link — use Import from Figma (⌘⇧I) and paste it there, or run the Bridge plugin and press ⌘V.';
+    }
+    return "That link is not a DevReady share link — it needs the ?s=…#k=… part that Share copies.";
+  }
+  if (trimmed.startsWith('[')) {
+    return 'That JSON array could not be read as DevReady screens — export the .devready.json again, or paste one screen at a time.';
+  }
   return "Clipboard doesn't hold a DevReady code — copy for Web in Figma, or import a .devready.json file.";
 }
 

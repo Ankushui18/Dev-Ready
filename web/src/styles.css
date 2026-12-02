@@ -9548,3 +9548,20 @@ button:focus-visible,
 .team-join-row {
   margin-top: 10px;
 }
+
+/* ── Boot veil ───────────────────────────────────────────────────────────────
+   Shown only while the persisted workspace is still being read. It exists so that the built-in
+   sample design never paints as if it were the user's own project — and so a ⌘V that lands during
+   that read has somewhere to go that is not underneath a flash of someone else's dashboard. */
+.boot-veil .drop-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+}
+.boot-veil-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--blue);
+  animation: team-pulse 1.1s ease-in-out infinite;
+}

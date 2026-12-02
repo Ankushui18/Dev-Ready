@@ -14,6 +14,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DevReadyBundle } from '../types';
 import { getSavedAuthorName, saveAuthorName } from './teamSync';
+import { mergeHydration } from './boot';
 import {
   buildProjectScreens,
   createProject,
@@ -66,6 +67,12 @@ export interface TeamWorkspaceState {
   /** Whose save this copy came from last — the only provenance a link-only workspace has. */
   updatedBy: string;
   error: string | null;
+  /**
+   * True while a link- or settings-driven join is still in flight. The app keeps its loading veil up for as
+   * long as this is set, because a `?p=` reload that paints the built-in sample first has the same defect the
+   * IndexedDB restore had — and it is worse here, since the user explicitly asked to open this workspace.
+   */
+  attaching: boolean;
 }
 
 export interface TeamWorkspaceApi {
@@ -88,9 +95,15 @@ interface Options {
   setScreens: React.Dispatch<React.SetStateAction<DevReadyBundle[]>>;
   notify: (msg: string) => void;
   workspaceName?: string;
+  /** Called when a `?p=` link resolved to nothing (expired or deleted), so the app can say so properly. */
+  onJoinFailed?: () => void;
 }
 
-export function useTeamWorkspace({ screens, setScreens, notify, workspaceName }: Options): TeamWorkspaceApi {
+export function useTeamWorkspace({ screens, setScreens, notify, workspaceName, onJoinFailed }: Options): TeamWorkspaceApi {
+  // A ref, because the boot effect must run once and a callback prop recreated every render is not a
+  // dependency it can take.
+  const onJoinFailedRef = useRef(onJoinFailed);
+  onJoinFailedRef.current = onJoinFailed;
   const [settings, setSettings] = useState<SharedProjectSettings | null>(() => loadSharedProjectSettings());
   const [author, setAuthorState] = useState(() => getSavedAuthorName() || 'Teammate');
   const [state, setState] = useState<TeamWorkspaceState>({
@@ -114,7 +127,9 @@ export function useTeamWorkspace({ screens, setScreens, notify, workspaceName }:
     strippedBytes: 0,
     screens: 0,
     updatedBy: '',
-    error: null
+    error: null,
+    // Set synchronously when there is a workspace to join, so the very first frame is already honest.
+    attaching: Boolean(joinProjectIdFromUrl() || loadSharedProjectSettings()?.id)
   });
 
   const screensRef = useRef(screens);
@@ -159,7 +174,9 @@ export function useTeamWorkspace({ screens, setScreens, notify, workspaceName }:
       rev: number,
       meta: { updatedAt?: string | null; updatedBy?: string; announce?: string }
     ) => {
-      const merged = mergeRemoteScreens(screensRef.current, incoming);
+      // mergeHydration rather than a replace, so a transfer that landed while this read was in flight
+      // survives it — the read only knows what the row held when it started.
+      const merged = mergeHydration(screensRef.current, mergeRemoteScreens(screensRef.current, incoming));
       applyingRemoteRef.current = true;
       setScreens(merged);
       screensRef.current = merged;
@@ -251,6 +268,8 @@ export function useTeamWorkspace({ screens, setScreens, notify, workspaceName }:
     },
     [applyRemote, notify, persist]
   );
+
+  const settleAttach = useCallback(() => setState(prev => (prev.attaching ? { ...prev, attaching: false } : prev)), []);
 
   const push = useCallback(
     async (opts?: { force?: boolean; ontoRev?: number }) => {
@@ -357,13 +376,19 @@ export function useTeamWorkspace({ screens, setScreens, notify, workspaceName }:
         persist(cfg);
       }
       const id = cfg?.id;
-      if (!id) return;
+      if (!id) {
+        settleAttach();
+        return;
+      }
       setState(prev => ({ ...prev, enabled: cfg?.enabled !== false, id, editable: !!cfg?.token, name: cfg?.name || '' }));
 
       const ok = await attach(id, cfg?.token || '', {
         announce: joinId ? `Joined the shared workspace · ${id}` : undefined
       });
       if (ok && joinId) dropLinkParams();
+      settleAttach();
+      // A link that resolves to nothing must not leave the app sitting on a design that is not yours.
+      if (!ok && joinId) onJoinFailedRef.current?.();
     })();
     return () => {
       cancelled = true;

@@ -160,6 +160,45 @@ before this ships.
 
 ---
 
+## Coming Back: Reload, Restore, and ⌘V
+
+Reloading is the moment a local-first app either remembers you or loses you, so the first frame is decided by
+one pure function — `web/src/lib/boot.ts`'s `decideBoot()` — and pinned by tests at two levels.
+
+- **A first run shows the sample design.** Nothing is stored yet, so there is nothing to wait for and no loader
+  in front of it.
+- **A reload lands where you left off.** Your view and the screen you were in are mirrored synchronously into
+  `localStorage` (`devready-studio-boot-hint-v1` plus `devready-studio-saved-ids-v1`), because the screens
+  themselves live in IndexedDB, which only answers asynchronously. Until it answers, a veil covers the app
+  ("Opening your workspace…") — without it the built-in sample paints first and looks, for about a second, like
+  your project was gone. The veil also covers a workspace join (`?s=`), which is the same wait with a network
+  attached.
+- **Nothing you paste is thrown away.** The store's answer is *folded* into live state (`mergeHydration`), never
+  dropped on top of it: a screen you pasted while the read was in flight stays on screen, and a stored copy only
+  replaces it if it is strictly newer. A read that fails leaves local work exactly as it was.
+- **⌘V accepts every shape the decoder can read** — a `DEVREADY1:` bundle, JSON, an array, or a DevReady share
+  link — through the single `isPasteable()` gate that the handler and the failure note share. When it cannot read
+  what you pasted you get a message saying why and what to use instead, never silence. An ordinary copied URL
+  stays silent on purpose, because nagging on every copy is its own bug.
+
+Two commands check this. The unit pins (CI-enforced) cover the decisions, the merge rules, the paste gate and
+that the call sites still use them:
+
+```bash
+npm --prefix web test          # suite 18: "Reload lands where you left off…"
+```
+
+The mount-level check boots the real `App` in jsdom and asks what the *first paint* actually contains — the one
+thing a unit test cannot answer, and the exact shape of both reported bugs. It needs `jsdom`, deliberately not a
+declared dependency (CI installs what the lockfile names), so it skips with instructions when absent:
+
+```bash
+npm --prefix web install --no-save jsdom
+npm --prefix web run check:reload
+```
+
+---
+
 ## Run Locally
 
 ```bash

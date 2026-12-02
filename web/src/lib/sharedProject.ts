@@ -21,8 +21,8 @@
  */
 import type { DevReadyBundle } from '../types';
 
-const SETTINGS_KEY = 'devrea…t-v1';
-const VIEWER_KEY = 'devrea…r-v1';
+const SETTINGS_KEY = 'devready-shared-project-settings-v1';
+const VIEWER_KEY = 'devready-shared-project-viewer-v1';
 
 export interface SharedProjectSettings {
   id: string;

@@ -487,7 +487,59 @@ export async function encodeClipboardBundle(bundle: DevReadyBundle): Promise<str
   return CLIPBOARD_PREFIX + toBase64Url(compressed);
 }
 
-/** Decode DEVREADY1:<gzip-b64url>, a pasted DevReady share URL, OR plain JSON (1 or many artboards) */
+/**
+ * Whether ⌘V on this page should try to read the clipboard at all.
+ *
+ * This used to be a `startsWith('DEVREADY1:') || startsWith('{')` check written inline in App, which was
+ * stricter than the decoder underneath it — so pasting a DevReady *share link* (which `decodeClipboardOrJsonMany`
+ * happily fetches) or an exported array of screens did absolutely nothing, with no message, because the text
+ * never reached the code that could explain the failure. One predicate, shared by the paste handler and the
+ * decoder, so the two cannot drift apart again.
+ */
+export function isPasteable(text: string | null | undefined): boolean {
+  const trimmed = (text || '').trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith(CLIPBOARD_PREFIX) || trimmed.startsWith('{') || trimmed.startsWith('[')) return true;
+  return /^https?:\/\/\S+$/i.test(trimmed) && isDevReadyLink(trimmed);
+}
+
+/**
+ * A URL is only worth reading when something in it says it is ours — a `?s=`/`?p=` id, a `/s/<id>` path, or a
+ * fragment carrying a key or a portable bundle — plus the Figma links this app can import. Without that test,
+ * every ordinary link you happen to copy while the page has focus would answer with an error toast.
+ */
+export function isDevReadyLink(text: string): boolean {
+  const trimmed = (text || '').trim();
+  if (!/^https?:\/\//i.test(trimmed)) return false;
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  const host = url.hostname.toLowerCase();
+  if (/(^|\.)figma\.com$/.test(host)) return true;
+  if (url.searchParams.get('s') || url.searchParams.get('p')) return true;
+  if (/^\/s\/[A-Za-z0-9_-]{4,32}$/.test(url.pathname)) return true;
+  const hash = new URLSearchParams(url.hash.replace(/^#/, ''));
+  return Boolean(hash.get('b') || hash.get('k'));
+}
+
+/**
+ * The shared-workspace id inside a pasted link, if it has one. A URL is a join request, not a bundle, so
+ * the paste handler needs this to route it somewhere that can answer it instead of failing to decode it.
+ */
+export function workspaceJoinIdFromLink(text: string): string | null {
+  const trimmed = (text || '').trim();
+  if (!/^https?:\/\/\S+$/i.test(trimmed)) return null;
+  try {
+    return new URL(trimmed).searchParams.get('p');
+  } catch {
+    return null;
+  }
+}
+
+/** Decode DEVREADY1:<gzip-b64url>, a pasted DevReady share URL, or plain JSON (one screen or many). */
 export async function decodeClipboardOrJsonMany(text: string): Promise<DevReadyBundle[]> {
   const trimmed = text.trim();
   if (!trimmed) throw new Error('Clipboard is empty');

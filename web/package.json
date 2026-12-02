@@ -3,14 +3,15 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "DevReady Web Studio — Standalone design-to-code inspection workspace on the web with hover-to-measure redlines, 12-target codegen, W3C design tokens, assets, WCAG checks, and E2E encrypted handoff.",
+  "description": "DevReady Web Studio \u2014 Standalone design-to-code inspection workspace on the web with hover-to-measure redlines, 12-target codegen, W3C design tokens, assets, WCAG checks, and E2E encrypted handoff.",
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 5173",
     "build": "tsc -b && vite build",
     "preview": "vite preview --host 0.0.0.0 --port 4173",
     "typecheck": "tsc --noEmit",
     "test": "node tests/regression.mjs",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node scripts/smoke.mjs",
+    "check:reload": "node scripts/reload-boot-check.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.469.0",

@@ -8,6 +8,7 @@
  *   4. Share-Link Permissions, Access Auditing & Rate Limiting (/api/handoff)
  *   5. Production Observability (/api/health + structured log redaction + metrics)
  *   6. Shared Team Workspace (/api/project + the client/server projection pin)
+ *   6b. Reload & paste boot rules (lib/boot.ts + the localStorage mirror in lib/storage.ts)
  *   7. Full Import / Export / Codegen / A11y / Lint / Diff / CSS / SSR Regression
  */
 import assert from 'node:assert/strict';
@@ -86,6 +87,8 @@ try {
       path.join(WEB_DIR, 'src/lib/measure.ts'),
       path.join(WEB_DIR, 'src/lib/tokenPack.ts'),
       path.join(WEB_DIR, 'src/lib/pageLayout.ts'),
+      path.join(WEB_DIR, 'src/lib/boot.ts'),
+      path.join(WEB_DIR, 'src/lib/storage.ts'),
       path.join(WEB_DIR, 'src/lib/sharedProject.ts'),
       path.join(WEB_DIR, 'src/lib/handoff.ts'),
       path.join(WEB_DIR, 'src/components/ComponentPlaygroundModal.tsx'),
@@ -2973,6 +2976,205 @@ try {
       } finally {
         if (prevWindow === undefined) delete globalThis.window;
         else globalThis.window = prevWindow;
+      }
+    }
+  );
+
+  await runTest(
+    'Reload lands where you left off, the sample never paints as yours, and one paste gate covers every shape the decoder reads',
+    async () => {
+      const boot = await loadBuilt('lib/boot.js');
+      const tf = await loadBuilt('lib/transfer.js');
+      const ho = await loadBuilt('lib/handoff.js');
+
+      // A storage key name is read out of the source rather than retyped here, because a fixture that
+      // seeds a name the app never looks up turns every scenario into a first run — and "no flash of the
+      // sample" then passes for the wrong reason entirely.
+      const storageSource = fs.readFileSync(path.join(WEB_DIR, 'src/lib/storage.ts'), 'utf8');
+      const bootKeyOf = name => {
+        const match = storageSource.match(new RegExp(`const ${name} = '([^']+)'`));
+        if (!match) throw new Error(`${name} not found in src/lib/storage.ts — did it get renamed?`);
+        return match[1];
+      };
+
+      // --- 1. the first-paint decision is made from what is stored, not from luck ----------------------
+      const home = { pathname: '/', search: {}, hash: {}, hint: null };
+      assert.deepEqual(boot.decideBoot(home), { view: 'home', screenId: null, veil: false, why: 'empty' }, 'a first run shows the sample design and must not hide it behind a veil');
+
+      const session = boot.decideBoot({
+        ...home,
+        hint: { view: 'editor', screenId: 'scr-7', savedCount: 2 }
+      });
+      assert.equal(session.view, 'editor', 'a reload of a session that was inside a screen must not dump the user on the dashboard');
+      assert.equal(session.screenId, 'scr-7', 'and it must open the screen they were in, not screens[0]');
+      assert.equal(session.veil, true, 'the canvas has to wait for IndexedDB rather than paint the sample');
+
+      assert.deepEqual(
+        boot.decideBoot({ ...home, hint: { view: 'editor', screenId: 'scr-7', savedCount: 0 } }),
+        { view: 'home', screenId: null, veil: false, why: 'empty' },
+        'a hint about a screen that is no longer persisted must be ignored, not opened into an empty editor'
+      );
+      const onHome = boot.decideBoot({ ...home, hint: { view: 'home', screenId: 'scr-7', savedCount: 3 } });
+      assert.deepEqual({ view: onHome.view, veil: onHome.veil, why: onHome.why }, { view: 'home', veil: true, why: 'session' }, 'the dashboard also has to wait: its card grid is where the sample flashed');
+      assert.equal(onHome.screenId, null, 'the dashboard owns no screen');
+
+      // Link entries are requests to open a design, so they win over any stale session hint.
+      for (const input of [
+        { pathname: '/inspect', search: {}, hash: {} },
+        { pathname: '/', search: { from: 'figma' }, hash: {} },
+        { pathname: '/', search: { s: 'abc123' }, hash: { k: 'key' } },
+        { pathname: '/', search: {}, hash: { b: 'bundle' } },
+        { pathname: '/s/abc123XY', search: {}, hash: {} },
+        { pathname: '/', search: { p: 'Ab3-9xQz_1K' }, hash: { k: 'tok-abcdefghijklmnop' } }
+      ]) {
+        const d = boot.decideBoot({ ...input, hint: { view: 'home', screenId: 'old', savedCount: 9 } });
+        assert.equal(d.view, 'editor', `incoming work at ${input.pathname}${JSON.stringify(input.search)} must open the editor`);
+        assert.equal(d.veil, true);
+        assert.equal(d.screenId, null, 'the arriving payload owns the screen choice');
+        assert.equal(d.why, 'url');
+      }
+      assert.equal(boot.decideBoot({ pathname: '/', search: { utm_source: 'x' }, hash: { ref: 'y' }, hint: null }).view, 'home', 'unrelated query params are not an incoming transfer');
+
+      const parsed = boot.bootInputFromUrl('https://studio.test/?p=Ab3-9xQz_1K#k=tok-1', null);
+      assert.deepEqual({ p: parsed.search.p, k: parsed.hash.k, path: parsed.pathname }, { p: 'Ab3-9xQz_1K', k: 'tok-1', path: '/' }, 'the fragment half has to be parsed for the boot decision too');
+
+      // --- 2. a late read folds into live state instead of replacing it ---------------------------------
+      const pasted = { id: 'scr-new', updatedAt: '2026-12-02T10:00:00.000Z', name: 'Pasted' };
+      const storedOlder = { id: 'scr-7', updatedAt: '2026-12-01T10:00:00.000Z', name: 'stored copy' };
+      const liveNewer = { id: 'scr-7', updatedAt: '2026-12-02T09:00:00.000Z', name: 'edited this session' };
+      const merged = boot.mergeHydration([liveNewer, pasted], [storedOlder]);
+      assert.deepEqual(merged.map(m => m.id), ['scr-new', 'scr-7'], 'a screen the read never saw comes first, and the rest keep stored order');
+      assert.equal(merged[1].name, 'edited this session', 'the read must not roll back an edit made while it was in flight');
+      assert.equal(boot.mergeHydration([{ id: 'a', updatedAt: '2026-01-01T00:00:00.000Z' }], [{ id: 'a', updatedAt: '2026-01-01T00:00:00.000Z' }])[0].name, undefined, 'a tie goes to the incoming copy so a deliberate reload actually reloads');
+      assert.equal(boot.mergeHydration([{ id: 'a' }], []).length, 1, 'an empty read must be able to erase local work');
+      assert.equal(boot.mergeHydration([], [{ id: 'a' }])[0].id, 'a');
+      assert.equal(boot.mergeHydration([{ id: 'a', updatedAt: 'garbage' }], [{ id: 'a', updatedAt: '2026-01-01T00:00:00.000Z' }])[0].updatedAt, 'garbage', 'an unreadable live stamp must not justify overwriting what is on screen');
+      assert.equal(boot.mergeHydration([{ id: 'a', updatedAt: '2026-01-01T00:00:00.000Z' }], [{ id: 'a', updatedAt: 'nonsense' }])[0].updatedAt, '2026-01-01T00:00:00.000Z', 'and neither may a missing stamp on the stored copy');
+      const liveIn = [{ id: 'a' }];
+      boot.mergeHydration(liveIn, [{ id: 'a' }, { id: 'b' }]);
+      assert.deepEqual(liveIn, [{ id: 'a' }], 'mergeHydration must not mutate its inputs');
+
+      // --- 3. the paste gate and the decoder agree ------------------------------------------------------
+      const single = JSON.stringify({ ...screen, source: 'file' });
+      const packed = await tf.encodeClipboardBundle(screen);
+      for (const [label, text] of [
+        ['devready clipboard code', packed],
+        ['bare bundle json', single],
+        ['array of bundles', JSON.stringify([screen, screen])],
+        ['devready pack', JSON.stringify({ kind: 'devready-pack', screens: [screen] })],
+        ['share link', 'https://studio.test/?s=abc123#k=deadbeef'],
+        ['portable link', 'https://studio.test/#b=abcdef']
+      ]) {
+        assert.equal(tf.isPasteable(text), true, `${label} must reach the decoder instead of being dropped on the floor`);
+        if (!/^https/.test(text)) {
+          const decoded = await tf.decodeClipboardOrJsonMany(text);
+          assert.ok(Array.isArray(decoded) && decoded.length >= 1, `${label} should decode`);
+        }
+      }
+      for (const junk of ['', '   ', 'hello world', 'https://example.com/blog/post', 'https://vercel.com/pricing', '{ not json']) {
+        // Malformed JSON is the one case that must still answer: it looks like a bundle and failed to parse,
+        // and silence there is how "I pasted my .devready.json and nothing happened" gets reported forever.
+        if (junk === '{ not json') continue;
+        assert.equal(tf.isPasteable(junk), false, `junk like "${junk}" must stay silent, not nag on every copy`);
+      }
+      assert.equal(tf.isDevReadyLink('https://studio.test/?utm_source=slack'), false, 'a link to the app without a share id is not a transfer');
+      assert.equal(tf.isDevReadyLink('https://studio.test/blog'), false);
+      for (const link of [
+        'https://studio.test/?s=abc123#k=key',
+        'https://studio.test/s/abc123XY',
+        'https://studio.test/?p=Ab3-9xQz_1K#k=tok',
+        'https://studio.test/#b=abcdef',
+        'https://www.figma.com/design/xyz/Pay?node-id=1-2'
+      ]) {
+        assert.equal(tf.isDevReadyLink(link), true, `${link} is a link this app can act on`);
+        assert.equal(tf.isPasteable(link), true);
+      }
+      // A workspace link is a join request; a malformed one must answer null rather than throw on paste.
+      assert.equal(tf.workspaceJoinIdFromLink('https://studio.test/?p=Ab3-9xQz_1K#k=tok'), 'Ab3-9xQz_1K');
+      assert.equal(tf.workspaceJoinIdFromLink('https://studio.test/?s=abc123#k=key'), null);
+      assert.equal(tf.workspaceJoinIdFromLink('http://['), null, 'an unparseable URL must be null, not an exception inside the paste handler');
+      assert.equal(tf.workspaceJoinIdFromLink('not a url'), null);
+
+      // --- 4. a paste that cannot land says what it found, per shape ------------------------------------
+      assert.match(ho.pasteFailureNote(''), /Nothing on the clipboard/);
+      assert.match(ho.pasteFailureNote('DEVREADY1:abc'), /incomplete/);
+      assert.match(ho.pasteFailureNote('https://www.figma.com/design/xyz/Pay?node-id=1-2'), /Figma link|Import from Figma/i);
+      assert.match(ho.pasteFailureNote('https://studio.test/?s=abc123'), /key|expire/i);
+      assert.match(ho.pasteFailureNote('https://studio.test/blog'), /share link/i);
+      assert.match(ho.pasteFailureNote('[1,2,3]'), /array/i);
+      assert.match(ho.pasteFailureNote('some other text'), /Copy for Web/i);
+
+      // --- 5. the synchronous mirror storage.ts writes for the next first paint ------------------------
+      const store = new Map();
+      const prevLocalStorage = globalThis.localStorage;
+      const prevIndexedDB = globalThis.indexedDB;
+      globalThis.localStorage = {
+        getItem: k => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => store.set(k, String(v)),
+        removeItem: k => store.delete(k)
+      };
+      delete globalThis.indexedDB; // forces the localStorage fallback path in storage.ts
+      try {
+        const st = await loadBuilt('lib/storage.js');
+        assert.equal(st.loadBootHint(), null, 'a clean browser has no session to restore');
+        assert.equal(st.loadSavedIds().length, 0);
+        st.saveBootHint('editor', 'scr-7');
+        assert.equal(st.loadBootHint(), null, 'with nothing persisted the hint must not promise a screen');
+
+        await st.saveScreen({ ...screen, id: 'scr-7', source: 'figma-plugin' });
+        assert.deepEqual(st.loadSavedIds(), ['scr-7'], 'a save records the id synchronously');
+        st.saveBootHint('editor', 'scr-7');
+        assert.deepEqual(st.loadBootHint(), { view: 'editor', screenId: 'scr-7', savedCount: 1 });
+        assert.equal(boot.decideBoot({ ...home, hint: st.loadBootHint() }).screenId, 'scr-7', 'the mirror has to be enough for decideBoot on its own');
+
+        await st.saveScreen({ ...screen, id: 'scr-8', source: 'figma-plugin' });
+        assert.equal(st.loadSavedIds().length, 2);
+        await st.deleteScreen('scr-7');
+        assert.deepEqual(st.loadSavedIds(), ['scr-8'], 'a delete removes it from the mirror, so the next boot cannot ask for a dead screen');
+        await st.deleteScreen('scr-8');
+        st.saveBootHint('editor', 'scr-8');
+        assert.equal(st.loadBootHint(), null, 'deleting everything clears the promise, and the first-run sample shows again');
+
+        // A read of the store rewrites the mirror, so a browser that lost data corrects itself on next boot.
+        await st.saveScreen({ ...screen, id: 'scr-9', source: 'figma-plugin' });
+        // The fixture seeds the mirror by its real name, read from the source. Duplicating a key literal
+        // in a test is its own failure mode: the seed lands somewhere the app never looks, every scenario
+        // then reads as a first run, and "it forgot my session" passes while proving nothing.
+        store.set(bootKeyOf('SAVED_IDS_KEY'), JSON.stringify(['ghost-1', 'ghost-2', 'scr-9']));
+        await st.loadSavedScreens();
+        assert.deepEqual(st.loadSavedIds(), ['scr-9'], 'the mirror is refreshed from the store, not trusted blindly');
+        // --- 6. the wiring, pinned structurally ----------------------------------------------------
+        // These read App.tsx because the defect was never the helper — it was the call site choosing
+        // `setScreens(merged)` over folding the read into live state. A unit test of mergeHydration cannot
+        // catch a boot effect that stops calling it, so the suite checks the call site directly.
+        const appSrc = fs.readFileSync(path.join(WEB_DIR, 'src/App.tsx'), 'utf8');
+        assert.match(appSrc, /setScreens\(prev => mergeHydration\(prev, merged\)\)/, 'the IndexedDB restore must fold into live state, not replace it');
+        assert.ok(!/setScreens\(merged\)/.test(appSrc), 'a wholesale setScreens(merged) in the boot path is the paste-eating bug coming back');
+        assert.match(appSrc, /isPasteable\(text\)/, 'the paste gate must stay the shared predicate, not a local startsWith list');
+        assert.ok(!/startsWith\('DEVREADY1:'\)/.test(appSrc), 'the paste handler must not re-invent which clipboard shapes it accepts');
+        assert.match(appSrc, /hydrating \|\| team\.state\.attaching \? \(/, 'the veil has to cover both the store read and a workspace join');
+        assert.match(appSrc, /saveBootHint\(activeView, activeScreenId\)/, 'the session mirror must be written from the view state, or the next reload guesses');
+        const hookSrc = fs.readFileSync(path.join(WEB_DIR, 'src/lib/useTeamWorkspace.ts'), 'utf8');
+        assert.match(hookSrc, /mergeHydration\(screensRef\.current, mergeRemoteScreens\(/, 'a workspace join must not wipe a paste that landed mid-read either');
+        // --- 7. no storage key may contain anything but ASCII ---------------------------------------
+        // A smart quote or ellipsis that survives into a localStorage key is invisible in review and fatal
+        // at runtime: the write succeeds under one name, the read asks for another, and the app looks
+        // amnesiac rather than typo'd. Cheap to pin, and it pins every key in the folder at once.
+        for (const file of fs.readdirSync(path.join(WEB_DIR, 'src/lib')).filter(f => /\.ts$/.test(f))) {
+          const src = fs.readFileSync(path.join(WEB_DIR, 'src/lib', file), 'utf8');
+          for (const [, name, value] of src.matchAll(/const ([A-Z][A-Z0-9_]*_KEY) = '([^']*)'/g)) {
+            assert.ok(
+              /^[ -~]+$/.test(value),
+              `${file}: ${name} = '${value}' contains a non-ASCII character, so nothing will ever read it back`
+            );
+            assert.match(value, /^devready[:a-z0-9_-]+$/, `${file}: ${name} should live under the devready namespace, with only key-safe characters`);
+          }
+        }
+      } finally {
+        if (prevLocalStorage === undefined) delete globalThis.localStorage;
+        else globalThis.localStorage = prevLocalStorage;
+        if (prevIndexedDB === undefined) delete globalThis.indexedDB;
+        else globalThis.indexedDB = prevIndexedDB;
       }
     }
   );

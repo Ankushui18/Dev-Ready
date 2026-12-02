@@ -5,6 +5,11 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 ## [Unreleased]
 
 ### Added
+- **`web/src/lib/boot.ts` + a reload check at the mount level.** `decideBoot()` answers the whole first-paint
+  question (URL markers, then the saved session, then the sample) in one pure module, `mergeHydration()` folds a
+  slow store read into live state instead of replacing it, and `web/scripts/reload-boot-check.mjs`
+  (`npm --prefix web run check:reload`, self-skipping without `jsdom`) mounts the real app to assert what the
+  first frame contains.
 - **Multiple people can now work in one workspace, from a short link.** `/api/project` stores a whole
   imported workspace — screens, layers, tokens, redlines, annotations, generated code — as one row keyed by
   an 11-character id, and the row carries a revision. A save must name the revision it was based on and
@@ -28,6 +33,27 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 - **`/api/handoff` can now be backed by Supabase (Postgres/PostgREST), not just Upstash Redis.** A share link is only as short as the store behind it: with no durable store the API answers `durable: false`, and the studio hands out a self-contained `#b=` link that carries the whole screen in the URL. `web/supabase/schema.sql` creates one table (`devready_kv`: key, jsonb value, `expires_at`) and one `security definer` function (`devready_incr`) — no client library, no runtime dependency, just `fetch()`. Setting `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` makes every handoff link ~120 characters, revocable, TTL'd 1–30 days, and queryable SQL. The same store now backs team sync, MCP tokens and the per-IP rate limiter: rate-limit and metric counters go through `devready_incr` because a read-then-write would let two concurrent requests both see the old count, and expired rows are treated as missing on read rather than waiting for a cron sweep. `GET /api/health` reports `backend: 'supabase'` and a 404 there names the schema file to run.
 
 ### Fixed
+- **A reload shows your workspace, not the built-in sample, and lands on the screen you were in.** `screens` was
+  seeded synchronously with `DEMO_SCREENS` while the real workspace sat behind an asynchronous IndexedDB read, and
+  the boot effect finished that read with `setScreens(merged)` — a replace, so the first frame unavoidably held
+  the sample and any ⌘V that landed mid-read was discarded when the snapshot arrived. Separately, the landing view
+  was derived only from the URL, so a plain reload of `/` had no way to know you had been inside a file.
+  `src/lib/boot.ts` now decides the first frame from URL markers *or* a synchronous `localStorage` mirror of the
+  last view and screen, a veil covers the window before the store answers (and before a `?s=` join resolves — a
+  link that returns nothing leaves you on the editor with the paste prompt, not on the dashboard), and both the
+  restore and a remote adopt fold through `mergeHydration` so live edits win ties.
+- **⌘V now reads every shape the decoder can, and says so when it cannot.** The paste listener gated on
+  `startsWith('DEVREADY1:') || startsWith('{')` while `decodeClipboard` also accepts a JSON array and any DevReady
+  share link, so an array or a `?s=`/`figma.com` link fell through the listener with no handler at all —
+  indistinguishable from the app ignoring you. One shared `isPasteable()` predicate now gates the listener, and
+  `pasteFailureNote()` explains each rejected shape (a truncated bundle with its kB count, a workspace link
+  missing its `#k=` key, Figma links pointing at Import from Figma). A paste of an unrelated URL stays silent.
+- **Two `localStorage` keys could never be read back.** `sharedProject.ts` carried the names
+  `'devrea…t-v1'` / `'devrea…r-v1'` with a literal U+2026 inside the string, so the write and the
+  read disagreed by one invisible character and a joined workspace was forgotten on the next boot. They are
+  `devready-shared-project-settings-v1` and `devready-shared-project-viewer-v1` now; a workspace saved under the
+  old name is simply not re-joined automatically (the link still works). `tests/regression.mjs` pins that no key
+  literal under `src/lib` contains a non-ASCII character, which is what makes that class of bug invisible.
 - **A Figma handoff no longer opens on the sample project, and its paste prompt retires when the transfer lands.** The boot effect reads the workspace from IndexedDB *before* it reacts to `?from=figma`, so on a fast ⌘V the paste landed first and the boot then overwrote it: it re-armed the "Ready from Figma — press ⌘V" banner and, because only `/inspect` (never `/`, which is what the plugin opens) restored the last real screen, it pushed the sample design back into the canvas. One paste, two symptoms — "it opened the sample file" and "the pill won't go away" — and clicking the pill answered a swallowed decode error by opening the Import modal. The prompt is now derived state (`handoffPrompt`) that a landed transfer clears once, in `upsertScreens`, so nothing can re-arm it; `web/src/lib/handoff.ts` owns the landing rules (a handoff opens the most recently opened real screen, or an explicit *waiting for your handoff* stage when there is none); and a paste that cannot be decoded says what it found — including how many kB were read, because truncation is the usual cause — instead of changing the subject.
 - **Copy for Web stopped carrying screenshots in the code.** The bridge plugin gzipped its whole payload for the clipboard — a 2× PNG per artboard plus every SVG export — so three artboards came to ~1,085,540 characters of text (~360 kB each), which is how a paste ends up truncated and looks like the app ignored you. The plugin's `leanScreen()` now applies the web app's own lean rule to both the clipboard code and the portable `#b=` hash: 14,426 characters for the same three artboards (75× smaller), same generated code, nothing the receiver reads back lost. Its status line reports the size, and a portable link over 8 kB defers to the short `?s=<id>#k=<key>` cloud link rather than pasting 15 kB into a URL. Bridge plugin `2.4.0`.
 

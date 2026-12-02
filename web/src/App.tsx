@@ -28,7 +28,9 @@ import {
   deleteScreen,
   loadPinnedIds,
   loadRecentsMap,
+  loadBootHint,
   loadSavedScreens,
+  saveBootHint,
   saveScreen,
   togglePinScreen,
   touchRecentScreen
@@ -36,7 +38,9 @@ import {
 import {
   decodeClipboardOrJsonMany,
   decodeHashBundles,
-  loadCloudShareLinks
+  isPasteable,
+  loadCloudShareLinks,
+  workspaceJoinIdFromLink
 } from './lib/transfer';
 import { fetchFigmaBundle, parseFigmaUrl } from './lib/figmaApi';
 import { consumeFigmaOAuthCallbackFromUrl, getFigmaSession } from './lib/figmaAuth';
@@ -55,6 +59,7 @@ import { buildAiPrompt, buildMcpJson } from './lib/aiContext';
 import { fmtMod } from './lib/platform';
 import { decideHandoffLanding, hasUserWork, pasteFailureNote } from './lib/handoff';
 import { registerFileLaunchHandler, usePwaState } from './lib/pwa';
+import { bootInputFromUrl, decideBoot, mergeHydration, type BootDecision } from './lib/boot';
 import { InspectCanvas, type PadSide } from './components/InspectCanvas';
 import { LeftSidebar } from './components/LeftSidebar';
 import { RightInspector } from './components/RightInspector';
@@ -104,25 +109,30 @@ function hasIncomingUrlBundle(): boolean {
 /** Plugin builds whose payload the app understands without the "re-download" nag. */
 const LATEST_PLUGIN_VERSIONS = ['2.2.0', '2.3.0', '2.4.0'];
 
-function shouldStartInEditor(): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    const url = new URL(window.location.href);
-    if (url.pathname === '/inspect' || url.searchParams.get('from') === 'figma') return true;
-    if (hasIncomingUrlBundle()) return true;
-    const hashParams = new URLSearchParams(url.hash.replace(/^#/, ''));
-    if (hashParams.has('k')) return true;
-  } catch {
-    return false;
+/**
+ * The first-paint decision, computed once and shared by every useState initializer below. It is memoised
+ * because a decision that changes between two initialisers is how a reload ends up on the dashboard with the
+ * editor's canvas mounted, or vice versa. `loadBootHint` is synchronous localStorage on purpose: IndexedDB
+ * has not answered yet, and the whole point is what to show *before* it does.
+ */
+let bootDecisionCache: BootDecision | null = null;
+function bootDecision(): BootDecision {
+  if (typeof window === 'undefined') return { view: 'home', screenId: null, veil: false, why: 'empty' };
+  if (!bootDecisionCache) {
+    try {
+      bootDecisionCache = decideBoot(bootInputFromUrl(window.location.href, loadBootHint()));
+    } catch {
+      bootDecisionCache = { view: 'home', screenId: null, veil: false, why: 'empty' };
+    }
   }
-  return false;
+  return bootDecisionCache;
 }
 
 export const App: React.FC = () => {
-  const [activeView, setActiveView] = useState<'home' | 'editor'>(() =>
-    shouldStartInEditor() ? 'editor' : 'home'
-  );
-  const [hasVisitedEditor, setHasVisitedEditor] = useState<boolean>(() => shouldStartInEditor());
+  const [activeView, setActiveView] = useState<'home' | 'editor'>(() => bootDecision().view);
+  const [hasVisitedEditor, setHasVisitedEditor] = useState<boolean>(() => bootDecision().view === 'editor');
+  /** True until the stored workspace has been read: the sample design must not paint before that. */
+  const [hydrating, setHydrating] = useState<boolean>(() => bootDecision().veil);
   const [recentsMap, setRecentsMap] = useState<Record<string, number>>(() => loadRecentsMap());
   const [pinnedIds, setPinnedIds] = useState<string[]>(() => loadPinnedIds());
   const [screens, setScreens] = useState<DevReadyBundle[]>(DEMO_SCREENS);
@@ -132,7 +142,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (pwa.isOnline) setOfflineBannerDismissed(false);
   }, [pwa.isOnline]);
-  const [activeScreenId, setActiveScreenId] = useState<string>(DEMO_SCREENS[0].id);
+  const [activeScreenId, setActiveScreenId] = useState<string>(() => bootDecision().screenId || DEMO_SCREENS[0].id);
   const [selectedLayerId, setSelectedLayerId] = useState<string>(
     DEMO_SCREENS[0].root.children?.[2]?.children?.[0]?.id || DEMO_SCREENS[0].root.id
   );
@@ -229,7 +239,19 @@ export const App: React.FC = () => {
 
   // Shared team workspace: joining from a ?p= link, debounced pushes, presence, and the conflict hold.
   // Lives in a hook because those timers have one job nobody else may do — never overwrite a teammate.
-  const team = useTeamWorkspace({ screens, setScreens, notify, workspaceName: activeScreen?.name });
+  const team = useTeamWorkspace({
+    screens,
+    setScreens,
+    notify,
+    workspaceName: activeScreen?.name,
+    // An expired or deleted workspace link should read as "nothing to open here", not as the built-in
+    // sample project — that mismatch is what makes a shared link look like the app ignored you.
+    onJoinFailed: () => {
+      setHydrating(false);
+      setHandoffPrompt('waiting');
+      setShowSamplePill(false);
+    }
+  });
 
   useEffect(() => {
     if (!toast) return;
@@ -527,6 +549,8 @@ export const App: React.FC = () => {
     await Promise.all(toPersist.map(item => saveScreen(item)));
     const primary = toPersist[0];
     if (toPersist.length > 1) {
+      // A transfer that landed while the workspace was still loading must not hide behind the veil.
+      setHydrating(false);
       setCanvasLayout('page');
       fitPageOnNextEffectRef.current = true;
       // If activeScreenId didn't change (e.g. re-syncing the same 4 artboards), fit all artboards explicitly
@@ -652,12 +676,14 @@ export const App: React.FC = () => {
             history: !hasSnapshots ? demoMatch.history : sc.history
           };
         });
-        for (const demo of DEMO_SCREENS) {
-          if (!merged.some(s => s.id === demo.id)) merged.push(demo);
-        }
+        // The sample is a first-run affordance, not a dependency. It used to be re-appended here, so a
+        // design you deleted came back on the next reload — and it is what flashed on screen while this
+        // read was in flight. mergeHydration keeps anything that arrived *during* the read (a ⌘V paste is
+        // the usual one, and the pill on this very screen invites it), which a plain replace threw away.
         mergedScreens = merged;
-        setScreens(merged);
+        setScreens(prev => mergeHydration(prev, merged));
       }
+      setHydrating(false);
 
       // Consume Figma OAuth callback fragment if returning from /api/figma-auth
       const oauthRes = consumeFigmaOAuthCallbackFromUrl();
@@ -772,25 +798,50 @@ export const App: React.FC = () => {
     const onPaste = async (e: ClipboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       const text = e.clipboardData?.getData('text/plain');
-      if (!text) return;
-      if (text.trim().startsWith('DEVREADY1:') || text.trim().startsWith('{')) {
-        try {
-          const bundles = await decodeClipboardOrJsonMany(text);
-          await upsertScreens(
-            bundles,
-            bundles.length > 1
-              ? `Transferred ${bundles.length} artboards from Figma`
-              : `Transferred "${bundles[0].name}" from Figma`
-          );
-        } catch {
-          // Never silent: a swallowed decode error is what made "press ⌘V" look like a broken promise.
-          notify(pasteFailureNote(text));
-        }
+      if (!isPasteable(text)) return;
+      // A Figma design link is a request to import, not a bundle. Before this it fell through the
+      // startsWith('{') gate and did nothing at all, which is exactly "I pasted and the app ignored me".
+      const trimmed = (text || '').trim();
+      // A teammate's workspace link pasted on the page is a join request. It has no bundle in it, so the
+      // decoder would only be able to fail on it.
+      if (workspaceJoinIdFromLink(trimmed)) {
+        setHydrating(false);
+        await teamRef.current.join(trimmed);
+        return;
+      }
+      if (/^https?:\/\/(?:www\.|design\.)?figma\.com\//i.test(trimmed)) {
+        openImportModal('figma-url', trimmed);
+        notify('Figma link recognised — press Import to pull those frames in');
+        return;
+      }
+      try {
+        const bundles = await decodeClipboardOrJsonMany(trimmed);
+        await upsertScreens(
+          bundles,
+          bundles.length > 1
+            ? `Transferred ${bundles.length} artboards from Figma`
+            : `Transferred "${bundles[0].name}" from Figma`
+        );
+      } catch {
+        // Never silent: a swallowed decode error is what made "press ⌘V" look like a broken promise.
+        notify(pasteFailureNote(trimmed));
       }
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [upsertScreens]);
+  }, [upsertScreens, notify]);
+
+  // The paste listener is registered once; it reaches the current workspace actions through this ref
+  // rather than re-subscribing on every render (and every keystroke inside a shared workspace re-renders).
+  const teamRef = useRef(team);
+  teamRef.current = team;
+
+  // The mirror the next first paint reads. Written here rather than inside saveScreen/deleteScreen because
+  // what has to be true is the *view*, and that is only known at this level.
+  useEffect(() => {
+    if (hydrating) return;
+    saveBootHint(activeView, activeScreenId);
+  }, [activeView, activeScreenId, screens.length, hydrating]);
 
   const handleSelectScreen = (id: string) => {
     const target = screens.find(s => s.id === id);
@@ -1219,7 +1270,14 @@ export const App: React.FC = () => {
       }}
       onDrop={handleDropFile}
     >
-      {activeView === 'home' ? (
+      {hydrating || team.state.attaching ? (
+        <div className="global-drop-overlay boot-veil" role="status" aria-live="polite">
+          <div className="drop-card">
+            <span className="boot-veil-dot" />
+            <strong>Opening your workspace…</strong>
+          </div>
+        </div>
+      ) : activeView === 'home' ? (
         <WorkspaceHome
           screens={screens}
           recentsMap={recentsMap}
