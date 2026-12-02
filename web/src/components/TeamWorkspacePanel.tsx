@@ -140,6 +140,7 @@ export const TeamWorkspacePanel: React.FC<Props> = ({
               <span>
                 {statusCopy}
                 {state.enabled ? ` · saved ${fmtAgo(state.lastSyncedAt)}` : ''}
+                {state.enabled && state.updatedBy ? ` · by ${state.updatedBy}` : ''}
               </span>
             </div>
             {state.enabled && (

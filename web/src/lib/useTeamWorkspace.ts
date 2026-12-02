@@ -63,6 +63,8 @@ export interface TeamWorkspaceState {
   bytes: number;
   strippedBytes: number;
   screens: number;
+  /** Whose save this copy came from last — the only provenance a link-only workspace has. */
+  updatedBy: string;
   error: string | null;
 }
 
@@ -111,6 +113,7 @@ export function useTeamWorkspace({ screens, setScreens, notify, workspaceName }:
     bytes: 0,
     strippedBytes: 0,
     screens: 0,
+    updatedBy: '',
     error: null
   });
 
@@ -151,7 +154,11 @@ export function useTeamWorkspace({ screens, setScreens, notify, workspaceName }:
 
   /** Put a server copy into local state and re-anchor the fingerprint on *that* value. */
   const applyRemote = useCallback(
-    (incoming: DevReadyBundle[], rev: number, meta: { updatedAt?: string | null; updatedBy?: string }) => {
+    (
+      incoming: DevReadyBundle[],
+      rev: number,
+      meta: { updatedAt?: string | null; updatedBy?: string; announce?: string }
+    ) => {
       const merged = mergeRemoteScreens(screensRef.current, incoming);
       applyingRemoteRef.current = true;
       setScreens(merged);
@@ -160,7 +167,7 @@ export function useTeamWorkspace({ screens, setScreens, notify, workspaceName }:
       baseRevRef.current = rev;
       conflictRef.current = false;
       const next = settingsRef.current;
-      if (next) persist({ ...next, rev, fingerprint: baseFpRef.current, name: meta.updatedBy ? next.name : next.name });
+      if (next) persist({ ...next, rev, fingerprint: baseFpRef.current });
       setState(prev => ({
         ...prev,
         rev,
@@ -168,9 +175,12 @@ export function useTeamWorkspace({ screens, setScreens, notify, workspaceName }:
         conflictServerRev: 0,
         dirty: false,
         screens: merged.length,
+        updatedBy: meta.updatedBy || prev.updatedBy,
         lastSyncedAt: meta.updatedAt ? Date.parse(meta.updatedAt) || Date.now() : Date.now(),
         error: null
       }));
+      // Adopting someone else's save silently would move the canvas under the cursor without explanation.
+      if (meta.announce) notify(meta.announce);
       window.setTimeout(() => {
         applyingRemoteRef.current = false;
       }, 0);
@@ -419,7 +429,11 @@ export function useTeamWorkspace({ screens, setScreens, notify, workspaceName }:
       try {
         const full = await loadProject(cfg.id);
         if (!alive || !full) return;
-        applyRemote(full.screens || [], full.rev, { updatedAt: full.updatedAt, updatedBy: full.updatedBy });
+        applyRemote(full.screens || [], full.rev, {
+          updatedAt: full.updatedAt,
+          updatedBy: full.updatedBy,
+          announce: `Rev ${full.rev}${full.updatedBy ? ` from ${full.updatedBy}` : ''} applied`
+        });
       } catch {
         /* next beat tries again */
       }
