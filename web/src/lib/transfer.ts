@@ -654,6 +654,8 @@ export async function createEncryptedShareLink(
   revokeToken?: string;
   expiresAt?: string;
   backend: string;
+  /** The row outlives this request (Upstash Redis or Supabase/Postgres), so the short link is real. */
+  durable: boolean;
   ttlDays: number;
   encrypted: boolean;
   strippedScreenshot?: boolean;
@@ -709,6 +711,7 @@ export async function createEncryptedShareLink(
     revokeToken?: string;
     expiresAt?: string;
     backend: string;
+    durable?: boolean;
     ttlDays: number;
   } | null = null;
 
@@ -724,6 +727,7 @@ export async function createEncryptedShareLink(
         revokeToken?: string;
         expiresAt?: string;
         backend: string;
+        durable?: boolean;
         ttlDays: number;
       };
     }
@@ -731,8 +735,10 @@ export async function createEncryptedShareLink(
     cloudData = null;
   }
 
-  // If backed by durable Upstash Redis, return the short 7-day revocable E2E cloud link
-  if (cloudData && cloudData.backend === 'upstash') {
+  // If the store survives this request — Upstash Redis or Supabase/Postgres — return the short 7-day
+  // revocable E2E cloud link. `durable` is what the API now reports; the backend name is checked too so a
+  // link created against an older deployment keeps working.
+  if (cloudData && (cloudData.durable === true || cloudData.backend === 'upstash' || cloudData.backend === 'supabase')) {
     const url = `${window.location.origin}/?s=${encodeURIComponent(cloudData.id)}${keyFragment}`;
     saveShareLinkRecord({
       id: cloudData.id,
@@ -749,14 +755,15 @@ export async function createEncryptedShareLink(
       revokeToken: cloudData.revokeToken,
       expiresAt: cloudData.expiresAt,
       backend: cloudData.backend,
+      durable: cloudData.durable === true || cloudData.backend === 'upstash' || cloudData.backend === 'supabase',
       ttlDays: cloudData.ttlDays || 7,
       encrypted: canEncrypt,
       strippedScreenshot: droppedRaster
     };
   }
 
-  // Without durable Redis (e.g. Vercel Hobby serverless cold starts), generate a 100% reliable
-  // permanent self-contained portable URL (#b=...) that never 404s or expires!
+  // Without a durable store (e.g. Vercel Hobby cold starts, no Supabase/Upstash configured), generate a
+  // 100% reliable permanent self-contained portable URL (#b=...) that never 404s or expires!
   const { hash, strippedScreenshot } = await encodeHashBundle(bundle);
   if (hash.length <= 56000) {
     const url = `${window.location.origin}/#b=${hash}`;
@@ -764,13 +771,15 @@ export async function createEncryptedShareLink(
       url,
       id: 'portable',
       backend: 'hash',
+      durable: false,
       ttlDays: 0,
       encrypted: false,
       strippedScreenshot
     };
   }
 
-  // Fallback for ultra-massive vector bundles (>56KB compressed)
+  // Fallback for ultra-massive vector bundles (>56 kB compressed): the row exists, so the short link is
+  // still worth offering even though it only survives as long as that serverless instance does.
   if (cloudData) {
     const url = `${window.location.origin}/?s=${encodeURIComponent(cloudData.id)}${keyFragment}`;
     saveShareLinkRecord({
@@ -788,6 +797,7 @@ export async function createEncryptedShareLink(
       revokeToken: cloudData.revokeToken,
       expiresAt: cloudData.expiresAt,
       backend: cloudData.backend,
+      durable: false,
       ttlDays: cloudData.ttlDays || 7,
       encrypted: canEncrypt
     };

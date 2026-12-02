@@ -2,7 +2,9 @@
  * Shared Serverless Runtime for DevReady Web Studio APIs
  *
  * Milestone 5 + Security & Bot-Defense Hardening:
- * - 5A Durable Storage: Upstash Redis / Vercel KV REST with 4.5s timeout, retry & bounded LRU fallback
+ * - 5A Durable Storage: one store interface over Upstash Redis REST, Supabase/PostgREST (see
+ *        web/supabase/schema.sql) or a bounded in-memory map, with timeouts, one retry on 5xx and
+ *        graceful degradation. Callers learn which one answered via { backend, durable }.
  * - 5B Security & Bot Defense:
  *     - Anti-spoof IP extraction (trusted edge headers before rightmost XFF)
  *     - Dual-window burst + sustained rate limiting (429 + Retry-After / X-RateLimit-*)
@@ -14,6 +16,7 @@
 import crypto from 'node:crypto';
 
 const UPSTASH_TIMEOUT_MS = 4500;
+const SUPABASE_TIMEOUT_MS = 6000;
 const MAX_MEMORY_ENTRIES = 120;
 
 const memoryKv = new Map(); // key -> { value: string, expiresAt: number }
@@ -46,7 +49,11 @@ const REDACTED_KEYS = new Set([
   'password',
   'apikey',
   'api_key',
-  'x-figma-token'
+  'x-figma-token',
+  'service_role_key',
+  'supabase_service_role_key',
+  'supabase_key',
+  'anon_key'
 ]);
 
 const SCANNER_UA_RE =
@@ -215,6 +222,147 @@ export function getUpstashConfig() {
   return null;
 }
 
+/**
+ * Supabase / PostgREST storage — the second durable backend.
+ *
+ * `web/supabase/schema.sql` creates one table and one function; everything the API needs (JSON records
+ * with a logical expiry, and an atomic increment for rate-limit windows and metrics) lives there, so no
+ * client library, no migration tool and no extra runtime dependency are involved — just fetch().
+ *
+ * A row that cannot be reached, a missing table or a blocked RLS policy must never take a handoff down:
+ * every failure logs and falls back to the bounded in-memory store, exactly like an Upstash outage does.
+ */
+export function getSupabaseConfig() {
+  const raw = (process.env.SUPABASE_URL || process.env.SUPABASE_PROJECT_URL || '').trim();
+  const key = (
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_KEY ||
+    process.env.SUPABASE_ANON_KEY ||
+    ''
+  ).trim();
+  if (!raw || !key) return null;
+  let parsed;
+  try {
+    parsed = new URL(raw.replace(/\/+$/, ''));
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+  const path = parsed.pathname.replace(/\/+$/, '');
+  const rest = /\/rest\/v1$/.test(path) ? `${parsed.origin}${path}` : `${parsed.origin}${path}/rest/v1`;
+  return {
+    url: rest,
+    key,
+    table: (process.env.SUPABASE_KV_TABLE || '').trim() || 'devready_kv',
+    rpc: (process.env.SUPABASE_KV_RPC || '').trim() || 'devready_incr'
+  };
+}
+
+/**
+ * Which store the API writes to. Upstash wins when both are configured — it has native TTL and a cheaper
+ * INCR — then Supabase (queryable, backed up, and free at this scale), then the bounded in-memory map.
+ * `DEVREADY_STORE=upstash|supabase|memory` pins one, which is what the tests and any migration use.
+ */
+export function getStoreConfig() {
+  const forced = (process.env.DEVREADY_STORE || '').trim().toLowerCase();
+  if (forced !== 'supabase' && forced !== 'memory') {
+    const upstash = getUpstashConfig();
+    if (upstash) return { kind: 'upstash', upstash };
+  }
+  if (forced !== 'upstash' && forced !== 'memory') {
+    const supabase = getSupabaseConfig();
+    if (supabase) return { kind: 'supabase', supabase };
+  }
+  return { kind: 'memory' };
+}
+
+/** Which backends survive a cold start. Callers offer short links only on these. */
+const DURABLE_BACKENDS = new Set(['upstash', 'supabase']);
+export function isDurableBackend(backend) {
+  return DURABLE_BACKENDS.has(String(backend || ''));
+}
+
+async function supabaseFetch(cfg, path, init = {}) {
+  let lastErr = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), SUPABASE_TIMEOUT_MS);
+    try {
+      const res = await fetch(`${cfg.url}${path}`, {
+        ...init,
+        headers: {
+          apikey: cfg.key,
+          Authorization: `Bearer ${cfg.key}`,
+          Accept: 'application/json',
+          ...(init.headers || {})
+        },
+        signal: controller.signal
+      });
+      clearTimeout(timer);
+      if (res.status >= 500 && attempt === 0) {
+        lastErr = new Error(`Supabase HTTP ${res.status}`);
+        continue;
+      }
+      return res;
+    } catch (err) {
+      clearTimeout(timer);
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error('Supabase request failed');
+}
+
+/** PostgREST wants JSON in both directions, always. */
+function supabaseHeaders(extra = {}) {
+  return { 'Content-Type': 'application/json', ...extra };
+}
+
+/** A PostgREST error body explains a misconfigured table far better than a status code does. */
+async function supabaseErrorText(res) {
+  try {
+    const text = typeof res.text === 'function' ? await res.text() : '';
+    const parsed = text ? JSON.parse(text) : null;
+    const message = parsed?.message || parsed?.error || text;
+    return `HTTP ${res.status}${message ? `: ${String(message).slice(0, 180)}` : ''}`;
+  } catch {
+    return `HTTP ${res.status}`;
+  }
+}
+
+function isRowExpired(row) {
+  if (!row || typeof row !== 'object') return false;
+  const raw = row.expires_at ?? row.expiresAt;
+  if (!raw) return false;
+  const at = Date.parse(String(raw));
+  return Number.isFinite(at) && at <= Date.now();
+}
+
+/** PostgREST wraps a scalar-returning RPC in a row; accept the shapes it actually produces. */
+function readRpcCount(json) {
+  const first = Array.isArray(json) ? json[0] : json;
+  if (typeof first === 'number') return Number.isFinite(first) ? first : null;
+  if (typeof first === 'string') return Number.isFinite(Number(first)) ? Number(first) : null;
+  if (first && typeof first === 'object') {
+    for (const value of Object.values(first)) {
+      const n = Number(value);
+      if (Number.isFinite(n)) return n;
+    }
+  }
+  return null;
+}
+
+async function supabaseIncr(cfg, key, ttlSec, delta) {
+  const res = await supabaseFetch(cfg, `/rpc/${encodeURIComponent(cfg.rpc)}`, {
+    method: 'POST',
+    headers: supabaseHeaders({ Prefer: 'return=representation' }),
+    body: JSON.stringify({ p_key: key, p_ttl: Math.max(1, Math.floor(ttlSec)), p_delta: delta })
+  });
+  if (!res.ok) throw new Error(await supabaseErrorText(res));
+  const count = readRpcCount(await res.json());
+  if (count === null) throw new Error('Supabase RPC returned no counter');
+  return count;
+}
+
 function pruneMemoryKv() {
   const now = Date.now();
   for (const [k, v] of memoryKv.entries()) {
@@ -255,23 +403,54 @@ async function upstashFetch(cfg, path, init = {}) {
   throw lastErr || new Error('Upstash request failed');
 }
 
+/** PostgREST hands back a jsonb column parsed, a text column as a string. Accept both. */
+function supabaseRowValue(row) {
+  const raw = row ? row.value : undefined;
+  if (typeof raw === 'string') {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  return raw === undefined ? null : raw;
+}
+
 export async function kvSetJson(key, value, ttlSec, route = '/api') {
   const serialized = JSON.stringify(value);
-  const cfg = getUpstashConfig();
+  const store = getStoreConfig();
+  const ttl = Math.max(60, Math.floor(ttlSec));
 
-  if (cfg) {
+  if (store.kind === 'upstash') {
     try {
-      const res = await upstashFetch(cfg, `/set/${encodeURIComponent(key)}?EX=${Math.max(60, Math.floor(ttlSec))}`, {
+      const res = await upstashFetch(store.upstash, `/set/${encodeURIComponent(key)}?EX=${ttl}`, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain' },
         body: serialized
       });
       if (res.ok) {
-        return { backend: 'upstash', degraded: false };
+        return { backend: 'upstash', durable: true, degraded: false };
       }
       throw new Error(`Upstash SET returned ${res.status}`);
     } catch (err) {
       logEvent('warn', route, 'storage_fallback_write', {
+        backend: 'upstash',
+        reason: err instanceof Error ? err.message : 'unknown'
+      });
+    }
+  } else if (store.kind === 'supabase') {
+    const cfg = store.supabase;
+    try {
+      const res = await supabaseFetch(cfg, `/${cfg.table}?on_conflict=key`, {
+        method: 'POST',
+        headers: supabaseHeaders({ Prefer: 'resolution=merge-duplicates,return=minimal' }),
+        body: JSON.stringify([{ key, value, expires_at: new Date(Date.now() + ttl * 1000).toISOString() }])
+      });
+      if (!res.ok) throw new Error(await supabaseErrorText(res));
+      return { backend: 'supabase', durable: true, degraded: false };
+    } catch (err) {
+      logEvent('warn', route, 'storage_fallback_write', {
+        backend: 'supabase',
         reason: err instanceof Error ? err.message : 'unknown'
       });
     }
@@ -279,61 +458,121 @@ export async function kvSetJson(key, value, ttlSec, route = '/api') {
 
   pruneMemoryKv();
   memoryKv.set(key, { value: serialized, expiresAt: Date.now() + ttlSec * 1000 });
-  return { backend: 'memory', degraded: Boolean(cfg) };
+  return { backend: 'memory', durable: false, degraded: store.kind !== 'memory' };
 }
 
 export async function kvGetJson(key, route = '/api') {
-  const cfg = getUpstashConfig();
+  const store = getStoreConfig();
 
-  if (cfg) {
+  if (store.kind === 'upstash') {
     try {
-      const res = await upstashFetch(cfg, `/get/${encodeURIComponent(key)}`);
+      const res = await upstashFetch(store.upstash, `/get/${encodeURIComponent(key)}`);
       if (res.ok) {
         const j = await res.json();
         if (typeof j?.result === 'string') {
-          return { value: JSON.parse(j.result), backend: 'upstash', degraded: false };
+          return { value: JSON.parse(j.result), backend: 'upstash', durable: true, degraded: false };
         }
-        return { value: null, backend: 'upstash', degraded: false };
+        return { value: null, backend: 'upstash', durable: true, degraded: false };
       }
       throw new Error(`Upstash GET returned ${res.status}`);
     } catch (err) {
       logEvent('warn', route, 'storage_fallback_read', {
+        backend: 'upstash',
+        reason: err instanceof Error ? err.message : 'unknown'
+      });
+    }
+  } else if (store.kind === 'supabase') {
+    const cfg = store.supabase;
+    try {
+      const res = await supabaseFetch(
+        cfg,
+        `/${cfg.table}?select=value,expires_at&key=eq.${encodeURIComponent(key)}&limit=1`
+      );
+      if (!res.ok) throw new Error(await supabaseErrorText(res));
+      const rows = await res.json();
+      const hit = Array.isArray(rows) && rows.length ? rows[0] : null;
+      // The row outliving its own expiry is the only cleanup a schedule-less Postgres guarantees, so the
+      // store enforces it, not just the handoff route that wrote it.
+      if (hit && isRowExpired(hit)) {
+        supabaseFetch(cfg, `/${cfg.table}?key=eq.${encodeURIComponent(key)}`, { method: 'DELETE' }).catch(() => {});
+        return { value: null, backend: 'supabase', durable: true, degraded: false };
+      }
+      return { value: hit ? supabaseRowValue(hit) : null, backend: 'supabase', durable: true, degraded: false };
+    } catch (err) {
+      logEvent('warn', route, 'storage_fallback_read', {
+        backend: 'supabase',
         reason: err instanceof Error ? err.message : 'unknown'
       });
     }
   }
 
+  const degraded = store.kind !== 'memory';
   const entry = memoryKv.get(key);
-  if (!entry) return { value: null, backend: 'memory', degraded: Boolean(cfg) };
+  if (!entry) return { value: null, backend: 'memory', durable: false, degraded };
   if (entry.expiresAt <= Date.now()) {
     memoryKv.delete(key);
-    return { value: null, backend: 'memory', degraded: Boolean(cfg) };
+    return { value: null, backend: 'memory', durable: false, degraded };
   }
-  return { value: JSON.parse(entry.value), backend: 'memory', degraded: Boolean(cfg) };
+  return { value: JSON.parse(entry.value), backend: 'memory', durable: false, degraded };
 }
 
 export async function kvDelete(key, route = '/api') {
-  const cfg = getUpstashConfig();
-  let deletedFromUpstash = false;
+  const store = getStoreConfig();
+  let deletedFromRemote = false;
 
-  if (cfg) {
+  if (store.kind === 'upstash') {
     try {
-      const res = await upstashFetch(cfg, `/del/${encodeURIComponent(key)}`, { method: 'POST' });
-      if (res.ok) deletedFromUpstash = true;
+      const res = await upstashFetch(store.upstash, `/del/${encodeURIComponent(key)}`, { method: 'POST' });
+      if (res.ok) deletedFromRemote = true;
     } catch (err) {
       logEvent('warn', route, 'storage_fallback_delete', {
+        backend: 'upstash',
+        reason: err instanceof Error ? err.message : 'unknown'
+      });
+    }
+  } else if (store.kind === 'supabase') {
+    const cfg = store.supabase;
+    try {
+      const res = await supabaseFetch(cfg, `/${cfg.table}?key=eq.${encodeURIComponent(key)}`, { method: 'DELETE' });
+      if (res.ok) deletedFromRemote = true;
+    } catch (err) {
+      logEvent('warn', route, 'storage_fallback_delete', {
+        backend: 'supabase',
         reason: err instanceof Error ? err.message : 'unknown'
       });
     }
   }
 
   const deletedFromMem = memoryKv.delete(key);
-  return { deleted: deletedFromUpstash || deletedFromMem };
+  return { deleted: deletedFromRemote || deletedFromMem };
 }
 
+/** Which backend the API is actually talking to, checked the way the health route wants it. */
 export async function kvPing() {
-  const cfg = getUpstashConfig();
+  const store = getStoreConfig();
   const startedAt = Date.now();
+  if (store.kind === 'supabase') {
+    const cfg = store.supabase;
+    try {
+      const res = await supabaseFetch(cfg, `/${cfg.table}?select=key&limit=1`, { headers: supabaseHeaders() });
+      const latencyMs = Date.now() - startedAt;
+      if (res.ok) return { configured: true, backend: 'supabase', ok: true, latencyMs };
+      const detail = await supabaseErrorText(res);
+      // A 4xx here is almost always the schema step being skipped, so say which file to run.
+      const hint = res.status === 404 || res.status === 400 ? ' — run web/supabase/schema.sql in the project' : '';
+      return { configured: true, backend: 'supabase', ok: false, latencyMs, error: `${detail}${hint}` };
+    } catch (err) {
+      return {
+        configured: true,
+        backend: 'supabase',
+        ok: false,
+        latencyMs: Date.now() - startedAt,
+        error: err instanceof Error ? err.message : 'Ping failed'
+      };
+    }
+  }
+
+  const cfg = store.kind === 'upstash' ? store.upstash : null;
   if (!cfg) {
     pruneMemoryKv();
     return {
@@ -375,9 +614,25 @@ async function evalWindowLimit(scope, ipHash, limit, windowSec) {
   const retryAfterSec = Math.max(1, resetAtSec - Math.floor(Date.now() / 1000));
   const rlKey = `devready:rl:${scope}:${ipHash}:${bucket}`;
 
-  const cfg = getUpstashConfig();
+  const store = getStoreConfig();
   let count = 1;
 
+  if (store.kind === 'supabase') {
+    // Counting in Postgres has to go through the RPC: a read-then-write would let two requests both see
+    // the old number and sail past the limit. See devready_incr in web/supabase/schema.sql.
+    try {
+      count = await supabaseIncr(store.supabase, rlKey, windowSec + 5, 1);
+      return { count, limit, remaining: Math.max(0, limit - count), resetAtSec, retryAfterSec };
+    } catch (err) {
+      logEvent('warn', '/api', 'ratelimit_fallback', {
+        reason: err instanceof Error ? err.message : 'unknown'
+      });
+      count = incrementMemoryWindow(rlKey, windowSec);
+      return { count, limit, remaining: Math.max(0, limit - count), resetAtSec, retryAfterSec };
+    }
+  }
+
+  const cfg = store.kind === 'upstash' ? store.upstash : null;
   if (cfg) {
     try {
       const res = await upstashFetch(cfg, `/incr/${encodeURIComponent(rlKey)}`, { method: 'POST' });
@@ -473,12 +728,18 @@ export async function recordMetric(name, delta = 1) {
     expiresAt: Date.now() + TTL_POLICIES.METRICS_SEC * 1000
   });
 
-  const cfg = getUpstashConfig();
-  if (cfg) {
+  const store = getStoreConfig();
+  if (store.kind === 'upstash') {
     try {
-      await upstashFetch(cfg, `/incrby/${encodeURIComponent(`devready:metric:${name}`)}/${delta}`, {
+      await upstashFetch(store.upstash, `/incrby/${encodeURIComponent(`devready:metric:${name}`)}/${delta}`, {
         method: 'POST'
       });
+    } catch {
+      // Metrics are strictly non-fatal
+    }
+  } else if (store.kind === 'supabase') {
+    try {
+      await supabaseIncr(store.supabase, `devready:metric:${name}`, TTL_POLICIES.METRICS_SEC, delta);
     } catch {
       // Metrics are strictly non-fatal
     }
@@ -486,9 +747,38 @@ export async function recordMetric(name, delta = 1) {
 }
 
 export async function readMetrics() {
-  const cfg = getUpstashConfig();
+  const store = getStoreConfig();
   const metrics = {};
 
+  if (store.kind === 'supabase') {
+    // One query for all counters, rather than one RPC each.
+    try {
+      const cfg = store.supabase;
+      const res = await supabaseFetch(
+        cfg,
+        `/${cfg.table}?select=key,value&key=like.${encodeURIComponent('devready:metric:*')}`,
+        { headers: supabaseHeaders() }
+      );
+      if (!res.ok) throw new Error(await supabaseErrorText(res));
+      const rows = await res.json();
+      for (const name of METRIC_NAMES) metrics[name] = 0;
+      for (const row of Array.isArray(rows) ? rows : []) {
+        const name = String(row.key || '').replace('devready:metric:', '');
+        if (!METRIC_NAMES.includes(name)) continue;
+        const value = row.value;
+        metrics[name] = Number(typeof value === 'object' && value ? value.n : value) || 0;
+      }
+      return metrics;
+    } catch (err) {
+      logEvent('warn', '/api/health', 'metrics_read_fallback', {
+        reason: err instanceof Error ? err.message : 'unknown'
+      });
+      for (const name of METRIC_NAMES) metrics[name] = memoryCounters.get(`metric:${name}`)?.count || 0;
+      return metrics;
+    }
+  }
+
+  const cfg = store.kind === 'upstash' ? store.upstash : null;
   if (cfg) {
     await Promise.all(
       METRIC_NAMES.map(async name => {

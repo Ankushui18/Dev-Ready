@@ -2518,6 +2518,236 @@ try {
     }
   );
 
+  await runTest(
+    'Supabase store: one table and one function behind handoffs, sync, the rate limiter and metrics',
+    async () => {
+      const runtime = runtimeMod;
+      const tf = await import(pathToFileURL(path.join(OUT_DIR, 'lib/transfer.js')).href);
+      runtime.__resetRuntimeForTests();
+
+      const ENV_KEYS = ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'DEVREADY_STORE', 'DEVREADY_SILENT_LOGS'];
+      const prevEnv = ENV_KEYS.map(k => [k, process.env[k]]);
+      const prevFetch = globalThis.fetch;
+      const prevWindow = globalThis.window;
+      const rows = new Map();
+      const seen = [];
+      let cloudReply = null;
+      let broken = null;
+      const jsonRes = (body, status) => ({
+        ok: status < 400,
+        status,
+        json: async () => body,
+        text: async () => (body === null ? '' : JSON.stringify(body))
+      });
+
+      // A small PostgREST over a Map, covering exactly the query shapes the store issues.
+      globalThis.fetch = async (rawUrl, init = {}) => {
+        const href = String(rawUrl);
+        if (broken) return jsonRes({ code: broken.code, message: broken.message }, broken.status);
+        if (!/^https?:/i.test(href)) {
+          seen.push({ path: href, method: init.method || 'GET' });
+          return cloudReply ? jsonRes(cloudReply, 200) : jsonRes({ error: 'nope' }, 500);
+        }
+        const url = new URL(href);
+        const path = url.pathname.replace(/^.*\/rest\/v1/, '');
+        const q = url.searchParams;
+        seen.push({ path: path + url.search, method: init.method || 'GET', headers: init.headers, body: init.body });
+        if (path.startsWith('/rpc/')) {
+          const { p_key, p_ttl, p_delta } = JSON.parse(init.body);
+          const hit = rows.get(p_key);
+          const live = hit && Date.parse(hit.expires_at) > Date.now();
+          const next = (live ? Number(hit.value?.n) || 0 : 0) + p_delta;
+          rows.set(p_key, {
+            key: p_key,
+            value: { n: next },
+            expires_at: new Date(Date.now() + Math.max(1, p_ttl) * 1000).toISOString()
+          });
+          return jsonRes([{ n: next }], 200);
+        }
+        if (path === '/devready_kv' && (init.method === 'POST' || init.method === 'PATCH')) {
+          for (const row of JSON.parse(init.body)) rows.set(row.key, { ...rows.get(row.key), ...row });
+          return jsonRes(null, 201);
+        }
+        if (path === '/devready_kv' && init.method === 'DELETE') {
+          const key = q.get('key')?.replace(/^eq\./, '');
+          const existed = rows.delete(decodeURIComponent(key || ''));
+          return jsonRes(existed ? [{ key }] : [], 200);
+        }
+        if (path === '/devready_kv') {
+          const filter = q.get('key');
+          if (!filter) return jsonRes([...rows.values()].slice(0, Number(q.get('limit') || 1)), 200);
+          if (filter.startsWith('like.')) {
+            const prefix = decodeURIComponent(filter.slice(5)).replace(/\*$/, '');
+            return jsonRes(
+              [...rows.values()].filter(r => r.key.startsWith(prefix)).map(r => ({ key: r.key, value: r.value })),
+              200
+            );
+          }
+          const hit = rows.get(decodeURIComponent(filter.replace(/^eq\./, '')));
+          return jsonRes(hit ? [hit] : [], 200);
+        }
+        return jsonRes({ code: 'PGRST205', message: `Could not find the relation "${path}"` }, 404);
+      };
+
+      for (const [k, v] of prevEnv) if (v === undefined) delete process.env[k];
+      process.env.SUPABASE_URL = 'https://proj-xyz.supabase.co';
+      process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-role-secret-abcdef';
+      process.env.DEVREADY_SILENT_LOGS = '1';
+
+      try {
+        // --- 1. selection: Supabase is picked up from its own env vars, and counts as durable ---------
+        assert.equal(runtime.getStoreConfig().kind, 'supabase', 'SUPABASE_URL + a key must select the store');
+        assert.equal(runtime.getSupabaseConfig().url, 'https://proj-xyz.supabase.co/rest/v1', 'the REST path is appended for you');
+        assert.equal(runtime.getStoreConfig().supabase.table, 'devready_kv');
+        assert.ok(runtime.isDurableBackend('supabase') && runtime.isDurableBackend('upstash'));
+        assert.equal(runtime.isDurableBackend('memory'), false);
+        assert.equal(runtime.isDurableBackend(undefined), false);
+
+        // --- 2. a handoff record round-trips through the table ---------------------------------------
+        const key = 'devready:handoff:ab12CD';
+        const written = await runtime.kvSetJson(key, { name: 'Checkout', bundle: 'gibberish==' }, 7 * 24 * 3600, '/api/handoff');
+        assert.deepEqual(written, { backend: 'supabase', durable: true, degraded: false });
+        assert.equal(JSON.stringify([...rows.keys()]), JSON.stringify([key]), 'one upsert, keyed by key');
+        const stored = rows.get(key);
+        assert.ok(Date.parse(stored.expires_at) - Date.now() > 6.9 * 24 * 3600 * 1000, 'ttl becomes an expires_at column');
+        const read = await runtime.kvGetJson(key, '/api/handoff');
+        assert.deepEqual(read.value, { name: 'Checkout', bundle: 'gibberish==' }, 'a record comes back exactly as sent');
+        assert.equal(read.backend, 'supabase');
+        assert.equal(read.durable, true);
+        assert.equal((await runtime.kvGetJson('devready:handoff:missing', '/api/handoff')).value, null, 'a miss is a miss, not an error');
+
+        // --- 3. expiry is enforced on read, because nothing sweeps the table ---------------------------
+        rows.set(key, { ...rows.get(key), expires_at: new Date(Date.now() - 1000).toISOString() });
+        const stale = await runtime.kvGetJson(key, '/api/handoff');
+        assert.equal(stale.value, null, 'an expired row must never be served');
+        await new Promise(r => setTimeout(r, 20));
+        assert.equal(rows.has(key), false, 'and reading it must clean it up');
+
+        // --- 4. delete + ping -------------------------------------------------------------------------
+        await runtime.kvSetJson('devready:sync:room1', { comments: [] }, 3600, '/api/sync');
+        assert.equal((await runtime.kvDelete('devready:sync:room1', '/api/sync')).deleted, true);
+        assert.equal(rows.has('devready:sync:room1'), false);
+        const ping = await runtime.kvPing();
+        assert.deepEqual({ backend: ping.backend, ok: ping.ok, configured: ping.configured }, { backend: 'supabase', ok: true, configured: true });
+
+        // --- 5. the rate limiter goes through the atomic RPC, not a read-then-write -------------------
+        const mkReq = ip => ({ method: 'POST', headers: { 'x-forwarded-for': ip } });
+        const mkRes = () => { const h = {}; return { setHeader: (k, v) => { h[k.toLowerCase()] = v; }, headers: h }; };
+        const rlRes = mkRes();
+        const first = await runtime.checkRateLimit(mkReq('8.8.8.8'), rlRes, 'handoff:POST', { limit: 2, windowSec: 60 });
+        const second = await runtime.checkRateLimit(mkReq('8.8.8.8'), mkRes(), 'handoff:POST', { limit: 2, windowSec: 60 });
+        const third = await runtime.checkRateLimit(mkReq('8.8.8.8'), mkRes(), 'handoff:POST', { limit: 2, windowSec: 60 });
+        assert.ok(first.allowed && second.allowed, 'the first two requests fit inside the window');
+        assert.equal(third.allowed, false, 'the third must be refused, so the counter has to be atomic');
+        assert.ok(Number(rlRes.headers['x-ratelimit-remaining']) >= 0);
+        const counterRow = [...rows.values()].find(r => r.key.startsWith('devready:rl:handoff:POST:'));
+        assert.ok(counterRow, 'the window lives in the store, not only in this instance');
+        assert.equal(counterRow.value.n, 3);
+
+        // --- 6. metrics aggregate in one query ---------------------------------------------------------
+        await runtime.recordMetric('handoffs_created', 1);
+        await runtime.recordMetric('handoffs_created', 1);
+        await runtime.recordMetric('handoffs_viewed', 5);
+        const metrics = await runtime.readMetrics();
+        assert.equal(metrics.handoffs_created, 2, 'counters must survive the process that wrote them');
+        assert.equal(metrics.handoffs_viewed, 5);
+        assert.equal(metrics.errors, 0);
+        assert.equal(
+          seen.filter(c => c.path.includes('like.devready')).length,
+          1,
+          'one read for all counters — not one RPC per metric'
+        );
+
+        // --- 7. the route itself reports the store, so the client can trust it ------------------------
+        const created = makeMockRes();
+        await handoffHandler(
+          {
+            method: 'POST',
+            query: {},
+            headers: { 'x-forwarded-for': '10.9.9.9', 'content-type': 'application/json' },
+            body: { v: 1, enc: true, name: 'Checkout', iv: 'iviv', ct: 'ciphertext', permissions: { ttlDays: 7 } }
+          },
+          created
+        );
+        assert.equal(created.result().statusCode, 201);
+        assert.equal(created.result().body.backend, 'supabase');
+        assert.equal(created.result().body.durable, true, 'the plugin and the share modal both switch on this');
+        const handoffId = created.result().body.id;
+        const readBack = makeMockRes();
+        await handoffHandler({ method: 'GET', query: { id: handoffId }, headers: { 'x-forwarded-for': '10.9.9.10' } }, readBack);
+        assert.equal(readBack.result().statusCode, 200);
+        assert.equal(readBack.result().body.name, 'Checkout', 'the record must come back out of Postgres intact');
+        assert.equal(readBack.result().body.revokeHash, undefined, 'a reader never sees the owner token');
+        const audit = makeMockRes();
+        await handoffHandler(
+          {
+            method: 'GET',
+            query: { id: handoffId, audit: '1', token: created.result().body.revokeToken },
+            headers: { 'x-forwarded-for': '10.9.9.11' }
+          },
+          audit
+        );
+        assert.equal(audit.result().statusCode, 200);
+        assert.equal(audit.result().body.backend, 'supabase', 'the owner view says where the row lives');
+        assert.equal(audit.result().body.durable, true);
+        assert.ok(audit.result().body.viewCount >= 1);
+
+        // --- 8. the studio offers a short link for ANY durable store, and only for those --------------
+        globalThis.window = { location: { origin: 'https://devready.example.app' } };
+        cloudReply = { id: 'sbLink1', backend: 'supabase', durable: true, ttlDays: 7, revokeToken: 'rt' };
+        const dm = await import(pathToFileURL(path.join(OUT_DIR, 'data/demoScreens.js')).href);
+        const supaLink = await tf.createEncryptedShareLink(structuredClone(dm.DEMO_SCREENS[1]), { ttlDays: 7 });
+        assert.ok(supaLink.url.includes('/?s=sbLink1'), `expected the short cloud link, got ${supaLink.url}`);
+        assert.equal(supaLink.backend, 'supabase');
+        assert.equal(supaLink.durable, true);
+        cloudReply = { id: 'memLink1', backend: 'memory', durable: false, ttlDays: 7, revokeToken: 'rt' };
+        const memoryLink = await tf.createEncryptedShareLink(structuredClone(dm.DEMO_SCREENS[1]), { ttlDays: 7 });
+        assert.ok(memoryLink.url.includes('#b='), 'a link that dies with the instance must not be sold as durable');
+        assert.equal(memoryLink.durable, false);
+
+        // --- 9. a missing table degrades instead of failing, and says what to run ---------------------
+        broken = { status: 404, code: 'PGRST205', message: 'Could not find the relation "public.devready_kv"' };
+        const degraded = await runtime.kvSetJson('devready:handoff:zz', { a: 1 }, 3600, '/api/handoff');
+        assert.equal(degraded.backend, 'memory', 'writes must keep working while the schema is missing');
+        assert.equal(degraded.degraded, true);
+        assert.equal((await runtime.kvGetJson('devready:handoff:zz', '/api/handoff')).value.a, 1, 'and the read must see the fallback copy');
+        const brokenPing = await runtime.kvPing();
+        assert.equal(brokenPing.ok, false);
+        assert.match(brokenPing.error, /schema\.sql/, 'the health route must name the file to run');
+        broken = null;
+
+        // --- 10. precedence & pinning -----------------------------------------------------------------
+        process.env.UPSTASH_REDIS_REST_URL = 'https://upstash.example.com';
+        process.env.UPSTASH_REDIS_REST_TOKEN = 'upstash-token-secret';
+        assert.equal(runtime.getStoreConfig().kind, 'upstash', 'Upstash wins when both are configured (native TTL, cheaper INCR)');
+        process.env.DEVREADY_STORE = 'supabase';
+        assert.equal(runtime.getStoreConfig().kind, 'supabase', 'DEVREADY_STORE pins one');
+        process.env.DEVREADY_STORE = 'memory';
+        assert.equal(runtime.getStoreConfig().kind, 'memory');
+        assert.equal((await runtime.kvPing()).backend, 'memory');
+        process.env.DEVREADY_STORE = 'supabase';
+
+        // --- 11. the service key never leaves the server except as an Authorization header ------------
+        const authed = seen.filter(c => c.headers && (c.headers.apikey || c.headers.Authorization));
+        assert.ok(authed.length > 0, 'Supabase calls must carry the key');
+        for (const call of authed) {
+          assert.equal(call.headers.Authorization, 'Bearer service-role-secret-abcdef');
+          assert.ok(!String(call.body || '').includes('service-role-secret-abcdef'), 'the key must not be in a payload');
+        }
+        const logged = JSON.stringify(rows) + JSON.stringify([...seen.map(c => c.path)]);
+        assert.ok(!logged.includes('service-role-secret-abcdef'), 'keys must not reach stored rows or request paths');
+      } finally {
+        globalThis.fetch = prevFetch;
+        globalThis.window = prevWindow;
+        for (const [k, v] of prevEnv) {
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
+        runtime.__resetRuntimeForTests();
+      }
+    }
+  );
+
   const failed = results.filter(r => !r.ok);
   console.log(`\nSummary: ${results.length - failed.length}/${results.length} regression suites passed.\n`);
   if (failed.length > 0) process.exitCode = 1;

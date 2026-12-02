@@ -42,6 +42,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotif
   const [shareUrl, setShareUrl] = useState<string | null>(null);
   const [meta, setMeta] = useState<{
     backend: string;
+    durable?: boolean;
     ttlDays: number;
     encrypted: boolean;
     strippedScreenshot?: boolean;
@@ -84,6 +85,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotif
       setShareUrl(res.url);
       setMeta({
         backend: res.backend,
+        durable: res.durable,
         ttlDays: res.ttlDays,
         encrypted: res.encrypted,
         strippedScreenshot: res.strippedScreenshot
@@ -219,8 +221,8 @@ export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotif
               <div className="fig-access-sub">
                 {meta?.backend === 'hash'
                   ? 'Permanent portable link · Full inspection & codegen · No login needed'
-                  : meta?.backend === 'upstash'
-                    ? `Can inspect & copy code · ${meta.ttlDays}d · E2E encrypted`
+                  : meta?.backend === 'upstash' || meta?.backend === 'supabase' || meta?.durable
+                    ? `Can inspect & copy code · ${meta.ttlDays}d · E2E encrypted · survives restarts`
                     : 'Opens full interactive inspection, redlines & codegen in any browser'}
               </div>
             </div>

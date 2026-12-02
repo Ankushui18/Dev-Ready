@@ -72,8 +72,9 @@ through where a browser would still understand it and dropped where a generated 
 
 | Mode | How it works | Cost |
 |---|---|---|
-| **1-Click Encrypted Link** | Companion plugin (`web/figma-bridge-plugin/`) compresses + **AES-256-GCM encrypts** the frame locally, uploads ciphertext to Vercel `/api/handoff` (7-day TTL via Upstash Redis Free Tier), and opens `https://your-app.vercel.app/?s=<id>#k=<key>` directly. Server never sees the key (`#k=`). | **$0 / month** |
+| **1-Click Encrypted Link** | Companion plugin (`web/figma-bridge-plugin/`) compresses + **AES-256-GCM encrypts** the frame locally, uploads ciphertext to Vercel `/api/handoff` (7-day TTL in Supabase/Postgres or Upstash Redis — both free at this scale, see *Deploy to Vercel* below), and opens `https://your-app.vercel.app/?s=<id>#k=<key>` directly. Server never sees the key (`#k=`). | **$0 / month** |
 | **Offline Clipboard Bridge** | Click **Copy for Web** → opens Web Studio → press `Ctrl+V` / `Cmd+V`. Works with zero server and unlimited size. | **$0 forever** |
+| **Durable store** | `/api/handoff`, team sync, MCP tokens and the rate limiter share one key→JSON store: Supabase/Postgres (`SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY`, schema in [`web/supabase/schema.sql`](supabase/schema.sql)) or Upstash Redis. Nothing works only with it — without one the store is per-instance memory and share links fall back to portable `#b=` URLs. | **$0 / month** |
 | **Portable `.html` / `.devready.json`** | Export a self-contained interactive `.html` inspect file or `.devready.json` bundle to share on Slack/Drive. | **$0 forever** |
 
 **What travels.** A share code (`DEVREADY1:…`) and a portable `#b=` link carry the inspectable screen —
@@ -87,7 +88,8 @@ The bridge plugin applies the same rule to its own two transfers (`leanScreen()`
 `web/figma-bridge-plugin/ui.html`): **Copy for Web** and the portable `#b=` link drop
 `screenshotDataUrl`, `rootSnapshot` and `assets`, so three artboards travel as ~14 kB of text instead of
 ~1.1 MB of it. A **long code is a broken code** — a clipboard write that big is what made a paste look like
-it had done nothing. `?s=<id>#k=<key>` is the only short link and needs Upstash (see below); past 8 kB of
+it had done nothing. `?s=<id>#k=<key>` is the only short link and needs a durable store — Supabase or
+Upstash (see below); past 8 kB of
 hash the plugin prefers that short link over a long portable one and says so in its status line.
 
 **Icons are indexed, not copied.** A 24×24 icon used 60 times used to put its SVG markup on the wire 60
@@ -121,9 +123,23 @@ Open `http://localhost:5173`. Both the Web Studio and local `/api/handoff` encry
 1. Import this GitHub repository in [Vercel](https://vercel.com/new).
 2. Set **Root Directory** to **`web`**.
 3. Click **Deploy** (Vite + `/api/handoff` serverless function auto-configure via `web/vercel.json`).
-4. *(Optional — for persistent 7-day 1-click cloud links across devices)*: Add free [Upstash Redis](https://upstash.com/) env vars in Vercel Project Settings:
-   - `UPSTASH_REDIS_REST_URL`
-   - `UPSTASH_REDIS_REST_TOKEN`
+4. *(Optional — for persistent 7-day 1-click cloud links across devices)*: give `/api/handoff` a durable
+   store, then every share link is short (`?s=<id>#k=<key>`, ~120 characters) instead of a self-contained
+   portable `#b=` link that carries the whole screen in the URL. Two backends, one of them is enough; add
+   the vars in Vercel → Project Settings → Environment Variables, then redeploy:
+
+   | Backend | Env vars | Notes |
+   | --- | --- | --- |
+   | **Supabase / Postgres** | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Run [`web/supabase/schema.sql`](supabase/schema.sql) once (one table + one function). Rows are plain SQL: queryable, backuppable, expiring on your own schedule. Optional: `SUPABASE_KV_TABLE`, `SUPABASE_KV_RPC`. |
+   | **Upstash Redis** | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | Zero setup (also accepts Vercel's `KV_REST_API_URL` / `KV_REST_API_TOKEN`). Native TTL and `INCR`. |
+
+   When both are set, Upstash wins (native TTL, cheaper `INCR`); `DEVREADY_STORE=supabase|upstash|memory`
+   pins one explicitly. `GET /api/health` reports which store answered (`backend`, `ok`), and
+   `/api/handoff` answers `durable: true` only when the row outlives the request — which is exactly what
+   the app and the bridge plugin use to decide between a short link and a portable one. With neither
+   configured the store is a per-instance in-memory map: links work until the next cold start, so the
+   portable link is offered instead. The service-role key is server-only — it never reaches a browser, and
+   RLS is enabled with no policies, so the anon key reads nothing.
 
 ## Companion Figma Bridge Plugin
 

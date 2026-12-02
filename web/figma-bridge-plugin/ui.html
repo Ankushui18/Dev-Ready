@@ -388,7 +388,9 @@ window.onmessage = async (event) => {
             const data = await res.json();
             if (data && data.id) {
               const shortUrl = baseUrl + '/?s=' + encodeURIComponent(data.id) + keyFrag;
-              if (data.backend === 'upstash') {
+              // Any durable store (Upstash Redis, or Supabase/Postgres) can hold a short link. Older
+              // builds only ever said 'upstash', so keep accepting the name as well as the flag.
+              if (data.durable === true || data.backend === 'upstash' || data.backend === 'supabase') {
                 openedUrl = shortUrl;
                 cloudDurable = true;
               } else {
@@ -416,7 +418,7 @@ window.onmessage = async (event) => {
           parent.postMessage({ pluginMessage: { type: 'open-url', url: openedUrl } }, '*');
           const linkNote = openedUrl.indexOf('#b=') >= 0
             ? ' — self-contained link (' + Math.max(1, Math.round(openedUrl.length / 1024)) + ' kB)'
-            : cloudDurable ? ' — short link, kept for 7 days' : ' — short link (this server is not holding handoffs durably)';
+            : cloudDurable ? ' — short link, kept for 7 days' : ' — short link (this server is not holding handoffs durably; add Supabase or Upstash env vars to keep them)';
           setStatus('ok', 'Opened ' + countLabel + ' in DevReady Studio!' + linkNote, {
             openUrl: openedUrl,
             copyText: openedUrl,
