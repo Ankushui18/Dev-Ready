@@ -202,6 +202,15 @@ Open `http://localhost:5173`. Both the Web Studio and local `/api/handoff` encry
    portable link is offered instead. The service-role key is server-only — it never reaches a browser, and
    RLS is enabled with no policies, so the anon key reads nothing.
 
+   **Before this faces real traffic, rotate the two credentials that were created programmatically.** A
+   project made through the API keeps whatever `db_pass` was passed at creation, and the service-role key
+   that was copied into Vercel has been visible in tool output. Neither rotation is available from the
+   connector, so it is two dashboard clicks each: Supabase → Project Settings → Database → *Reset database
+   password* (nothing in this app connects over 5432, so the new value only needs to live in your password
+   manager), then Project Settings → API Keys → *Rotate* the secret key, update `SUPABASE_SERVICE_ROLE_KEY`
+   in Vercel, and redeploy. Until that redeploy lands, the old key is what the running functions use —
+   rotation and the env-var update have to happen in the same sitting.
+
 ## Companion Figma Bridge Plugin
 
 Without touching `devready-plugin/`:
