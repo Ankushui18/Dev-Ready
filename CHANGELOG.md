@@ -5,6 +5,26 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 ## [Unreleased]
 
 ### Added
+- **Multiple people can now work in one workspace, from a short link.** `/api/project` stores a whole
+  imported workspace — screens, layers, tokens, redlines, annotations, generated code — as one row keyed by
+  an 11-character id, and the row carries a revision. A save must name the revision it was based on and
+  matches it in a single Postgres statement (`devready_cas`), so two people writing at once cannot both win:
+  the loser gets `409 {rev, localRev, atomic}` and chooses between *load their version* and *keep mine and
+  save*. Nothing is ever silently rebased. The read link is a capability (no account, no login) and the write
+  link is a different one (`#k=<token>`, held only by the device that created the workspace), so "can look"
+  and "can save" are separate strings. What travels is structure only: the client projects each screen before
+  sending and the server re-applies the same strip list rather than trusting the sender — the 2× PNG backdrop,
+  `previewHtml`, `history[].rootSnapshot` and `assets[].dataUrl` stay where they were made, which is how a
+  400 kB payload becomes a 1,040-byte row that every joiner re-reads cheaply. A 5-minute presence list lives
+  on its own key so "who is here" cannot bump the revision; `GET /api/health`'s `durableCloudStorage` is what
+  the UI uses to promise (or refuse to promise) that the link survives a cold start, and `atomic: false` in a
+  conflict response is the app telling you the store behind it cannot arbitrate. Caps: 24 screens, 20,000
+  nodes, depth 60, 200 kB per vector, 3 MB per workspace, 90-day TTL refreshed on write.
+- **`GET /api/keepalive`, and a `web/vercel.json` cron to call it once a day.** A free-tier Supabase project
+  pauses when nothing touches it and cannot schedule its own cleanup, so one route does both: it pings the
+  store and `DELETE`s rows whose `expires_at` has passed. It requires Vercel's
+  `Authorization: Bearer $CRON_SECRET` whenever that variable is set, and is open only when it is not (which
+  is how local development runs it by hand).
 - **`/api/handoff` can now be backed by Supabase (Postgres/PostgREST), not just Upstash Redis.** A share link is only as short as the store behind it: with no durable store the API answers `durable: false`, and the studio hands out a self-contained `#b=` link that carries the whole screen in the URL. `web/supabase/schema.sql` creates one table (`devready_kv`: key, jsonb value, `expires_at`) and one `security definer` function (`devready_incr`) — no client library, no runtime dependency, just `fetch()`. Setting `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` makes every handoff link ~120 characters, revocable, TTL'd 1–30 days, and queryable SQL. The same store now backs team sync, MCP tokens and the per-IP rate limiter: rate-limit and metric counters go through `devready_incr` because a read-then-write would let two concurrent requests both see the old count, and expired rows are treated as missing on read rather than waiting for a cron sweep. `GET /api/health` reports `backend: 'supabase'` and a 404 there names the schema file to run.
 
 ### Fixed

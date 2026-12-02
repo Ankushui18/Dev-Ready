@@ -60,12 +60,16 @@ import { LeftSidebar } from './components/LeftSidebar';
 import { RightInspector } from './components/RightInspector';
 import type { ImportTab } from './components/TransferModal';
 import { WorkspaceHome } from './components/WorkspaceHome';
+import { useTeamWorkspace } from './lib/useTeamWorkspace';
 
 const TransferModal = lazy(() =>
   import('./components/TransferModal').then(m => ({ default: m.TransferModal }))
 );
 const ShareModal = lazy(() =>
   import('./components/ShareModal').then(m => ({ default: m.ShareModal }))
+);
+const TeamWorkspacePanel = lazy(() =>
+  import('./components/TeamWorkspacePanel').then(m => ({ default: m.TeamWorkspacePanel }))
 );
 const CommandPalette = lazy(() =>
   import('./components/CommandPalette').then(m => ({ default: m.CommandPalette }))
@@ -156,6 +160,7 @@ export const App: React.FC = () => {
   const [syncingFigma, setSyncingFigma] = useState(false);
   const [quickImporting, setQuickImporting] = useState(false);
   const [showShare, setShowShare] = useState(false);
+  const [showTeamWorkspace, setShowTeamWorkspace] = useState(false);
   const [compareHistoryId, setCompareHistoryId] = useState<string | null>(null);
   const [showCompareChanges, setShowCompareChanges] = useState(false);
   const [showVarsTable, setShowVarsTable] = useState(false);
@@ -221,6 +226,10 @@ export const App: React.FC = () => {
   const notify = useCallback((msg: string, onUndo?: () => void) => {
     setToast({ msg, onUndo });
   }, []);
+
+  // Shared team workspace: joining from a ?p= link, debounced pushes, presence, and the conflict hold.
+  // Lives in a hook because those timers have one job nobody else may do — never overwrite a teammate.
+  const team = useTeamWorkspace({ screens, setScreens, notify, workspaceName: activeScreen?.name });
 
   useEffect(() => {
     if (!toast) return;
@@ -367,6 +376,7 @@ export const App: React.FC = () => {
         if (showShortcuts) { setShowShortcuts(false); return; }
         if (showImport) { setShowImport(false); return; }
         if (showShare) { setShowShare(false); return; }
+        if (showTeamWorkspace) { setShowTeamWorkspace(false); return; }
         if (showCompareChanges) { setShowCompareChanges(false); return; }
         if (showVarsTable) { setShowVarsTable(false); return; }
         if (showReadyFeed) { setShowReadyFeed(false); return; }
@@ -384,6 +394,7 @@ export const App: React.FC = () => {
         showShortcuts ||
         showImport ||
         showShare ||
+        showTeamWorkspace ||
         showCompareChanges ||
         showVarsTable ||
         showReadyFeed ||
@@ -1295,6 +1306,27 @@ export const App: React.FC = () => {
             </div>
           )}
 
+          {/* The one always-visible proof of what this browser is syncing — and of a save that is stuck. */}
+          {(team.state.enabled || team.state.conflict) && (
+            <button
+              className={`team-canvas-pill${team.state.conflict ? ' is-conflict' : ''}`}
+              onClick={() => setShowTeamWorkspace(true)}
+              title="Team workspace"
+            >
+              <span className="team-canvas-dot" />
+              <span>
+                {team.state.conflict
+                  ? 'Save blocked · resolve'
+                  : team.state.saving
+                    ? 'Saving…'
+                    : team.state.dirty
+                      ? 'Unsaved changes'
+                      : `Shared · rev ${team.state.rev}`}
+              </span>
+              {team.state.viewers.length > 1 && <span className="team-canvas-count">{team.state.viewers.length}</span>}
+            </button>
+          )}
+
           {/* Mobile / narrow tablet drawer backdrop & quick toggle bar (hidden on desktop > 820px) */}
           {mobileDrawer !== 'none' && (
             <div
@@ -1406,6 +1438,7 @@ export const App: React.FC = () => {
                 onCodeConnectChange={handleCodeConnectChange}
                 onOpenImport={() => openImportModal('figma-url')}
                 onOpenShare={() => setShowShare(true)}
+                onOpenTeamWorkspace={() => setShowTeamWorkspace(true)}
                 onSyncFromFigma={handleSyncFromFigma}
                 syncingFigma={syncingFigma}
                 onOpenCompareChanges={histId => {
@@ -1535,6 +1568,25 @@ export const App: React.FC = () => {
             bundle={activeScreen}
             onClose={() => setShowShare(false)}
             onNotify={notify}
+            onOpenTeamWorkspace={() => setShowTeamWorkspace(true)}
+          />
+        )}
+        {showTeamWorkspace && (
+          <TeamWorkspacePanel
+            state={team.state}
+            editToken={team.settings?.token || ''}
+            author={team.author}
+            onAuthorChange={team.setAuthor}
+            screenCount={(activeView === 'editor' ? editorScreens : screens).length}
+            onClose={() => setShowTeamWorkspace(false)}
+            onCreate={() => void team.create()}
+            onJoin={link => void team.join(link)}
+            onPushNow={() => void team.pushNow()}
+            onPullNow={() => void team.pullNow()}
+            onResolve={choice => void team.resolve(choice)}
+            onDisable={team.unlink}
+            onDelete={() => void team.remove()}
+            onNotify={notify}
           />
         )}
         {showCmdK && (
@@ -1553,6 +1605,7 @@ export const App: React.FC = () => {
             onToggleRulers={() => setShowRulers(v => !v)}
             onOpenImport={() => openImportModal('figma-url')}
             onOpenShare={() => setShowShare(true)}
+            onOpenTeamWorkspace={() => setShowTeamWorkspace(true)}
             onOpenCompareChanges={() => {
               setActiveView('editor');
               setHasVisitedEditor(true);

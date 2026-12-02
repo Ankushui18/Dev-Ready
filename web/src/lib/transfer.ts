@@ -406,6 +406,7 @@ export function validateBundle(raw: unknown): DevReadyBundle {
       obj.source === 'figma-plugin' ||
       obj.source === 'figma-api' ||
       obj.source === 'cloud-link' ||
+      obj.source === 'shared-project' ||
       obj.source === 'demo'
         ? obj.source
         : 'file',

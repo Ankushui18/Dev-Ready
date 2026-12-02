@@ -73,6 +73,56 @@ as $$
   returning (kv.value ->> 'n')::int;
 $$;
 
+-- Compare-and-swap for the shared team workspace (web/api/project.js).
+--
+-- Several people can have the same project open, so "read it, edit it, write it back" would silently
+-- drop whichever write landed second. The revision check therefore has to happen in the same statement as
+-- the write: `where rev = p_expect_rev` matches at most one row, so exactly one writer wins and everyone
+-- else gets the current revision back to merge against. Returns no rows when the revision is stale, which
+-- the route turns into a 409 rather than a clobber.
+create or replace function public.devready_cas(
+  p_key        text,
+  p_expect_rev bigint,
+  p_value      jsonb,
+  p_ttl        integer default 0
+) returns bigint
+language sql
+security definer
+set search_path = public
+as $$
+  insert into public.devready_kv as kv (key, value, expires_at, updated_at)
+  values (
+    p_key,
+    jsonb_build_object('rev', 1, 'value', p_value),
+    now() + make_interval(secs => greatest(coalesce(p_ttl, 0), 1)),
+    now()
+  )
+  on conflict (key) do update
+     set value      = jsonb_build_object('rev', (kv.value ->> 'rev')::bigint + 1, 'value', p_value),
+         expires_at = now() + make_interval(secs => greatest(coalesce(p_ttl, 0), 1)),
+         updated_at = now()
+   where coalesce((kv.value ->> 'rev')::bigint, 0) = p_expect_rev
+  returning (kv.value ->> 'rev')::bigint;
+$$;
+
+revoke execute on function public.devready_cas(text, bigint, jsonb, integer) from public, anon, authenticated;
+grant execute on function public.devready_cas(text, bigint, jsonb, integer) to service_role;
+
+-- Reading the current revision without pulling the payload: the route needs it to answer a stale write
+-- with "the server is at rev N", and a project payload can be hundreds of kB.
+create or replace function public.devready_rev(
+  p_key text
+) returns bigint
+language sql
+security definer
+set search_path = public
+as $$
+  select coalesce((value ->> 'rev')::bigint, 0) from public.devready_kv where key = p_key;
+$$;
+
+revoke execute on function public.devready_rev(text) from public, anon, authenticated;
+grant execute on function public.devready_rev(text) to service_role;
+
 -- Handoff rows carry their own expires_at and the API treats an expired row as missing on read, so
 -- nothing is ever served late. This keeps the table from filling up with rows nobody reads any more.
 -- Optional: enable pg_cron (Project Settings → Database → extensions) and schedule the sweep.
@@ -81,4 +131,7 @@ $$;
 --   select cron.schedule('devready-kv-sweep', '17 4 * * *',
 --     $$delete from public.devready_kv where expires_at < now()$$);
 --
--- Without it, expired rows are deleted lazily on read and the table just grows a little.
+-- Without it, expired rows are deleted lazily on read and the table just grows a little. The studio can
+-- also sweep from the outside: the daily Vercel cron on /api/keepalive issues
+-- DELETE /rest/v1/devready_kv?expires_at=lt.<now>, which needs no extension at all (and pings the
+-- database, which keeps a free-tier project from being paused for inactivity).

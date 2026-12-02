@@ -7,7 +7,8 @@
  *   3. OAuth Security & Token Lifecycle (/api/figma-auth + figmaAuth.ts)
  *   4. Share-Link Permissions, Access Auditing & Rate Limiting (/api/handoff)
  *   5. Production Observability (/api/health + structured log redaction + metrics)
- *   6. Full Import / Export / Codegen / A11y / Lint / Diff / CSS / SSR Regression
+ *   6. Shared Team Workspace (/api/project + the client/server projection pin)
+ *   7. Full Import / Export / Codegen / A11y / Lint / Diff / CSS / SSR Regression
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -85,6 +86,7 @@ try {
       path.join(WEB_DIR, 'src/lib/measure.ts'),
       path.join(WEB_DIR, 'src/lib/tokenPack.ts'),
       path.join(WEB_DIR, 'src/lib/pageLayout.ts'),
+      path.join(WEB_DIR, 'src/lib/sharedProject.ts'),
       path.join(WEB_DIR, 'src/lib/handoff.ts'),
       path.join(WEB_DIR, 'src/components/ComponentPlaygroundModal.tsx'),
       path.join(WEB_DIR, 'src/components/TrustSecurityModal.tsx'),
@@ -93,6 +95,7 @@ try {
       path.join(WEB_DIR, 'src/components/InspectCanvas.tsx'),
       path.join(WEB_DIR, 'src/components/RightInspector.tsx'),
       path.join(WEB_DIR, 'src/components/ShareModal.tsx'),
+      path.join(WEB_DIR, 'src/components/TeamWorkspacePanel.tsx'),
       path.join(WEB_DIR, 'src/components/TransferModal.tsx')
     ],
     bundle: true,
@@ -152,6 +155,7 @@ try {
   );
   const { RightInspector } = await loadBuilt('components/RightInspector.js');
   const { ShareModal } = await loadBuilt('components/ShareModal.js');
+  const { TeamWorkspacePanel } = await loadBuilt('components/TeamWorkspacePanel.js');
   const { TransferModal } = await loadBuilt('components/TransferModal.js');
 
   const screen = demoMod.DEMO_SCREENS[0];
@@ -2744,6 +2748,231 @@ try {
           else process.env[k] = v;
         }
         runtime.__resetRuntimeForTests();
+      }
+    }
+  );
+
+  await runTest(
+    'Shared team workspace (/api/project): the revision check is the product, and the client may not send more than the server will keep',
+    async () => {
+      const project = await loadApi('project.js');
+      const keepalive = await loadApi('keepalive.js');
+      const runtime = await loadApi('_lib/runtime.js');
+      const sp = await loadBuilt('lib/sharedProject.js');
+      runtime.__resetRuntimeForTests();
+
+      const call = async (reqInit) => {
+        const res = makeMockRes();
+        await project.default({ method: 'GET', headers: {}, query: {}, body: undefined, ...reqInit }, res);
+        return res.result();
+      };
+
+      // A deliberately fat screen: everything the shared row must NOT carry, plus one thing it must.
+      const fat = {
+        version: 1,
+        id: 'scr-1',
+        name: 'Checkout',
+        status: 'ready',
+        updatedAt: '2026-11-27T00:00:00.000Z',
+        source: 'figma-plugin',
+        width: 1440,
+        height: 900,
+        backgroundColor: '#ffffff',
+        screenshotDataUrl: 'data:image/png;base64,' + 'A'.repeat(40000),
+        screenshot: 'data:image/png;base64,' + 'B'.repeat(20000),
+        previewHtml: '<div style="x">' + 'C'.repeat(30000) + '</div>',
+        history: [{ id: 'h1', label: 'before paste', rootSnapshot: { deep: 'D'.repeat(5000) } }],
+        tokens: [{ name: '--ink', value: '#111111', category: 'color' }],
+        annotations: [{ id: 'a1', text: 'tighten this', x: 4, y: 8 }],
+        assets: [{ id: 'as1', kind: 'svg', name: 'icon', dataUrl: 'data:image/svg+xml;base64,' + 'E'.repeat(900), svg: '<svg>' + 'F'.repeat(40) + '</svg>' }],
+        root: {
+          id: 'r',
+          name: 'Frame',
+          type: 'FRAME',
+          x: 0,
+          y: 0,
+          width: 1440,
+          height: 900,
+          screenshotDataUrl: 'data:image/png;base64,' + 'G'.repeat(12000),
+          children: [
+            { id: 'l1', name: 'Text', type: 'TEXT', x: 8, y: 8, width: 200, height: 24, characters: 'Pay now' },
+            { id: 'l2', name: 'Vector', type: 'VECTOR', x: 8, y: 40, width: 24, height: 24, svg: '<svg>' + 'H'.repeat(300000) + '</svg>' }
+          ]
+        }
+      };
+
+      // --- 1. the client projection and the server projection are the same contract -----------------
+      const clientLean = sp.buildProjectScreen(fat);
+      const leanOut = project.__leanScreens([structuredClone(fat)]);
+      assert.equal(typeof leanOut.droppedBytes, 'number', 'the server must report what it refused to store');
+      const serverLean = leanOut.screens[0];
+      const rawSize = JSON.stringify([fat]).length;
+      const leanSize = JSON.stringify([clientLean]).length;
+      assert.ok(leanSize < rawSize * 0.6, `the projection only saved ${rawSize - leanSize} of ${rawSize} bytes — it is not stripping enough`);
+      assert.ok(leanSize > 1000, 'a projection that shrank to nothing dropped the design too');
+      // The panel quotes "kept local", so the number has to exist somewhere. The server cannot supply it —
+      // a client that strips first makes the server's counter read 0 — so it is measured here and pinned here.
+      const stats = sp.projectionStats([fat]);
+      assert.equal(stats.bytes, leanSize, 'projectionStats and buildProjectScreen disagree about what gets sent');
+      assert.equal(stats.fingerprint, sp.projectFingerprint([clientLean]), 'the dirty-check hash must be stable across projections');
+      assert.ok(stats.keptLocalBytes > 100000, `the panel would show ~0 kept local; got ${stats.keptLocalBytes}`);
+      assert.deepEqual(
+        JSON.parse(JSON.stringify(clientLean)),
+        JSON.parse(JSON.stringify(serverLean)),
+        'the client strips a different set of fields than the server keeps — the pin in sharedProject.ts has drifted from leanScreens() in api/project.js'
+      );
+      assert.equal(clientLean.screenshotDataUrl, undefined, 'raster backdrops must never travel');
+      assert.equal(clientLean.screenshot, undefined, 'the compact screenshot field must never travel');
+      assert.equal(clientLean.previewHtml, undefined, 'rendered HTML is a per-browser artifact');
+      assert.equal(clientLean.history, undefined, 'a browser\u2019s own change log must never travel');
+      assert.equal(clientLean.assets[0].dataUrl, undefined, 'embedded asset bytes must never travel');
+      assert.equal(clientLean.root.children[0].characters, 'Pay now', 'real content must survive the projection');
+      assert.ok(clientLean.root.children[1].svg.length <= 200 * 1024, 'an oversized vector is truncated, not dropped');
+      // Re-projecting what the server would store must be a no-op — that is what keeps autosave quiet.
+      assert.equal(
+        sp.projectFingerprint([sp.buildProjectScreen(clientLean)]),
+        sp.projectFingerprint([clientLean]),
+        'the projection is not idempotent: a join would schedule a pointless push'
+      );
+
+      // --- 2. create: the response carries the edit token once, and says whether it will survive ------
+      const created = await call({ method: 'POST', body: { name: 'Checkout flow', screens: [fat], author: 'Ankush' } });
+      assert.equal(created.statusCode, 201);
+      const { id, token, rev, bytes, strippedBytes, durable, backend } = created.body;
+      assert.match(String(id), /^[A-Za-z0-9_-]{8,20}$/, 'the id is a read capability, so it has to be unguessable');
+      assert.ok(token && String(token).length >= 16, 'an edit token is handed out exactly once');
+      assert.equal(rev, 1);
+      assert.equal(durable, false, 'no store is configured in CI, and the client must be told that');
+      assert.equal(backend, 'memory');
+      assert.ok(bytes > 0 && bytes < leanSize + 2000, `the stored row must be the lean shape plus server bookkeeping, got ${bytes}`);
+      assert.ok(strippedBytes > 100000, `the strip should have dropped the oversized vector and all raster, got ${strippedBytes}`);
+
+      // --- 3. read is open, write is not -------------------------------------------------------------
+      const read = await call({ method: 'GET', query: { id } });
+      assert.equal(read.statusCode, 200);
+      assert.equal(read.body.screens.length, 1);
+      assert.equal(read.body.screens[0].source, 'shared-project', 'provenance must not claim the plugin just wrote this');
+      assert.equal(read.body.screens[0].screenshotDataUrl, undefined);
+      assert.equal(read.body.screens[0].history, undefined);
+      assert.ok(!('token' in read.body), 'a read must never echo the edit token back');
+
+      const meta = await call({ method: 'GET', query: { id, meta: '1' } });
+      assert.equal(meta.statusCode, 200);
+      assert.equal(meta.body.rev, 1);
+      assert.equal(meta.body.screens, 1, 'meta reports a count, not the payload');
+      assert.ok(!meta.body.screens?.length || typeof meta.body.screens === 'number');
+      assert.ok(JSON.stringify(meta.body).length < 600, `a poll has to be cheap, got ${JSON.stringify(meta.body).length} bytes`);
+
+      const noToken = await call({ method: 'POST', body: { id, rev: 1, screens: [clientLean], author: 'Mira' } });
+      assert.equal(noToken.statusCode, 403, 'a link id alone must never be enough to overwrite a workspace');
+      const wrongToken = await call({ method: 'POST', body: { id, token: 'x'.repeat(24), rev: 1, screens: [clientLean] } });
+      assert.equal(wrongToken.statusCode, 403);
+
+      // --- 4. the revision check: the whole point of the feature ------------------------------------
+      const stale = await call({ method: 'POST', body: { id, token, rev: 99, screens: [clientLean], author: 'Mira' } });
+      assert.equal(stale.statusCode, 409, 'a write based on a revision the server does not have is refused');
+      assert.equal(stale.body.rev, 1);
+      assert.equal(stale.body.localRev, 99);
+      assert.equal(stale.body.atomic, false, 'on the in-memory fallback a read-check-write is NOT atomic, and the client is told so');
+      const fresh = await call({ method: 'POST', body: { id, token, rev: 1, screens: [clientLean], author: 'Mira' } });
+      assert.equal(fresh.statusCode, 200);
+      assert.equal(fresh.body.rev, 2);
+      const reuse = await call({ method: 'POST', body: { id, token, rev: 1, screens: [clientLean], author: 'Mira' } });
+      assert.equal(reuse.statusCode, 409, 'a replayed revision must not double-apply');
+
+      // --- 5. presence must not touch the revision ---------------------------------------------------
+      const ping = await call({ method: 'POST', body: { action: 'ping', id, viewerId: 'v-1', viewerName: 'Ankush' } });
+      assert.equal(ping.statusCode, 200);
+      assert.equal(ping.body.viewers.length, 1);
+      assert.equal(ping.body.viewers[0].name, 'Ankush');
+      const afterPing = await call({ method: 'GET', query: { id, meta: '1' } });
+      assert.equal(afterPing.body.rev, 2, 'a "who is here" ping must never schedule anyone\u2019s rebase');
+
+      // --- 6. size caps are enforced, not advertised --------------------------------------------------
+      const tiny = {
+        ...clientLean,
+        root: { id: 'r', name: 'Frame', type: 'FRAME', x: 0, y: 0, width: 10, height: 10 }
+      };
+      const tooMany = await call({
+        method: 'POST',
+        body: { id, token, rev: 2, screens: Array.from({ length: 40 }, (_, k) => ({ ...tiny, id: `s${k}`, name: `S${k}` })) }
+      });
+      assert.equal(tooMany.statusCode, 200, 'over-cap screens are truncated rather than rejected, so a big paste still saves');
+      assert.equal(tooMany.body.screens, project.__limits.MAX_SCREENS);
+      const huge = await call({
+        method: 'POST',
+        body: { id, token, rev: tooMany.body.rev, screens: [{ ...tiny, junk: 'Z'.repeat(project.__limits.MAX_PROJECT_BYTES) }] }
+      });
+      assert.equal(huge.statusCode, 413, 'a payload over the row budget must be refused before it is written');
+
+      // --- 7. delete is owner-only, and it is really gone ---------------------------------------------
+      const badDelete = await call({ method: 'DELETE', query: { id } });
+      assert.equal(badDelete.statusCode, 403);
+      const gone = await call({ method: 'DELETE', query: { id, token } });
+      assert.equal(gone.statusCode, 200);
+      assert.equal(gone.body.deleted, true);
+      const after = await call({ method: 'GET', query: { id } });
+      assert.equal(after.statusCode, 404, 'the row must actually be gone, not flagged');
+      const badId = await call({ method: 'GET', query: { id: 'nope!!' } });
+      assert.equal(badId.statusCode, 400, 'a malformed id is a client error, not a lookup');
+
+      // --- 8. the keepalive route keeps the free tier awake and sweeps expired rows --------------------
+      const beat = makeMockRes();
+      await keepalive.default({ method: 'GET', headers: {}, query: {} }, beat);
+      const beatOut = beat.result();
+      assert.equal(beatOut.statusCode, 200);
+      assert.equal(beatOut.body.ok, true);
+      assert.equal(beatOut.body.backend, 'memory');
+      assert.equal(typeof beatOut.body.sweptExpiredRows, 'number');
+      const beatOff = makeMockRes();
+      await keepalive.default({ method: 'POST', headers: {}, query: {} }, beatOff);
+      assert.equal(beatOff.result().statusCode, 405, 'the cron ping is a GET; nothing else is exposed');
+
+      // --- 9. the panel, rendered: what it promises has to be backed by what it knows -------------------
+      const prevWindow = globalThis.window;
+      globalThis.window = {
+        location: { origin: 'https://studio.test', href: 'https://studio.test/', hash: '' },
+        addEventListener() {},
+        removeEventListener() {}
+      };
+      try {
+        const noop = () => {};
+        const base = {
+          enabled: true, id: 'Ab3-9xQz_1K', name: 'Checkout flow', rev: 7, durable: true, backend: 'supabase',
+          degraded: false, editable: true, saving: false, dirty: false, conflict: false, conflictServerRev: 0,
+          atomic: true, viewers: [{ id: 'v1', name: 'Ankush', lastSeenAt: 1 }, { id: 'v2', name: 'Mira', lastSeenAt: 2 }],
+          lastSeen: Date.now() - 60000, lastSyncedAt: Date.now() - 3000, bytes: 1040, strippedBytes: 400790,
+          screens: 2, error: null
+        };
+        const shared = { editToken: 'tok-abcdefghijklmnop', author: 'Ankush', screenCount: 3, onClose: noop, onCreate: noop, onJoin: noop, onPushNow: noop, onPullNow: noop, onResolve: noop, onDisable: noop, onDelete: noop, onNotify: noop };
+        const render = over => renderToStaticMarkup(React.createElement(TeamWorkspacePanel, { ...shared, ...over }));
+        const strip = html => html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+
+        const on = render({ state: base });
+        assert.ok(on.includes('?p=Ab3-9xQz_1K') && on.includes('#k=tok-abcdefghijklmnop'), 'the edit link must carry both halves');
+        assert.ok(strip(on).includes('Ankush \u00b7 Mira'), 'presence has to name the people, not a count');
+        assert.ok(strip(on).includes('In sync') && strip(on).includes('rev 7'));
+
+        const conflicted = render({ state: { ...base, conflict: true, conflictServerRev: 9, dirty: true, atomic: false } });
+        const conflictedText = strip(conflicted);
+        assert.ok(conflictedText.includes('rev 9'), 'the conflict card must name the server revision');
+        assert.ok(conflictedText.includes('Load their version') && conflictedText.includes('Keep mine and save'));
+        assert.ok(conflictedText.includes('cannot arbitrate two saves in one step'), 'atomic:false is a promise about safety; it must be shown, not swallowed');
+        assert.ok(conflictedText.includes('Pushing is paused'));
+
+        const viewer = render({ state: { ...base, editable: false }, editToken: '' });
+        assert.ok(!viewer.includes('#k='), 'a device without the token must never be shown a link it cannot use');
+        assert.ok(!viewer.includes('delete for everyone'), 'a viewer must not be offered deletion');
+
+        const off = render({ state: { ...base, enabled: false, durable: false } });
+        assert.ok(strip(off).includes('no durable store'), 'sharing must not be offered as durable when it is not');
+        assert.ok(off.includes('open a teammate'), 'a link that arrived as text has to be openable');
+
+        const busy = render({ state: { ...base, saving: true, error: 'Could not reach the workspace \u2014 503' } });
+        assert.ok(strip(busy).includes('Saving\u2026') && strip(busy).includes('503'), 'a pending save and its error must both stay visible');
+      } finally {
+        if (prevWindow === undefined) delete globalThis.window;
+        else globalThis.window = prevWindow;
       }
     }
   );

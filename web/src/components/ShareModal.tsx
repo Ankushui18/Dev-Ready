@@ -13,6 +13,7 @@ import {
   Lock,
   Package,
   Trash2,
+  Users,
   X
 } from 'lucide-react';
 import type { DevReadyBundle } from '../types';
@@ -34,9 +35,14 @@ interface ShareModalProps {
   bundle: DevReadyBundle;
   onClose: () => void;
   onNotify: (msg: string) => void;
+  /**
+   * The other half of sharing. A handoff link is a frozen snapshot for one reviewer; a team workspace is a
+   * live row several people can keep editing. Users pick wrong here constantly, so both are offered side by side.
+   */
+  onOpenTeamWorkspace?: () => void;
 }
 
-export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotify }) => {
+export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotify, onOpenTeamWorkspace }) => {
   const modalRef = useRef<HTMLDivElement>(null);
   useFocusTrap(modalRef, onClose);
   const [shareUrl, setShareUrl] = useState<string | null>(null);
@@ -435,6 +441,16 @@ export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotif
             <Lock size={11} />
             <span>Key stays in URL #hash · Never sent to server</span>
           </span>
+          {onOpenTeamWorkspace && (
+            <button
+              className="fig-btn-ghost share-team-cta"
+              onClick={onOpenTeamWorkspace}
+              title="A link several people can keep editing — redlines, annotations and saves — instead of one frozen snapshot"
+            >
+              <Users size={11} />
+              <span>Share the whole workspace</span>
+            </button>
+          )}
           <button className="fig-btn-ghost" onClick={onClose}>
             Done
           </button>

@@ -212,7 +212,10 @@ export interface DevReadyBundle {
   figmaUrl?: string;
   status: ScreenStatus;
   updatedAt: string;
-  source: 'demo' | 'figma-plugin' | 'figma-api' | 'file' | 'cloud-link';
+  /** Where the *current* copy came from. 'shared-project' means a teammate's (or this browser's) save to the
+   *  shared workspace won over an older import — it also means provenance hints like "update your plugin"
+   *  must not fire, since nothing here was touched by the plugin just now. */
+  source: 'demo' | 'figma-plugin' | 'figma-api' | 'file' | 'cloud-link' | 'shared-project';
   pluginVersion?: string;
   /** Original top-left coordinates on the Figma page canvas (used for Figma-style multi-artboard layout) */
   canvasX?: number;

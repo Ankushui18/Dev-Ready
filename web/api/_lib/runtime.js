@@ -250,11 +250,17 @@ export function getSupabaseConfig() {
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
   const path = parsed.pathname.replace(/\/+$/, '');
   const rest = /\/rest\/v1$/.test(path) ? `${parsed.origin}${path}` : `${parsed.origin}${path}/rest/v1`;
+  const rpcPrefix = (process.env.SUPABASE_KV_RPC || '').trim() || 'devready_incr';
+  const base = rpcPrefix.replace(/_incr$/, '');
   return {
     url: rest,
     key,
     table: (process.env.SUPABASE_KV_TABLE || '').trim() || 'devready_kv',
-    rpc: (process.env.SUPABASE_KV_RPC || '').trim() || 'devready_incr'
+    rpc: rpcPrefix,
+    // The three write paths PostgREST is asked to run; named off one prefix so a custom schema only
+    // needs SUPABASE_KV_RPC, and each can still be overridden on its own.
+    casRpc: (process.env.SUPABASE_CAS_RPC || '').trim() || `${base}_cas`,
+    revRpc: (process.env.SUPABASE_REV_RPC || '').trim() || `${base}_rev`
   };
 }
 
@@ -274,6 +280,128 @@ export function getStoreConfig() {
     if (supabase) return { kind: 'supabase', supabase };
   }
   return { kind: 'memory' };
+}
+
+/**
+ * Compare-and-set on a revision, for anything more than one person writes at a time — today the shared
+ * team workspace. Postgres answers in one statement (`devready_cas` in web/supabase/schema.sql), because
+ * two clients that both read rev 7 and then both write would each "win", and one person's work would
+ * vanish with nothing to show for it. Backends without an atomic compare (Redis, memory) fall back to
+ * read-check-write: the check is honest, the race window is not closed, so `atomic: false` is reported and
+ * callers must treat a conflict as "retry from the server copy" rather than a corruption guarantee.
+ */
+export async function kvGetWithRev(key, route = '/api') {
+  const store = getStoreConfig();
+  const envelope = await kvGetJson(key, route);
+  const value = envelope.value;
+  const rev = value && typeof value === 'object' && Number.isFinite(Number(value.rev)) ? Number(value.rev) : 0;
+  const payload = value && typeof value === 'object' && 'value' in value ? value.value : null;
+  return { rev, value: rev > 0 ? payload : null, backend: envelope.backend, durable: envelope.durable, degraded: envelope.degraded };
+}
+
+export async function kvCas(key, expectRev, value, ttlSec, route = '/api') {
+  const store = getStoreConfig();
+
+  if (store.kind === 'supabase') {
+    try {
+      const res = await supabaseFetch(
+        store.supabase,
+        `/rpc/${encodeURIComponent(store.supabase.casRpc)}`,
+        {
+          method: 'POST',
+          headers: supabaseHeaders({ Prefer: 'return=representation' }),
+          body: JSON.stringify({
+            p_key: key,
+            p_expect_rev: Math.max(0, Math.floor(expectRev)),
+            p_value: value,
+            p_ttl: Math.max(60, Math.floor(ttlSec))
+          })
+        }
+      );
+      if (!res.ok) throw new Error(await supabaseErrorText(res));
+      const rows = await res.json();
+      const rev = readRpcCount(rows);
+      if (typeof rev === 'number') {
+        return { ok: true, rev, atomic: true, backend: 'supabase', durable: true, degraded: false };
+      }
+      // No row back means the revision moved under us. Say what it moved to, so the client can merge.
+      const current = await supabaseFetch(
+        store.supabase,
+        `/rpc/${encodeURIComponent(store.supabase.revRpc)}`,
+        { method: 'POST', headers: supabaseHeaders(), body: JSON.stringify({ p_key: key }) }
+      ).catch(() => null);
+      let conflictRev = null;
+      if (current && current.ok) {
+        try {
+          conflictRev = readRpcCount(await current.json());
+        } catch {
+          conflictRev = null;
+        }
+      }
+      return { ok: false, conflictRev, atomic: true, backend: 'supabase', durable: true, degraded: false };
+    } catch (err) {
+      logEvent('warn', route, 'storage_cas_unavailable', {
+        backend: 'supabase',
+        reason: err instanceof Error ? err.message : 'unknown'
+      });
+      return { ok: false, error: 'store-unavailable', atomic: false, backend: 'supabase', durable: false, degraded: true };
+    }
+  }
+
+  // Read-check-write, for Redis / memory / tests. Same contract, weaker guarantee — see the note above.
+  const before = await kvGetJson(key, route);
+  const envelope = before.value;
+  const currentRev = envelope && typeof envelope === 'object' && Number.isFinite(Number(envelope.rev)) ? Number(envelope.rev) : 0;
+  if (currentRev !== Math.max(0, Math.floor(expectRev))) {
+    return { ok: false, conflictRev: currentRev, atomic: false, backend: before.backend, durable: before.durable, degraded: before.degraded };
+  }
+  const nextRev = currentRev + 1;
+  const written = await kvSetJson(key, { rev: nextRev, value }, ttlSec, route);
+  return {
+    ok: true,
+    rev: nextRev,
+    atomic: false,
+    backend: written.backend,
+    durable: written.durable,
+    degraded: written.degraded
+  };
+}
+
+
+/**
+ * Delete rows that are past their own expiry. Only Postgres needs it — Redis keys carry a native TTL and
+ * the memory map prunes itself — but on a free Supabase tier nothing else sweeps the table, so this runs
+ * from the daily /api/keepalive cron (which also counts as activity and keeps the project unpaused).
+ */
+export async function kvSweepExpired(route = '/api') {
+  const store = getStoreConfig();
+  if (store.kind === 'supabase') {
+    const cfg = store.supabase;
+    try {
+      const res = await supabaseFetch(cfg, `/${cfg.table}?expires_at=lt.${encodeURIComponent(new Date().toISOString())}`, {
+        method: 'DELETE',
+        headers: supabaseHeaders({ Prefer: 'return=representation' })
+      });
+      if (!res.ok) throw new Error(await supabaseErrorText(res));
+      let rows = [];
+      try {
+        rows = await res.json();
+      } catch {
+        rows = [];
+      }
+      return { backend: 'supabase', swept: Array.isArray(rows) ? rows.length : 0 };
+    } catch (err) {
+      logEvent('warn', route, 'storage_sweep_failed', { reason: err instanceof Error ? err.message : 'unknown' });
+      return { backend: 'supabase', swept: 0, error: err instanceof Error ? err.message : 'sweep failed' };
+    }
+  }
+  if (store.kind === 'memory') {
+    const before = memoryKv.size;
+    pruneMemoryKv();
+    return { backend: 'memory', swept: before - memoryKv.size };
+  }
+  // Redis expires rows on its own; a sweep would be a full keyspace scan for nothing.
+  return { backend: 'upstash', swept: 0, skipped: 'native-ttl' };
 }
 
 /** Which backends survive a cold start. Callers offer short links only on these. */
@@ -706,6 +834,10 @@ function incrementMemoryWindow(key, windowSec) {
 
 const METRIC_NAMES = [
   'handoffs_created',
+  'workspaces_created',
+  'workspaces_saved',
+  'workspaces_conflicts',
+  'workspaces_deleted',
   'handoffs_viewed',
   'handoffs_revoked',
   'mcp_published',

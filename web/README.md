@@ -11,6 +11,7 @@ A standalone, **open design-to-code inspection workspace on the web** — isolat
 - **Design Tokens + Variable Modes**: Export as CSS Variables, Tailwind v4 `@theme`, DTCG JSON, or SCSS.
 - **WCAG 2.2 Accessibility Audit & SVG Asset Export**: Real contrast checks + 44×44 touch-target checks + click-to-jump on canvas.
 - **Local Workspace (IndexedDB)**: Track screens (`Ready for Dev` / `In Progress` / `Shipped`) locally with zero login.
+- **Shared Team Workspace**: one short link per project that several people can keep editing — revision-checked saves, a live "who is here" count, and no account for anyone.
 
 ---
 
@@ -110,6 +111,55 @@ workspace after a paste that had otherwise worked.
 
 ---
 
+## Shared Team Workspace (several people, one file)
+
+A workspace link is `/api/project`: one row per project, one short URL, no accounts. It answers the
+question an encrypted handoff link cannot — *can my teammate keep working in here, not just look?*
+
+```
+https://<host>/?p=<11-char id>#k=<edit token>
+```
+
+The id is the read capability: **anyone holding it can inspect the workspace** (layers, tokens, redlines,
+annotations, generated code) with no login. The fragment is the write capability: a save is accepted only
+with the matching edit token, and `#k=` never reaches the server, an access log, or a `Referer` header. Open
+the link without it and the app is read-only; open it with it and you are editing.
+
+How concurrent edits stay honest (`web/api/project.js`):
+
+- **One revision per row, checked on write.** A save carries the `rev` it was based on. The store applies it
+  with a single statement (`devready_cas` in `web/supabase/schema.sql`) so at most one of two simultaneous
+  writers can match; the loser gets `409 {rev, localRev, atomic}` and the UI offers *Load their version* or
+  *Keep mine and save*. A rejected write is never silently retried.
+- **Structure only travels.** The client projects each screen before sending (`buildProjectScreen` in
+  `web/src/lib/sharedProject.ts`) and the server re-applies the same rule rather than trusting it:
+  `screenshot*`, `previewHtml`, `history[].rootSnapshot`, `assets[].dataUrl` are dropped, oversized SVG is
+  truncated, `source` becomes `shared-project`. Measured on the demo dashboard: a 2-screen workspace stored
+  **1,040 bytes** from a 400 kB payload. Two browsers therefore keep their own previews and their own change
+  log — sharing those is a conversation that never converges.
+- **Presence is separate from the document.** The 5-minute viewer window lives on its own key
+  (`POST {action:'ping'}`), so "who is here" never bumps the revision and never schedules a rebase.
+- **It degrades honestly.** With no durable store configured, the row lives in one instance and `409` says
+  `atomic: false` — the panel then tells you to save one person at a time instead of pretending the check is
+  airtight. Fine-grained simultaneous editing of *one screen* is deliberately not attempted: that needs an
+  OT/CRDT engine, and the row would leave the free tier behind. Per-screen granularity, last-write-wins
+  inside a screen, and a visible conflict are what a 3 MB row and a $0 plan can actually hold.
+
+Server-side caps, all enforced and all in `__limits` for the test suite: 24 screens, 20,000 nodes, depth 60,
+200 kB per SVG, 3 MB per workspace (over that → `413`, above the screen cap → truncated, never refused
+mid-paste). Rows expire 90 days after the last write; each save refreshes the TTL.
+
+The same three env vars as handoff links (`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`) are the whole setup —
+plus `CRON_SECRET`, because `web/vercel.json` also schedules `GET /api/keepalive` daily. On a free Supabase
+plan a project pauses when nothing touches it, and Postgres cannot schedule its own cleanup, so that one
+route pings the store *and* deletes rows whose `expires_at` has passed. Vercel Hobby allows one invocation a
+day and sends `Authorization: Bearer $CRON_SECRET`; `/api/keepalive` requires that header whenever the
+variable exists, so the URL is not a public "please sweep my database" endpoint. Without `CRON_SECRET` set
+the route stays open (that is what makes local dev work) — which is exactly why it is set in the deploy
+before this ships.
+
+---
+
 ## Run Locally
 
 ```bash
@@ -134,6 +184,15 @@ Open `http://localhost:5173`. Both the Web Studio and local `/api/handoff` encry
    | --- | --- | --- |
    | **Supabase / Postgres** | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | Run [`web/supabase/schema.sql`](supabase/schema.sql) once (one table + one function). Rows are plain SQL: queryable, backuppable, expiring on your own schedule. Optional: `SUPABASE_KV_TABLE`, `SUPABASE_KV_RPC`. |
    | **Upstash Redis** | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | Zero setup (also accepts Vercel's `KV_REST_API_URL` / `KV_REST_API_TOKEN`). Native TTL and `INCR`. |
+
+   When both are set, Upstash wins (native TTL, cheaper `INCR`); `DEVREADY_STORE=supabase|upstash|memory`
+   pins one explicitly. `GET /api/health` reports which store answered (`backend`, `ok`), and
+   `/api/handoff` answers `durable: true` only when the row outlives the request — which is exactly what
+   the app and the bridge plugin use to decide between a short link and a portable one. With neither
+   `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` also turn on the shared team workspace (`/api/project`, see
+   above) — the same table, the same TTL discipline, one extra function (`devready_cas`) for the write check.
+   `CRON_SECRET` is the third var worth setting: it guards the daily `/api/keepalive` route that pings the
+   database (a free-tier Supabase project pauses when idle) and sweeps expired rows.
 
    When both are set, Upstash wins (native TTL, cheaper `INCR`); `DEVREADY_STORE=supabase|upstash|memory`
    pins one explicitly. `GET /api/health` reports which store answered (`backend`, `ok`), and
