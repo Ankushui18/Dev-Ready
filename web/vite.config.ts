@@ -1,4 +1,4 @@
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, loadEnv, type Plugin, type ViteDevServer } from 'vite';
 import react from '@vitejs/plugin-react';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import fs from 'node:fs';
@@ -53,11 +53,25 @@ function pwaPrecacheManifest(): Plugin {
   };
 }
 
+/**
+ * The API handlers read their store config (`SUPABASE_URL`, `UPSTASH_REDIS_REST_URL`, …) from
+ * `process.env`, and Vite does not put `.env.local` there — it only exposes `VITE_*` to the client. So
+ * copy the file's variables in, which is what makes the durable-store paths (short links, rate limits)
+ * testable locally with the same env names Vercel uses in production.
+ */
+function applyLocalApiEnv(server: ViteDevServer): void {
+  const env = loadEnv(server.config.mode, server.config.envDir || process.cwd(), '');
+  for (const [key, value] of Object.entries(env)) {
+    if (process.env[key] === undefined) process.env[key] = value;
+  }
+}
+
 // Local dev middleware that runs the exact same Vercel /api/handoff handler
 function localHandoffApi(): Plugin {
   return {
     name: 'devready-local-handoff-api',
     configureServer(server) {
+      applyLocalApiEnv(server);
       server.middlewares.use('/api/handoff', async (req: IncomingMessage, res: ServerResponse) => {
         try {
           const mod = await import('./api/handoff.js');
