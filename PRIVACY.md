@@ -1,6 +1,19 @@
 # Privacy
 
-DevReady is a local Figma plugin. It has no server, no account, no analytics and no telemetry.
+There are two surfaces, and they have different guarantees. Read the one you are using.
+
+| | **The Figma plugin** (`devready-plugin/`) | **The Web Studio** (`web/`, e.g. `…vercel.app`) |
+|---|---|---|
+| Server | none — it has no server, no account, no analytics and no telemetry | the app is static; `/api/*` exists only for the features below, and every one of them is optional |
+| Where your design lives | in the Figma file, as it was | on your device (IndexedDB), plus whatever you deliberately share |
+| Accounts | none | none |
+| Tracking | none | none — no analytics, no cookies except a 10-minute CSRF state cookie during Figma OAuth |
+
+The plugin's rule has one exception and it is the preview's, not the plugin's: Google Fonts. Both halves are
+described below, and the boundary between them is enforced by tests, not by this document.
+
+## The plugin
+
 
 ## Network requests
 
@@ -51,5 +64,32 @@ The only network traffic comes from the panel's **live HTML preview**, and only 
 - **Who can read it:** the snapshot is shared plugin data, so it is part of the file. Anyone with edit access to the file, and any other plugin running on it, can read it. The panel says this next to the Changes section, and there is no way for a plugin to make that data private to one person — if a confidential design must not be snapshotted, clear the snapshot when you are done.
 - **Canvas notes:** ⋯ → Remove canvas notes on page.
 - **Local data:** remove the plugin from Figma (Plugins → Manage plugins).
+
+## The Web Studio
+
+The Studio is a static site: opening it sends nothing anywhere except the Google Fonts stylesheet the preview
+needs, and it sets no cookies. The `/api/*` routes exist for four features, each of which you start explicitly.
+Nothing here runs in the background, and there is no account to correlate it with.
+
+| Feature | What leaves the device | Where it is stored | How it ends |
+|---|---|---|---|
+| **Encrypted share link** (`/api/handoff`) | the ciphertext, never the plaintext — the key travels in the link's `#` fragment, which a server never receives | the store's configured backend (Supabase/Postgres or Redis; in dev, memory only) with a 1–30 day TTL | the TTL, or opening the link and choosing revoke |
+| **Shared team workspace** (`/api/project`) | a *projection* of the screens: structure, tokens, annotations. Layer-tree-only by design — the 2× PNG backdrops, `previewHtml`, `history[].rootSnapshot` and `assets[].dataUrl` stay on your device (a 400 kB screen projects to about 1 kB, which is the point) | one row per workspace, keyed by an 11-character id, with a revision number; presence is kept on a separate key for 45 minutes | **90 days without a write** refreshes it, or `DELETE` with the edit token — after which the id 404s |
+| **Import from Figma** (`/api/figma-auth`) | the OAuth round-trip: a CSRF state cookie (`HttpOnly; SameSite=Lax; Secure; Max-Age=600`, cleared on the callback) and, afterwards, Figma API calls for the file you named | your token lives in *your* browser (`localStorage`/`sessionStorage`, keys `devready-figma-*-v1`). A Personal Access Token never touches this server at all | remove it in the import panel; revoke it in Figma |
+| **MCP server** (`/api/mcp`) | whatever your agent asks for, from a workspace or bundle you registered | tokens you register are stored server-side so a remote agent can authenticate | delete the token in the panel |
+
+Two things are counted, because a free multi-tenant endpoint has to be:
+
+- **Rate limits.** `devready:rl:<route>:<ipHash>:<window>` — the key holds a *hash* of the IP address, not the
+  address, and each row expires a few seconds after its window closes. There is no IP log to keep.
+- **Counters** (`devready:metric:<name>`) — integers such as "how many workspaces were created", read back by
+  `/api/health`. They are not per-person and there is nothing to join them to.
+
+Server logs are structured, redact secrets, and carry a per-request id; the shared projection never contains
+rasters or the text of a snapshot's history because those fields are dropped on the client **and** re-dropped by
+the server rather than trusted. On-device the Studio keeps screens in IndexedDB (with a `localStorage` fallback),
+your panel settings and the last screen you were looking at, plus the `devready-shared-project-*` record of any
+workspace you joined. Clearing site data removes all of it, and deleting a screen in the app removes it from
+storage on the spot.
 
 Questions: open an issue at https://github.com/Ankushui18/Dev-Ready/issues.

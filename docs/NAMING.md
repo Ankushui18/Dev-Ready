@@ -20,7 +20,11 @@ feature name are the same words.
 
 Two smaller issues:
 
-- `DevReady` is close to several existing tools, so it is hard to search for.
+- `DevReady` is not merely hard to search for — **the name is already taken in the one channel this product
+  needs**. <https://www.figma.com/community/plugin/1541437635991713393/devready> is a live Figma Community plugin
+  called **DevReady** (frameverse + Maitreyi Sharma, 148 users, v13), and it holds the `/devready` slug.
+  Checked 2 December 2026. The string is taken elsewhere too: `devready` is a published npm package, and
+  `devready.com` is a parked "Launching Soon" page.
 - The gate is only *half* the product — the other half is a free inspector and
   ten code targets. A name that only says "ready" undersells it and confuses
   people who don't use a handoff process.
@@ -30,7 +34,7 @@ Two smaller issues:
 Checked for npm/GitHub collisions in October 2026; always re-check the Figma
 Community, npm and trademarks before committing.
 
-### A. Keep the name, fix the framing — **lowest cost, recommended if you want to ship now**
+### A. Keep the name, fix the framing — ~~lowest cost, recommended~~ **no longer available: see §1, the name is taken in the Figma Community**
 
 - Repo: `Dev-Ready`; plugin: **DevReady Inspect**.
 - Add a tagline that carries the meaning: *"Dev Mode-style inspect and code, unlocked
@@ -48,16 +52,32 @@ Community, npm and trademarks before committing.
 - **DevSpec** — instantly understood as "design specs for developers"; works for the
   inspector and the codegen. Downside: common word, ~97 GitHub repos use it, and the
   npm name is taken (that's fine — you are not publishing an npm package).
-- **Handoff Kit** — says handoff and implies a toolkit (inspector + code + assets).
-  `handoffkit` is free on npm and only ~12 GitHub repositories use it. Downside:
-  "handoff" excludes teams that use it as a plain inspector.
+- ~~**Handoff Kit**~~ — **no longer available.** <https://handoffkit.com> is a shipping product
+  ("HandoffKit — seamless AI session continuity"), checked 2 December 2026, in the same developer/AI-adjacent
+  crowd. `handoffkit` being free on npm is the trap to remember: a package name and a product name are two
+  different collisions. Downside either way: "handoff" excludes teams that use it as a plain inspector.
 - **Specsheet** — evokes a spec document, memorable, free on npm, 66 GitHub repos.
   Downside: sounds like an export format, not a panel.
+
+### B2. Rename around what the user is actually doing — **checked 2 December 2026, best option available**
+
+- **Frameproof** — a *proof* is the check before the press run; this is the check before the code. It covers
+  inspect, measure and generate, and it covers change tracking ("is this frame still proofed?"). It is not an
+  adjective, and it is free where being free matters: Figma Community search for `frameproof` returns
+  **Plugins (0) · Widgets (0) · Creators (0)** with one unrelated file, and npm `frameproof` is 404.
+  Downside: an invented compound has to be said out loud once, and domains cannot be checked from a sandbox —
+  look at `frameproof.com` / `.app` / `.dev` before committing to anything.
+- **Devproof** — same idea, shorter, also free on npm. Not checked in the Community, and weaker: "Dev" makes it
+  sound developer-only when designers are half the audience.
+- **Redline** — the classic handoff word, instantly understood by designers, and the best *page title* in this
+  file even if the brand is something else. Not a brand: `redline` is a published npm package and several tools
+  already use the name.
 
 ### C. Rename around the gate — **strong product story, highest cost**
 
 - **Readymark** — "the mark that says ready". Short, ownable, free on npm, only 3
-  GitHub repositories. Downside: invented words need explaining once.
+  GitHub repositories. Downside: invented words need explaining once; and as of 2 December 2026 `readymark.co`
+  is a Pokémon card shop and `ReadMark` is an RSS reader, so the results page stays muddy.
 - **Signoff** — the handoff moment; excellent verb use ("sign off this frame").
   Downside: very crowded (415 GitHub repos, npm taken), and it implies approval
   workflows, which the plugin only partly does.
@@ -72,13 +92,16 @@ Community, npm and trademarks before committing.
 
 ## Recommendation
 
-1. **Now:** keep `DevReady Inspect`, but stop using `Dev-Ready` as the headline in
-   prose. Write **DevReady** everywhere, and put the descriptive tagline directly
-   under it (already done in the root README). Fix the GitHub About box and topics.
-2. **If you want a memorable, ownable name before publishing to Community:**
-   **Handoff Kit** for the product, with "DevReady Inspect" kept as the panel's name
-   inside the plugin. It is free on npm, rare on GitHub, and describes inspector +
-   code + assets without implying a paid plan.
+1. **Now:** the name has to change *before* the Figma Community listing, not after. Another plugin called
+   DevReady already owns that marketplace and that search box, and [LAUNCH.md](LAUNCH.md) is right that the
+   listing name is not freely renameable afterwards. Interim hygiene, which is free either way: stop using
+   `Dev-Ready` as the headline in prose, write **DevReady** everywhere, and fix the GitHub About box and topics
+   (`./scripts/setup-github-meta.sh` — still not run as of 2 Dec 2026).
+2. **Recommended: Frameproof** for the product, **Frameproof for Figma** for the listing, **Frameproof
+   Studio** for the web app — with the internal identifiers left alone (see the checklist: the plugin data
+   namespace and every `localStorage` key must keep the old string, or people's saved work disappears).
+   `docs/PRODUCT.md` §2 has the rules the pick was made against, and §4 makes the rename the first item because
+   the listing, the OG card, the domain and the About box are all generated from it.
 3. **Avoid** renaming to another gate-only word (Signoff, Greenlight): the gate is
    optional and the plugin is useful without it.
 

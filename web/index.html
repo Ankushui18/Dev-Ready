@@ -42,6 +42,54 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="DevReady Studio" />
     <meta name="application-name" content="DevReady Studio" />
+
+    <!-- Structured data: what this is, in words a crawler does not have to run JS to read.
+         No FAQPage yet on purpose — that markup has to describe text a visitor can actually see,
+         and the FAQ lands with the prerendered page (docs/PRODUCT.md §5 step 2). -->
+    <script type="application/ld+json">
+{
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "WebSite",
+          "name": "DevReady Studio",
+          "url": "https://devready-studio.vercel.app/",
+          "inLanguage": "en"
+        },
+        {
+          "@type": "SoftwareApplication",
+          "name": "DevReady Studio",
+          "url": "https://devready-studio.vercel.app/",
+          "description": "Full-screen interactive design-to-code inspection workspace on the web. Hover-to-measure redlines, 12-target codegen, live sandbox preview, W3C design tokens, Live MCP server, WCAG checks, and AES-256 encrypted share links.",
+          "applicationCategory": "DeveloperApplication",
+          "operatingSystem": "Any — browser, installable as a desktop PWA, works offline",
+          "softwareVersion": "2.0.0",
+          "isAccessibleForFree": true,
+          "offers": {
+            "@type": "Offer",
+            "price": "0",
+            "priceCurrency": "USD"
+          },
+          "license": "https://spdx.org/licenses/PolyForm-Noncommercial-1.0.0.html",
+          "image": "https://devready-studio.vercel.app/og-card.png",
+          "sameAs": [
+            "https://github.com/Ankushui18/Dev-Ready"
+          ],
+          "featureList": [
+            "Hover-to-measure inspect canvas with spacing redlines",
+            "Code generation for 12 targets including React, Vue, Svelte, SwiftUI, Compose and Flutter",
+            "Live sandbox preview of the generated markup beside the design",
+            "W3C DTCG design token export as CSS variables, SCSS, Tailwind v4 @theme and JSON",
+            "WCAG contrast and text-size checks grouped per finding",
+            "MCP server so coding agents can read a design as structured context",
+            "AES-256-GCM encrypted, zero-knowledge share links",
+            "Shared team workspace arbitrated by revision, so a teammate is never silently overwritten",
+            "Installable offline-first PWA with local storage as the source of truth"
+          ]
+        }
+      ]
+    }
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link

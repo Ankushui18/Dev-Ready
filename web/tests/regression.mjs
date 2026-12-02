@@ -893,6 +893,27 @@ try {
     assert.ok(indexHtml.includes('rel="manifest"') && indexHtml.includes('/manifest.webmanifest'));
     assert.ok(indexHtml.includes('/apple-touch-icon.png'));
     assert.ok(!/free figma|figma dev mode/i.test(indexHtml), 'index.html must not contain third-party trademark marketing phrases');
+    // The app domain has to be able to describe itself without anyone running JS. Crawlers that do execute
+    // scripts still prefer the real thing, and the ones that don't — link unfurlers, the search index
+    // snapshot, and every model asked "what is this tool" — read exactly this.
+    const appSitemap = fs.readFileSync(path.join(WEB_DIR, 'public/sitemap.xml'), 'utf8');
+    const locs = [...appSitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map(m => m[1]);
+    assert.equal(locs.length, 1, 'the studio is one page to a crawler; /inspect is the same shell and listing it is duplicate content');
+    assert.equal(locs[0], 'https://devready-studio.vercel.app/', 'the app sitemap must list the app origin, not the docs host');
+    assert.ok(locs.every(url => !/\/s\/|[?#](s|p|b|k)=/.test(url)),
+      'a capability share link in a sitemap would put a live (if expiring) share URL into a public search result');
+    const robotsRaw = fs.readFileSync(path.join(WEB_DIR, 'public/robots.txt'), 'utf8');
+    assert.match(robotsRaw, /^Sitemap: https:\/\/devready-studio\.vercel\.app\/sitemap\.xml$/m, 'robots.txt has to name the sitemap or it will not be found');
+    assert.ok(robotsRaw.includes('Disallow: /s/'), 'ephemeral share pages stay out of the index');
+    const ldMatch = indexHtml.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
+    assert.ok(ldMatch, 'index.html needs structured data');
+    const ldGraph = JSON.parse(ldMatch[1])['@graph'];
+    const ldApp = ldGraph.find(node => node['@type'] === 'SoftwareApplication');
+    assert.ok(ldApp, 'a SoftwareApplication node is what makes the feature list legible to search');
+    assert.ok(ldApp.featureList.length >= 8, 'the feature list is the part that matches long-tail queries');
+    assert.equal(ldApp.isAccessibleForFree, true, 'free is the claim; say it in the data too');
+    assert.ok(!ldGraph.some(node => node['@type'] === 'FAQPage'),
+      'FAQPage markup describes text a visitor must be able to see, so it waits for the prerendered page');
     const trustHtml = renderToStaticMarkup(React.createElement(TrustSecurityModal, { onClose: noop }));
     assert.ok(trustHtml.includes('Zero-Knowledge Share Encryption') && trustHtml.includes('AES-256-GCM'));
     assert.ok(trustHtml.includes('not affiliated with or endorsed by Figma, Inc.'));
