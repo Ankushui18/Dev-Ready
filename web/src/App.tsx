@@ -785,6 +785,12 @@ export const App: React.FC = () => {
               setSelectedLayerId(best.root.id);
               setShowSamplePill(false);
             }
+          } else if (landing.kind === 'waiting' && handoff) {
+            // This is the only place the prompt is armed, and it was missing — which is why the "Ready from
+            // Figma — press ⌘V" affordance never appeared on a fresh handoff and the sample design was what
+            // greeted the paste instead. The prompt is derived state: `upsertScreens` turns it off when a
+            // transfer lands, and nothing re-arms it, so arming it here cannot make a stuck pill.
+            setHandoffPrompt('waiting');
           }
         }
       }

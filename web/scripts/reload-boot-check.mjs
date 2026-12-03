@@ -118,9 +118,18 @@ function makeIdb(rows, readDelayMs) {
   };
 }
 
-async function scenario({ name, seed, bootHint, savedIds, readDelayMs = 0, paste = null }) {
-  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
-    url: 'https://studio.test/',
+/**
+ * Boot the app in its own jsdom window and hand back what a user can actually do: paste, click, reload.
+ *
+ * `reload()` matters more than it looks. The first-paint decision is memoised at module scope in App.tsx —
+ * on purpose, because two `useState` initialisers that disagree about it is how a reload ends up on the
+ * dashboard with the editor's canvas mounted — so mounting the *same* module instance twice is not a reload,
+ * it is a second render. Importing the bundle again under a fresh query string gives a fresh module while the
+ * window keeps its localStorage and IndexedDB, which is precisely what pressing ⌘R does.
+ */
+async function openWorkspace({ url = 'https://studio.test/', seed = [], readDelayMs = 0, bootHint = null, savedIds = null }) {
+  const dom = new JSDOM(`<!doctype html><html><body><div id="root"></div></body></html>`, {
+    url,
     pretendToBeVisual: true
   });
   const w = dom.window;
@@ -150,31 +159,85 @@ async function scenario({ name, seed, bootHint, savedIds, readDelayMs = 0, paste
   for (const [key, value] of Object.entries(bootHint || {})) w.localStorage.setItem(key, value);
   if (savedIds) w.localStorage.setItem(SAVED_IDS_KEY, JSON.stringify(savedIds));
 
-  const appPath = path.join(OUT_DIR, 'App.js');
-  const mod = await import(`${pathToFileHref(appPath)}?scenario=${encodeURIComponent(name)}`);
   const React = (await import(pathToFileHref(require2.resolve('react')))).default;
   const { createRoot } = await import(pathToFileHref(require2.resolve('react-dom/client')));
   const { flushSync } = await import(pathToFileHref(require2.resolve('react-dom')));
+  const appPath = path.join(OUT_DIR, 'App.js');
 
-  const root = createRoot(w.document.getElementById('root'));
-  // flushSync, because the assertions below are about the *first* frame. Without it React schedules the
-  // initial commit and the body is still empty — every assertion would pass without anything being true.
-  flushSync(() => root.render(React.createElement(mod.App)));
-  const firstPaint = w.document.body.textContent || '';
+  const text = () => w.document.body.textContent || '';
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  let root = null;
 
-  if (paste) {
+  /** Mount (or re-mount) the app and return what the very first frame contains. */
+  async function mount() {
+    const container = w.document.getElementById('root');
+    // Unmount before re-mounting: React keeps a root bound to the node, so wiping innerHTML and calling
+    // createRoot again on it warns (and the second root would fight the first over the same DOM).
+    if (root) {
+      flushSync(() => root.unmount());
+      root = null;
+    }
+    container.innerHTML = '';
+    // A fresh query is a fresh module, so App's module-scope boot cache is cold again — a real reload.
+    const mod = await import(`${pathToFileHref(appPath)}?v=${IMPORT_SEQ++}`);
+    root = createRoot(container);
+    // flushSync, because every assertion here is about the *first* frame. Without it React defers the
+    // initial commit, body.textContent is '', and "the sample never painted" passes while proving nothing.
+    flushSync(() => root.render(React.createElement(mod.App)));
+    return text();
+  }
+
+  function paste(payload) {
     const event = new w.Event('paste', { bubbles: true, cancelable: true });
-    event.clipboardData = { getData: () => paste };
+    event.clipboardData = { getData: () => payload };
     w.dispatchEvent(event);
   }
-  await new Promise(resolve => setTimeout(resolve, 400));
-  const settled = w.document.body.textContent || '';
-  root.unmount();
-  for (const key of ['window', 'document', 'navigator', 'localStorage', 'indexedDB', 'matchMedia', 'ResizeObserver', 'IntersectionObserver']) {
-    delete globalThis[key];
+
+  async function click(label) {
+    const target = [...w.document.querySelectorAll('button, a, [role="button"]')].find(
+      el => (el.textContent || '').includes(label)
+    );
+    if (!target) throw new Error(`nothing clickable containing "${label}" — first paint was: ${text().slice(0, 200)}`);
+    target.click();
+    await sleep(60);
+    return text();
   }
+
+  async function settle(ms = 400) {
+    await sleep(ms);
+    return text();
+  }
+
+  function close() {
+    try {
+      root?.unmount();
+    } catch {
+      /* already gone */
+    }
+    // Closing the window kills its timers. Deleting the globals instead was the bug: the app keeps a toast
+    // timer (and the boot effect keeps a few of its own), and a setState that fires after the check is over
+    // finds `window` gone and throws through react-dom's event-priority lookup — a crash that outruns the
+    // assertion report and makes a passing run look like a failing one.
+    try {
+      dom.close();
+    } catch {
+      /* jsdom already shut down */
+    }
+  }
+
+  return { w, idb, mount, reload: mount, paste, click, settle, close, text, storage: { get: k => w.localStorage.getItem(k) } };
+}
+
+async function scenario({ name, seed, bootHint, savedIds, readDelayMs = 0, paste = null }) {
+  const ws = await openWorkspace({ seed, bootHint, savedIds, readDelayMs });
+  const firstPaint = await ws.mount();
+  if (paste) ws.paste(paste);
+  const settled = await ws.settle();
+  const idb = ws.idb;
+  ws.close();
   return { firstPaint, settled, idb };
 }
+
 
 function pathToFileHref(p) {
   return 'file://' + p;
@@ -209,6 +272,13 @@ await esbuild.build({
   ]
 });
 
+/**
+ * Process-wide, on purpose. `?v=N` is what makes an import a fresh module instance, and App's first-paint
+ * decision is memoised at module scope — a counter that restarts per workspace would hand the next check the
+ * previous check's cached decision, which reads as "the veil never appears" and is a fixture bug, not a
+ * product one.
+ */
+let IMPORT_SEQ = 0;
 const results = [];
 const check = async (label, fn) => {
   const t0 = Date.now();
@@ -278,7 +348,69 @@ await check('⌘V while the store is still reading survives the read', async () 
   );
 });
 
+await check('a ⌘V transfer lands, retires the Figma pill, and is where the next reload lands', async () => {
+  // This is the flow the user reported, end to end: open from Figma, paste, press ⌘R. Nothing here is
+  // seeded — the boot mirror has to be written by the app itself, which is the half the earlier scenarios
+  // assumed and therefore never proved.
+  const ws = await openWorkspace({ url: 'https://studio.test/?from=figma' });
+  const first = await ws.mount();
+  assert.ok(!first.includes(DEMO_NAME), `the handoff entry painted the sample project first: ${first.slice(0, 160)}`);
+  const waiting = await ws.settle();
+  assert.ok(
+    waiting.includes('Waiting for your Figma handoff'),
+    `the handoff entry never offered the paste at all — got: ${waiting.slice(0, 160)}`
+  );
+  // Deliberately NOT asserting that the sample's name is absent from the DOM here. The demo screen stays
+  // mounted behind this stage, and `.handoff-waiting` is an opaque fixed overlay (inset:0, background:
+  // var(--bg-canvas) in styles.css), so the user sees the card, not the sample. jsdom does no layout, so
+  // "covered" is not assertable in this file — the first-paint/veil assertions above are where paint order
+  // is proven. What this check owns is that the stage exists at all, which it previously did not.
+
+  ws.paste(JSON.stringify([storedScreen('Imported From Figma', { id: 'scr-fig', source: 'figma-plugin' })]));
+  const landed = await ws.settle();
+  assert.ok(landed.includes('Imported From Figma'), 'the paste did not land');
+  assert.ok(
+    !landed.includes('Waiting for your Figma handoff') && !landed.includes('Ready from Figma'),
+    'the prompt is still on screen after a transfer that worked — this is the stuck "Ready from Figma / Paste" button'
+  );
+
+  const hint = JSON.parse(ws.storage.get(BOOT_KEY) || 'null');
+  assert.ok(hint, 'a transfer must write the boot mirror, or the next reload has nothing to go back to');
+  assert.equal(hint.view, 'editor', `the mirror says ${JSON.stringify(hint)} — the session was in a file`);
+  assert.equal(hint.screenId, 'scr-fig', 'and it has to name the screen that was on screen');
+  assert.ok(JSON.parse(ws.storage.get(SAVED_IDS_KEY) || '[]').includes('scr-fig'), 'the pasted screen must be persisted, not just live state');
+
+  const reloaded = await ws.reload();
+  assert.ok(!reloaded.includes(DEMO_NAME), `the reload flashed the sample again: ${reloaded.slice(0, 160)}`);
+  const reloadedSettled = await ws.settle();
+  assert.ok(reloadedSettled.includes('Imported From Figma'), 'a reload from inside the file must come back to the file');
+  ws.close();
+});
+
+await check('opening a file from the dashboard is remembered across a reload', async () => {
+  // Same guarantee through the other door: click a card, then press ⌘R. If the mirror is only written by the
+  // paste path, a user who just *looked* at a design still gets dumped on the dashboard.
+  const ws = await openWorkspace({ seed: [storedScreen('My Checkout', { id: 'scr-shop' })], savedIds: ['scr-shop'] });
+  await ws.mount();
+  const settled = await ws.settle();
+  assert.ok(settled.includes('My Checkout'), 'the stored screen should be listed on the dashboard');
+  const clicked = await ws.click('My Checkout');
+  assert.ok(
+    /My Checkout/.test(clicked) && !clicked.includes('Recents'),
+    'clicking a card should leave the dashboard — the click handler is what this test is actually about'
+  );
+  const hint = JSON.parse(ws.storage.get(BOOT_KEY) || 'null');
+  assert.ok(hint && hint.view === 'editor' && hint.screenId === 'scr-shop', `the view change was never mirrored (${JSON.stringify(hint)})`);
+  const reloaded = await ws.reload();
+  assert.ok(!reloaded.includes(DEMO_NAME), `reload from inside a file showed the sample design: ${reloaded.slice(0, 160)}`);
+  assert.ok(reloaded.includes('Opening your workspace'), 'and it should veil while the store is read, not paint the dashboard');
+  ws.close();
+});
+
 fs.rmSync(OUT_DIR, { recursive: true, force: true });
 const failed = results.filter(ok => !ok).length;
 console.log(`\n${results.length - failed}/${results.length} boot checks passed.\n`);
-if (failed) process.exitCode = 1;
+// Exit deliberately. Each scenario leaves a jsdom window behind, and whatever a mounted app had pending
+// (a presence beat, a toast timer, a service-worker probe) keeps the event loop alive for minutes after the
+// verdict is printed — long enough that this looks like a hanging test suite instead of a passing one.
+process.exit(failed ? 1 : 0);
