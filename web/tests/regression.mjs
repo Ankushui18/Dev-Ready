@@ -3232,10 +3232,31 @@ try {
         // it used to sit after `await Promise.all(toPersist.map(saveScreen))`, so for one frame the card was
         // gone (`hasUserWork`) and the pill was up (`handoffPrompt` still 'waiting') — which is the "paste
         // button is stuck" the E2E names out loud: "the pill must not outlive the transfer".
-        const hydrateCall = appSrc.match(/upsertScreens\(\s*loadedList,\s*announceMsg,\s*\{\s*retirePrompt:\s*Boolean\(incomingShareId\)\s*\}\s*\)/);
+        const hydrateCall = appSrc.match(/upsertScreens(?:Ref\.current)?\(\s*loadedList,\s*announceMsg,\s*\{\s*retirePrompt:\s*Boolean\(incomingShareId\)\s*\}\s*\)/);
         assert.ok(
           hydrateCall,
           'the boot hydration has to opt out of retiring the prompt, or loading the saved sample silences the ask for a paste'
+        );
+        // The share-link recipient's stuck overlay. `loadingCloud` hides the entire app, so it may never be
+        // released from inside `if (alive)`, and the boot effect may never depend on a callback whose identity
+        // its own landing changes — the two halves of one bug, both found by reading what the browser did.
+        assert.ok(
+          !/if \(alive\) setLoadingCloud\(false\)/.test(appSrc),
+          'a gate that hides the whole app cannot be released only while the effect is still mounted: the aborted run is the one that did the work, and the recipient sits on "Decrypting shared design…" over an already-saved file'
+        );
+        assert.match(appSrc, /const upsertScreensRef = useRef\(upsertScreens\);/, 'the boot effect needs the current upsertScreens without depending on it');
+        // The other half of the same complaint: a `?s=` recipient who annotates is writing into a frozen
+        // snapshot, and the room they are connected to carries status and comments only. Saying so at the box
+        // they are typing in is the fix — the affordance otherwise promises a collaboration that cannot happen.
+        const inspectorSrc = fs.readFileSync(path.join(WEB_DIR, 'src/components/RightInspector.tsx'), 'utf8');
+        assert.match(
+          inspectorSrc,
+          /bundle\.source === 'cloud-link' && \(\s*\n\s*<div className="insp-local-note"/,
+          'the annotations block has to warn on a shared copy, or the notes look filed with the designer while they never leave the laptop'
+        );
+        assert.ok(
+          !/\}, \[upsertScreen, notify, tryRelayToExistingTab\]\);/.test(appSrc),
+          'the boot effect must not list upsertScreen as a dependency — landing a shared design sets activeView, which recreates it, which re-runs and aborts the run that just fetched the link'
         );
         const retireAt = appSrc.indexOf('setHandoffPrompt(\'off\');');
         const writeAt = appSrc.indexOf('await Promise.all(toPersist.map(item => saveScreen(item)))');

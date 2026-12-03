@@ -584,6 +584,19 @@ export const App: React.FC = () => {
     await upsertScreens([bundle], announce);
   }, [upsertScreens]);
 
+  /**
+   * `upsertScreens` is recreated whenever `activeView` or `activeScreenId` changes — and a successful import is
+   * what sets those. The boot effect used to list it as a dependency, so the act of landing a shared design
+   * re-ran the effect, unmounted the run that had just fetched it, and that run's `finally` was the only place
+   * the decrypt overlay got released (and its sibling had already cleaned `?s=` from the URL, so nobody came
+   * back). One-shot boot work reads its collaborators through this ref instead: always the current function,
+   * never a reason to re-run. `teamRef` exists for the same reason one effect earlier in this file.
+   */
+  const upsertScreensRef = useRef(upsertScreens);
+  useEffect(() => {
+    upsertScreensRef.current = upsertScreens;
+  });
+
   // Listen for incoming plugin/link handoffs relayed from a newly opened duplicate browser tab
   useEffect(() => {
     if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return;
@@ -747,7 +760,7 @@ export const App: React.FC = () => {
               : `Loaded "${first.name}"`;
         // A store read is not a transfer: only a payload that actually arrived (a `?s=`/`#b=` link) may retire
         // the prompt, or the sample design that happens to be saved silences the ask for a paste.
-        await upsertScreens(loadedList, announceMsg, {
+        await upsertScreensRef.current(loadedList, announceMsg, {
           retirePrompt: Boolean(incomingShareId)
         });
         // Clean the query/hash payload from the address bar so refreshes never duplicate or re-import
@@ -767,7 +780,12 @@ export const App: React.FC = () => {
           isRelayingRef.current = false;
           if (alive) notify(err instanceof Error ? err.message : 'Failed to load shared screen');
         } finally {
-          if (alive) setLoadingCloud(false);
+          // Unconditional, and that is the whole point: `loadingCloud` is not a toast. While it is true the app
+          // renders nothing at all (`loadingCloud || relayedNotice ? null : …`), so a run that was aborted on the
+          // way out left the person you shared with staring at "Decrypting shared design…" forever while the
+          // design sat saved underneath them. Releasing a full-screen gate on `alive` is the bug — the run that
+          // did the work is precisely the run that gets unmounted, because its own landing re-runs this effect.
+          setLoadingCloud(false);
         }
       } else if (inlineBundle) {
         setShowSamplePill(false);
@@ -780,7 +798,7 @@ export const App: React.FC = () => {
           isRelayingRef.current = false;
           if (alive) notify('Invalid bundle in URL');
         } finally {
-          if (alive) setLoadingCloud(false);
+          setLoadingCloud(false);  // same reason as the `?s=` branch: never gated on `alive`
         }
       } else {
         isRelayingRef.current = false;
@@ -803,7 +821,9 @@ export const App: React.FC = () => {
     return () => {
       alive = false;
     };
-  }, [upsertScreen, notify, tryRelayToExistingTab]);
+    // Once per mount, on purpose. `notify` and `tryRelayToExistingTab` are already stable, and the one value
+    // that was not is now behind a ref — see upsertScreensRef.
+  }, []);
 
   useEffect(() => {
     const onPaste = async (e: ClipboardEvent) => {
