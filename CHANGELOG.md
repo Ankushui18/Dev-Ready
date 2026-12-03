@@ -63,6 +63,17 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 - **`/api/handoff` can now be backed by Supabase (Postgres/PostgREST), not just Upstash Redis.** A share link is only as short as the store behind it: with no durable store the API answers `durable: false`, and the studio hands out a self-contained `#b=` link that carries the whole screen in the URL. `web/supabase/schema.sql` creates one table (`devready_kv`: key, jsonb value, `expires_at`) and one `security definer` function (`devready_incr`) — no client library, no runtime dependency, just `fetch()`. Setting `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` makes every handoff link ~120 characters, revocable, TTL'd 1–30 days, and queryable SQL. The same store now backs team sync, MCP tokens and the per-IP rate limiter: rate-limit and metric counters go through `devready_incr` because a read-then-write would let two concurrent requests both see the old count, and expired rows are treated as missing on read rather than waiting for a cron sweep. `GET /api/health` reports `backend: 'supabase'` and a 404 there names the schema file to run.
 
 ### Fixed
+- **Deleting every file no longer brings the sample deck back.** An empty workspace and a first run looked
+  identical to the app — both read zero rows — so the deck that seeds the first paint (IndexedDB answers late)
+  survived a delete-all in three places at once: the editor sidebar synthesized `[activeScreen]`, the dashboard's
+  "return to" chip named a screen that no longer existed, and the next reload re-seeded `DEMO_SCREENS` because
+  `mergeHydration` keeps what the read never saw. Storage now remembers one fact — a *real* screen was saved or
+  deleted here (`devready-studio-workspace-used-v1`, written by saves where `source !== 'demo'`, never by a read,
+  so a first-time visitor still gets the deck on their second visit) — `withoutSampleDeck(list, true)` separates
+  "emptied" from "unused", and `initialScreens()` adopts the mark from the un-pruned recents mirror so a workspace
+  emptied on an earlier build is recognised without a migration. An emptied workspace now lands on a
+  "Your workspace is empty" state that offers the two real doors in, and hides "Explore sample files" when there
+  is no deck left to explore.
 - **Photos are no longer a silent absence.** An `IMAGE` fill used to be invisible twice over: the bridge plugin's
   `extractFills` serialised `SOLID` and `GRADIENT_LINEAR` and dropped everything else, so a pasted screen carried
   no record that a photo was there; and the canvas read `layer.fills` only, never `layer.imageUrl`, so even a

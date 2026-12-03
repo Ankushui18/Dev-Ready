@@ -58,6 +58,8 @@ function storageKey(name) {
 }
 const SAVED_IDS_KEY = storageKey('SAVED_IDS_KEY');
 const BOOT_KEY = storageKey('BOOT_KEY');
+const WORKSPACE_USED_KEY = storageKey('WORKSPACE_USED_KEY');
+const RECENTS_KEY = storageKey('RECENTS_KEY');
 
 function storedScreen(name, extra = {}) {
   return {
@@ -131,7 +133,7 @@ function makeIdb(rows, readDelayMs) {
  * it is a second render. Importing the bundle again under a fresh query string gives a fresh module while the
  * window keeps its localStorage and IndexedDB, which is precisely what pressing ⌘R does.
  */
-async function openWorkspace({ url = 'https://studio.test/', seed = [], readDelayMs = 0, bootHint = null, savedIds = null, relayNeverAcks = false, clipboardText = null }) {
+async function openWorkspace({ url = 'https://studio.test/', seed = [], readDelayMs = 0, bootHint = null, savedIds = null, relayNeverAcks = false, clipboardText = null, recents = null, workspaceUsed = false }) {
   const dom = new JSDOM(`<!doctype html><html><body><div id="root"></div></body></html>`, {
     url,
     pretendToBeVisual: true
@@ -185,6 +187,8 @@ async function openWorkspace({ url = 'https://studio.test/', seed = [], readDela
 
   for (const [key, value] of Object.entries(bootHint || {})) w.localStorage.setItem(key, value);
   if (savedIds) w.localStorage.setItem(SAVED_IDS_KEY, JSON.stringify(savedIds));
+  if (recents) w.localStorage.setItem(RECENTS_KEY, JSON.stringify(recents));
+  if (workspaceUsed) w.localStorage.setItem(WORKSPACE_USED_KEY, 'true');
 
   const React = (await import(pathToFileHref(require2.resolve('react')))).default;
   const { createRoot } = await import(pathToFileHref(require2.resolve('react-dom/client')));
@@ -220,6 +224,15 @@ async function openWorkspace({ url = 'https://studio.test/', seed = [], readDela
     w.dispatchEvent(event);
   }
 
+  /** Icon buttons carry a `title` and no text, which is how a card's Remove is reached. */
+  async function clickTitle(title) {
+    const target = [...w.document.querySelectorAll('[title]')].find(el => el.getAttribute('title') === title);
+    if (!target) throw new Error(`nothing titled "${title}" in the DOM — text was: ${text().slice(0, 200)}`);
+    target.click();
+    await sleep(60);
+    return text();
+  }
+
   async function click(label) {
     const target = [...w.document.querySelectorAll('button, a, [role="button"]')].find(
       el => (el.textContent || '').includes(label)
@@ -252,11 +265,11 @@ async function openWorkspace({ url = 'https://studio.test/', seed = [], readDela
     }
   }
 
-  return { w, idb, mount, reload: mount, paste, click, settle, close, text, storage: { get: k => w.localStorage.getItem(k) } };
+  return { w, idb, mount, reload: mount, paste, click, clickTitle, settle, close, text, storage: { get: k => w.localStorage.getItem(k) } };
 }
 
-async function scenario({ name, seed, bootHint, savedIds, readDelayMs = 0, paste = null }) {
-  const ws = await openWorkspace({ seed, bootHint, savedIds, readDelayMs });
+async function scenario({ name, seed, bootHint, savedIds, readDelayMs = 0, paste = null, recents = null, workspaceUsed = false }) {
+  const ws = await openWorkspace({ seed, bootHint, savedIds, readDelayMs, recents, workspaceUsed });
   const firstPaint = await ws.mount();
   if (paste) ws.paste(paste);
   const settled = await ws.settle();
@@ -437,6 +450,78 @@ await check('a ⌘V transfer lands, retires the Figma pill, and is where the nex
   const reloadedSettled = await ws.settle();
   assert.ok(reloadedSettled.includes('Imported From Figma'), 'a reload from inside the file must come back to the file');
   ws.close();
+});
+
+await check('deleting every screen leaves the workspace empty, and the sample does not return', async () => {
+  // The report, end to end: every recent file deleted, and the built-in sample walked back in. Two halves,
+  // both real — an empty `screens` handed the editor and the dashboard chip the placeholder deck, and the
+  // next reload re-seeded it because a store with no rows is indistinguishable from a browser nobody used.
+  const ws = await openWorkspace({ url: 'https://studio.test/?from=figma' });
+  await ws.mount();
+  await ws.settle();
+  ws.paste(JSON.stringify([storedScreen('My Dashboard', { id: 'scr-del', source: 'figma-plugin' })]));
+  const landed = await ws.settle();
+  assert.ok(landed.includes('My Dashboard'), 'the paste did not land, so there was nothing here to delete');
+  assert.equal(ws.storage.get(WORKSPACE_USED_KEY), 'true', 'storing a screen of your own is what marks the workspace used');
+
+  await ws.clickTitle('Back to Recents / Projects'); // the dashboard is where a card and its Remove live
+  await ws.clickTitle('Remove project'); // the card asks for a confirm before it deletes, like the real flow
+  const afterRemove = await ws.clickTitle('Confirm delete');
+  // The card is gone (the undo toast still names what was removed, so the count is the honest signal) …
+  assert.ok(/Recents0/.test(afterRemove.replace(/\s+/g, '')), `the workspace still lists the screen after a confirmed delete: ${afterRemove.slice(0, 200)}`);
+  assert.ok(
+    !afterRemove.includes(DEMO_NAME),
+    `the placeholder deck appeared where the deleted screen was: ${afterRemove.slice(0, 220)}`
+  );
+  // The "return to" chip lives in an attribute, so textContent cannot see it — and it is the one control that
+  // could walk a user straight back into the sample project from an empty workspace.
+  const chip = ws.w.document.querySelector('[title^="Return to"]');
+  assert.ok(
+    !chip || !chip.getAttribute('title').includes(DEMO_NAME),
+    `the dashboard chip offers a screen that no longer exists: ${chip && chip.getAttribute('title')}`
+  );
+
+  const reloaded = await ws.reload();
+  assert.ok(!reloaded.includes(DEMO_NAME), `the reload seeded a workspace its owner emptied: ${reloaded.slice(0, 220)}`);
+  const settledEmpty = await ws.settle();
+  assert.ok(!settledEmpty.includes(DEMO_NAME), 'the sample showed up once the store read finished');
+  assert.ok(
+    settledEmpty.includes('Your workspace is empty'),
+    `an emptied workspace is not a first run, so it must not be told to clear filters: ${settledEmpty.slice(0, 220)}`
+  );
+  assert.ok(
+    settledEmpty.includes('Import via Figma URL'),
+    `an emptied workspace has to offer the way back in, not a blank wall: ${settledEmpty.slice(0, 220)}`
+  );
+  assert.ok(
+    !settledEmpty.includes('Explore sample files'),
+    'the door to the sample deck is closed when there is no deck — the button would open an empty section'
+  );
+  assert.deepEqual(JSON.parse(ws.storage.get(SAVED_IDS_KEY) || '[]'), [], 'the delete never reached the persisted mirror');
+  assert.equal(ws.storage.get(WORKSPACE_USED_KEY), 'true', 'and the fact that this browser was used survives the delete');
+  ws.close();
+});
+
+await check('a workspace emptied on an earlier build does not get the deck back either', async () => {
+  // The upgrade case, and the one this reader is actually in: they deleted their files before the mark
+  // existed, so the store is empty and no mark says why. The recents mirror is what tells those apart — it
+  // names a screen of theirs, and nothing prunes it.
+  const { firstPaint, settled } = await scenario({
+    name: 'emptied-before-this-build',
+    seed: [],
+    savedIds: [],
+    recents: { 'scr-old': Date.now() - 60000 }
+  });
+  assert.ok(!firstPaint.includes(DEMO_NAME), `the first paint held the sample for an upgraded, emptied workspace: ${firstPaint.slice(0, 200)}`);
+  assert.ok(!settled.includes(DEMO_NAME), `the deck walked in after the store read: ${settled.slice(0, 200)}`);
+  assert.ok(settled.includes('Your workspace is empty'), 'and the empty state, not a filter hint, is what they should read');
+});
+
+await check('a first-time visitor still gets the sample deck on their second visit', async () => {
+  // The other half of the same rule, so the fix cannot become "nobody ever sees the sample": reading an empty
+  // store marks nothing, and an untouched browser is still a first run.
+  const second = await scenario({ name: 'still-a-first-run', seed: [], savedIds: [] });
+  assert.ok(second.settled.includes(DEMO_NAME), `a returning visitor with no screens of their own lost the sample: ${second.settled.slice(0, 200)}`);
 });
 
 await check('a portable link opens on its own — the decrypt overlay cannot outlive the load', async () => {

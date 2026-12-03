@@ -191,6 +191,14 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
     return { all: primaryPool.length, pinned, imports, ready, samples };
   }, [screens, pinnedSet]);
 
+  /**
+   * Nothing is filtered out here — the shelf is simply empty, because its owner deleted what was on it. It
+   * gets its own copy: "No matching screens" implies a search that was never run, and an empty workspace is
+   * the state this app used to fill with the sample deck, which is exactly what the owner asked it to stop
+   * doing. So the empty state says what is true and offers the two doors that lead to real work.
+   */
+  const blankWorkspace = screens.length === 0 && !query && statusFilter === 'all';
+
   const visibleScreens = useMemo(() => {
     const q = query.trim().toLowerCase();
     const hasReal = counts.imports > 0;
@@ -966,30 +974,34 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
           {visibleScreens.length === 0 ? (
             <div className="ws-empty">
               <div className="ws-empty-ic">
-                {section === 'pinned' ? (
+                {section === 'pinned' && !blankWorkspace ? (
                   <Star size={22} />
-                ) : section === 'imports' ? (
+                ) : section === 'imports' || blankWorkspace ? (
                   <FolderInput size={22} />
                 ) : (
                   <Search size={22} />
                 )}
               </div>
               <h2>
-                {section === 'pinned' && !query
-                  ? 'No pinned screens yet'
-                  : section === 'imports' && !query && statusFilter === 'all'
-                    ? 'No imported Figma files yet'
-                    : 'No matching screens'}
+                {blankWorkspace
+                  ? 'Your workspace is empty'
+                  : section === 'pinned' && !query
+                    ? 'No pinned screens yet'
+                    : section === 'imports' && !query && statusFilter === 'all'
+                      ? 'No imported Figma files yet'
+                      : 'No matching screens'}
               </h2>
               <p>
-                {section === 'pinned' && !query
-                  ? 'Click the star icon on any screen card to pin your active sprint screens to the top.'
-                  : section === 'imports' && !query && statusFilter === 'all'
-                    ? 'Import directly from a Figma URL, download the Figma Bridge plugin (.zip), or drop a .devready.json bundle onto this window.'
-                    : 'Try clearing your search query or switching status filters.'}
+                {blankWorkspace
+                  ? 'What you deleted stays deleted — this browser holds no screens right now. Bring one back whenever you like: the sample deck is not a fallback, and nothing you removed will be re-added behind your back.'
+                  : section === 'pinned' && !query
+                    ? 'Click the star icon on any screen card to pin your active sprint screens to the top.'
+                    : section === 'imports' && !query && statusFilter === 'all'
+                      ? 'Import directly from a Figma URL, download the Figma Bridge plugin (.zip), or drop a .devready.json bundle onto this window.'
+                      : 'Try clearing your search query or switching status filters.'}
               </p>
               <div className="ws-empty-actions">
-                {section === 'imports' && !query && statusFilter === 'all' ? (
+                {blankWorkspace ? (
                   <>
                     <button
                       type="button"
@@ -1001,10 +1013,31 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                     <button
                       type="button"
                       className="fig-btn-ghost"
-                      onClick={() => setSection('samples')}
+                      onClick={() => onOpenImport('plugin')}
                     >
-                      Explore sample files
+                      Get the Bridge plugin
                     </button>
+                  </>
+                ) : section === 'imports' && !query && statusFilter === 'all' ? (
+                  <>
+                    <button
+                      type="button"
+                      className="fig-btn-primary"
+                      onClick={() => onOpenImport('figma-url')}
+                    >
+                      Import via Figma URL
+                    </button>
+                    {/* A first run is the only case with a deck to explore: `screens` holds it. On an emptied
+                        workspace the button would open a section with nothing in it. */}
+                    {counts.samples > 0 && (
+                      <button
+                        type="button"
+                        className="fig-btn-ghost"
+                        onClick={() => setSection('samples')}
+                      >
+                        Explore sample files
+                      </button>
+                    )}
                   </>
                 ) : section === 'pinned' && !query ? (
                   <button

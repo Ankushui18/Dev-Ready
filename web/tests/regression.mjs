@@ -2835,6 +2835,15 @@ try {
       const realOnly = ho.withoutSampleDeck([...mine, ...demo]);
       assert.deepEqual(realOnly.map(s => s.id), ['figma-a', 'figma-b']);
       assert.deepEqual(ho.withoutSampleDeck(demo).map(s => s.id), demo.map(s => s.id), 'a first run keeps the sample: it is the only thing there to learn from');
+      // The other empty: an owner who deleted every screen. Row count cannot tell that from a first run, so
+      // the caller says which it is — this is the whole "I deleted my files and the sample came back" fix.
+      assert.deepEqual(ho.withoutSampleDeck(demo, true).map(s => s.id), [], 'an emptied workspace does not get the deck back');
+      assert.deepEqual(ho.withoutSampleDeck([], true), [], 'and a store that read back empty stays empty');
+      assert.deepEqual(
+        ho.withoutSampleDeck([...demo, ...mine], true).map(s => s.id),
+        ['figma-a', 'figma-b'],
+        'a paste that landed during the read survives it, history or not'
+      );
       const untouched = [...demo, ...mine];
       ho.withoutSampleDeck(untouched);
       assert.equal(untouched.length, demo.length + 2, 'and it must not mutate the list it is given');
@@ -3510,6 +3519,13 @@ try {
         const st = await loadBuilt('lib/storage.js');
         assert.equal(st.loadBootHint(), null, 'a clean browser has no session to restore');
         assert.equal(st.loadSavedIds().length, 0);
+        assert.equal(st.hasWorkspaceHistory(), false, 'a virgin browser has no history, so it gets the deck');
+        await st.loadSavedScreens();
+        assert.equal(
+          st.hasWorkspaceHistory(),
+          false,
+          'a read must not mark anything: an empty store is not ownership, or a first-time visitor loses the sample on their second reload'
+        );
         st.saveBootHint('editor', 'scr-7');
         assert.equal(st.loadBootHint(), null, 'with nothing persisted the hint must not promise a screen');
 
@@ -3548,15 +3564,69 @@ try {
         assert.equal(boot.decideBoot({ ...home, hint: st.loadBootHint() }).veil, true, 'the upgrade boot must not paint the sample');
         store.set(bootKeyOf('SAVED_IDS_KEY'), '[]');
         assert.equal(st.loadBootHint(), null, 'and with nothing persisted, a first run shows the sample with no veil');
+
+        // --- 5b. the mark that outlives a delete-all ------------------------------------------------
+        // `loadBootHint` is null in both of these browsers, and `loadSavedIds` is empty in both, so without a
+        // third fact the app cannot tell a first run from a workspace its owner emptied — which is exactly how
+        // "I deleted all my files" ended with three sample cards back on the shelf.
+        store.delete(bootKeyOf('WORKSPACE_USED_KEY'));
+        await st.saveScreen({ ...screen, id: 'scr-10', source: 'demo' });
+        assert.equal(st.hasWorkspaceHistory(), false, 'touching the sample is not having your own work either');
+        await st.saveScreen({ ...screen, id: 'scr-11', source: 'figma-plugin' });
+        assert.equal(st.hasWorkspaceHistory(), true, 'one screen of your own is enough');
+        for (const id of st.loadSavedIds()) await st.deleteScreen(id);
+        assert.equal(st.loadSavedIds().length, 0, 'the workspace is now empty');
+        assert.equal(st.hasWorkspaceHistory(), true, 'and empty is not the same as never used');
+
+        // The key is a name the store owns, not a literal a fixture guesses at.
+        assert.equal(store.get(bootKeyOf('WORKSPACE_USED_KEY')), 'true', 'the mark is the persisted fact');
+        store.delete(bootKeyOf('WORKSPACE_USED_KEY'));
+        assert.equal(st.hasWorkspaceHistory(), false, 'clearing site data really is a first run again');
         // --- 6. the wiring, pinned structurally ----------------------------------------------------
         // These read App.tsx because the defect was never the helper — it was the call site choosing
         // `setScreens(merged)` over folding the read into live state. A unit test of mergeHydration cannot
         // catch a boot effect that stops calling it, so the suite checks the call site directly.
         const appSrc = fs.readFileSync(path.join(WEB_DIR, 'src/App.tsx'), 'utf8');
+        // A sample deck that walks back onto a shelf the owner just cleared is the report; every half of
+        // that fix is a call site, so every half is pinned here.
         assert.match(
           appSrc,
-          /setScreens\(prev => withoutSampleDeck\(mergeHydration\(withoutSampleDeck\(prev\), mergedScreens\)\)\)/,
-          'the IndexedDB restore must fold into live state, not replace it — and both sides go through withoutSampleDeck, or the seeded deck survives the merge as a "fresh" row'
+          /useState<DevReadyBundle\[\]>\(initialScreens\)/,
+          'the first paint must not hold the deck on a browser that has had its own work'
+        );
+        const seedRule = appSrc.slice(appSrc.indexOf('function initialScreens'), appSrc.indexOf('export const App'));
+        assert.ok(
+          /hasWorkspaceHistory\(\) \? \[\] : DEMO_SCREENS/.test(seedRule),
+          'and the seed itself has to consult the mark, not the row count'
+        );
+        assert.ok(
+          /loadRecentsMap\(\)/.test(seedRule) && /markWorkspaceUsed\(\)/.test(seedRule),
+          'an emptied workspace from before the mark existed has to be recognised from the recents mirror'
+        );
+        assert.match(
+          appSrc,
+          /\} else if \(hasWorkspaceHistory\(\)\) \{[\s\S]{0,400}?setScreens\(prev => withoutSampleDeck\(prev, true\)\);/,
+          'an empty store read has to clear the seed, instead of leaving a first run on screen'
+        );
+        assert.match(
+          appSrc,
+          /if \(removed && removed\.source !== 'demo'\) markWorkspaceUsed\(\);/,
+          'deleting your last real screen is still proof the workspace was used'
+        );
+        assert.match(
+          appSrc,
+          /return workspaceHasHistory \? \[\] : \[activeScreen\];/,
+          'the editor sidebar must not synthesize a sample row for an emptied workspace'
+        );
+        assert.match(
+          appSrc,
+          /lastActiveScreen=\{activeScreenExists \? activeScreen : null\}/,
+          'the home chip may only name a screen that is still there'
+        );
+        assert.match(
+          appSrc,
+          /setScreens\(prev => withoutSampleDeck\(mergeHydration\(withoutSampleDeck\(prev, true\), mergedScreens\), true\)\)/,
+          'the IndexedDB restore must fold into live state, not replace it — and both sides go through withoutSampleDeck with the emptied-workspace flag, or the seeded deck survives the merge as a "fresh" row'
         );
         assert.match(
           appSrc,
