@@ -25,6 +25,10 @@ const isDemo = (s: HandoffScreen) => s.source === 'demo';
 /**
  * Which screen a handoff entry should land on. `recents` is the id → last-opened timestamp map the app
  * keeps; screens never opened fall back to their `updatedAt` so a just-imported screen still wins.
+ *
+ * The two are compared, not chained: a design re-copied from Figma a moment ago has a fresh `updatedAt` even
+ * if the browser has been opening a different file all week, and "Copy for Web" landing back on last week's
+ * favourite is what made a handoff look like it had loaded the wrong project.
  */
 export function decideHandoffLanding(
   screens: HandoffScreen[],
@@ -32,10 +36,43 @@ export function decideHandoffLanding(
 ): HandoffLanding {
   const real = screens.filter(s => s && !isDemo(s));
   if (!real.length) return { kind: 'waiting' };
-  const stampOf = (s: HandoffScreen) =>
-    recents[s.id] || (s.updatedAt ? Date.parse(s.updatedAt) || 0 : 0);
+  const stampOf = (s: HandoffScreen) => {
+    const opened = typeof recents[s.id] === 'number' ? recents[s.id] : 0;
+    const stamped = s.updatedAt ? Date.parse(s.updatedAt) || 0 : 0;
+    return Math.max(opened, stamped);
+  };
   const best = [...real].sort((a, b) => stampOf(b) - stampOf(a))[0];
   return { kind: 'screen', id: best.id };
+}
+
+/**
+ * The built-in sample deck, filtered out as soon as the workspace holds anything of the user's own.
+ *
+ * `screens` has to be seeded synchronously (IndexedDB answers later), and a store read that returns only
+ * the user's screens does not remove that seed — `mergeHydration` even keeps live items the read never saw,
+ * because for a paste that is the right call. So the sample used to survive every reload: one more row in
+ * the sidebar, and the whole sidebar whenever the restored screen id still pointed at it. If you have
+ * added a file, the sample is not part of your workspace and is never shown as if it were.
+ *
+ * A first run — nothing of the user's own yet — keeps the deck: it is the only thing there to learn from,
+ * and the waiting card that offers it is only rendered in exactly that state.
+ */
+export function withoutSampleDeck<T extends HandoffScreen>(screens: T[]): T[] {
+  const real = screens.filter(s => s && !isDemo(s));
+  return real.length ? real : screens;
+}
+
+/**
+ * Which screen to show for `wanted`. A sample screen is a legitimate answer only while it is the only
+ * work there is: once the user has their own, an id that points at the deck (a stale boot-hint mirror, a
+ * deleted row, a handoff that has not landed yet) opens the screen at the top of their own list instead of
+ * the sample.
+ */
+export function pickActiveScreen<T extends HandoffScreen>(screens: T[], wanted: string | null): T | undefined {
+  const wantedScreen = wanted == null ? undefined : screens.find(s => s && s.id === wanted);
+  const real = screens.filter(s => s && !isDemo(s));
+  if (real.length) return wantedScreen && !isDemo(wantedScreen) ? wantedScreen : real[0];
+  return wantedScreen || screens[0];
 }
 
 /**

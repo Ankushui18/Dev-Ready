@@ -75,7 +75,7 @@ through where a browser would still understand it and dropped where a generated 
 | Mode | How it works | Cost |
 |---|---|---|
 | **1-Click Encrypted Link** | Companion plugin (`web/figma-bridge-plugin/`) compresses + **AES-256-GCM encrypts** the frame locally, uploads ciphertext to Vercel `/api/handoff` (7-day TTL in Supabase/Postgres or Upstash Redis — both free at this scale, see *Deploy to Vercel* below), and opens `https://your-app.vercel.app/?s=<id>#k=<key>` directly. Server never sees the key (`#k=`). | **$0 / month** |
-| **Offline Clipboard Bridge** | Click **Copy for Web** → opens Web Studio → press `Ctrl+V` / `Cmd+V`. Works with zero server and unlimited size. | **$0 forever** |
+| **Offline Clipboard Bridge** | Click **Copy for Web** → opens Web Studio, which reads the code off the clipboard and opens that design (no keystroke in Chrome; `Ctrl+V` / `Cmd+V` is the fallback wherever the browser asks first). Works with zero server and unlimited size. | **$0 forever** |
 | **Durable store** | `/api/handoff`, team sync, MCP tokens and the rate limiter share one key→JSON store: Supabase/Postgres (`SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY`, schema in [`web/supabase/schema.sql`](supabase/schema.sql)) or Upstash Redis. Nothing works only with it — without one the store is per-instance memory and share links fall back to portable `#b=` URLs. In `npm run dev` only `/api/handoff` is served locally, so point `SUPABASE_URL` at your project from `web/.env.local` (git-ignored — it holds a secret) and the short-link path is testable without
    deploying. If the store host is unreachable the response says `degraded: true`, which is also how you
    can tell the file was read at all. | **$0 / month** |
@@ -174,6 +174,18 @@ one pure function — `web/src/lib/boot.ts`'s `decideBoot()` — and pinned by t
   ("Opening your workspace…") — without it the built-in sample paints first and looks, for about a second, like
   your project was gone. The veil also covers a workspace join (`?s=`), which is the same wait with a network
   attached.
+- **The sample deck is a first run, not a row in your workspace.** `screens` starts as the built-in deck so a
+  cold visit has something to look at, and the store read that follows is folded *into* it. So the deck is
+  dropped (`withoutSampleDeck`, in `web/src/lib/handoff.ts`) the moment the workspace holds anything of your
+  own — on the restore and on the paste path — and `pickActiveScreen` refuses to *open* a sample screen while
+  real work exists, including when the mirror still names one. A dashboard with your files on it has no sample
+  section, because there is nothing left to put in it.
+- **A handoff fetches its own payload.** `?from=figma` can only mean "a design is on the clipboard": the plugin
+  has no channel into an open tab. So the tab reads the clipboard once and imports it
+  (`adoptClipboardHandoff`), and `decideHandoffLanding` compares last-opened against last-imported per screen
+  instead of chaining them — a design copied a minute ago opens, a screen opened since a re-sync keeps its
+  place. A read the browser refuses is silent and falls back to the waiting card and its pill.
+
 - **Nothing you paste is thrown away.** The store's answer is *folded* into live state (`mergeHydration`), never
   dropped on top of it: a screen you pasted while the read was in flight stays on screen, and a stored copy only
   replaces it if it is strictly newer. A read that fails leaves local work exactly as it was.
