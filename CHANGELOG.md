@@ -63,6 +63,18 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 - **`/api/handoff` can now be backed by Supabase (Postgres/PostgREST), not just Upstash Redis.** A share link is only as short as the store behind it: with no durable store the API answers `durable: false`, and the studio hands out a self-contained `#b=` link that carries the whole screen in the URL. `web/supabase/schema.sql` creates one table (`devready_kv`: key, jsonb value, `expires_at`) and one `security definer` function (`devready_incr`) — no client library, no runtime dependency, just `fetch()`. Setting `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` makes every handoff link ~120 characters, revocable, TTL'd 1–30 days, and queryable SQL. The same store now backs team sync, MCP tokens and the per-IP rate limiter: rate-limit and metric counters go through `devready_incr` because a read-then-write would let two concurrent requests both see the old count, and expired rows are treated as missing on read rather than waiting for a cron sweep. `GET /api/health` reports `backend: 'supabase'` and a 404 there names the schema file to run.
 
 ### Fixed
+- **One handoff is one row on the shelf, and the toolbar remembers being told.** Selecting six artboards in
+  Figma and copying for web is one action, and the dashboard answered it with six unrelated cards — which read
+  as "the plugin made six files". `web/src/lib/projects.ts` now groups screens by the `fileName` the bridge
+  already stamps on every bundle, so a file with several screens is one row: the file's name, `6 screens · 4
+  ready`, the newest member's stamp, and the screen this browser opened most recently as the card in front. The
+  rest are one click away (`aria-expanded`, not a hidden div you have to know about), a file with one screen is
+  still a plain card — no folder chrome around a lone frame — the sample deck is never a project, and the sort
+  you picked still decides which project sits where, because grouping preserves the caller's order instead of
+  re-sorting it. While in there: the shelf's three toolbar controls (group by file, grid/list, sort) and the
+  shell's theme were plain `useState`, so a reload answered "grid, recently opened, every screen its own row,
+  dark" no matter what you had chosen. They are one validated record in `devready-studio-dashboard-view-v1`
+  (plus `devready-studio-theme-v1`, written from a single effect because three controls can change the theme).
 - **Deleting every file no longer brings the sample deck back.** An empty workspace and a first run looked
   identical to the app — both read zero rows — so the deck that seeds the first paint (IndexedDB answers late)
   survived a delete-all in three places at once: the editor sidebar synthesized `[activeScreen]`, the dashboard's

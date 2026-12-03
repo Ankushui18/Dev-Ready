@@ -27,7 +27,9 @@ import { computePageArtboardLayout } from './lib/pageLayout';
 import {
   deleteScreen,
   hasWorkspaceHistory,
+  loadTheme,
   markWorkspaceUsed,
+  saveTheme,
   loadPinnedIds,
   loadRecentsMap,
   loadBootHint,
@@ -161,6 +163,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (pwa.isOnline) setOfflineBannerDismissed(false);
   }, [pwa.isOnline]);
+
   const [activeScreenId, setActiveScreenId] = useState<string>(
     () => bootDecision().screenId || (hasWorkspaceHistory() ? '' : DEMO_SCREENS[0].id)
   );
@@ -172,7 +175,12 @@ export const App: React.FC = () => {
   const [unit, setUnit] = useState<UnitMode>('px');
   const [viewMode, setViewMode] = useState<CanvasViewMode>('inspect');
   const [canvasLayout, setCanvasLayout] = useState<'page' | 'focus'>('page');
-  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  // Read from storage, not hardcoded: three controls can change the theme, and a user who picked light mode
+  // and reloaded into a dark shell had effectively been told their choice was temporary.
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => loadTheme());
+  useEffect(() => {
+    saveTheme(theme);
+  }, [theme]);
   const [mobileDrawer, setMobileDrawer] = useState<'none' | 'layers' | 'inspect'>('none');
   const [zoom, setZoom] = useState(0.82);
   const [pan, setPan] = useState({ x: 0, y: 0 });

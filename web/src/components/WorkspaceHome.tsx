@@ -35,6 +35,8 @@ import {
 } from 'lucide-react';
 import type { DevReadyBundle, InspectLayer, ScreenStatus } from '../types';
 import { ArtboardVectorView } from './ArtboardVectorView';
+import { groupIntoProjects, hasMultiScreenProject, type DesignProject } from '../lib/projects';
+import { loadDashboardPrefs, saveDashboardPrefs, type DashboardPrefs } from '../lib/storage';
 import { PopoverSelect } from './PopoverSelect';
 import type { ImportTab } from './TransferModal';
 import { TrustSecurityModal } from './TrustSecurityModal';
@@ -143,10 +145,24 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
   const [section, setSection] = useState<WorkspaceSection>('recents');
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ScreenStatus>('all');
-  const [sortMode, setSortMode] = useState<SortMode>('recent');
-  const [layout, setLayout] = useState<'grid' | 'list'>('grid');
-  const [groupByFile, setGroupByFile] = useState(false);
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  // The toolbar's three choices, in one record: read once, patched on click, so the shelf you arranged is
+  // still arranged after a reload.
+  const [prefs, setPrefs] = useState<DashboardPrefs>(() => loadDashboardPrefs());
+  const sortMode = prefs.sort;
+  const layout = prefs.layout;
+  const patchPrefs = (patch: Partial<DashboardPrefs>) => {
+    setPrefs(prev => ({ ...prev, ...patch }));
+    saveDashboardPrefs(patch);
+  };
+  const setLayout = (next: 'grid' | 'list') => patchPrefs({ layout: next });
+  const setSortMode = (next: SortMode) => patchPrefs({ sort: next });
+  // The unit of the shelf. `'file'` means one row per Figma file with its screens inside, which is what a
+  // six-artboard copy actually was; `'screen'` is every screen on its own row. Read once, written on click, so
+  // the answer outlives a reload — a preference that resets is a preference the user stops believing in.
+  const groupMode = prefs.grouping;
+  // Projects start folded, and only the ones this session opened are unfolded: the whole point of the row is
+  // that six screens do not have to be six rows to be reachable.
+  const [openProjects, setOpenProjects] = useState<Record<string, boolean>>({});
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -240,17 +256,30 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
     return list;
   }, [screens, counts.imports, section, statusFilter, query, sortMode, recentsMap, layerCounts, pinnedSet]);
 
-  const groupedScreens = useMemo(() => {
-    if (!groupByFile) return null;
-    const groups = new Map<string, DevReadyBundle[]>();
-    for (const sc of visibleScreens) {
-      const key = sc.fileName?.trim() || 'Standalone Frames';
-      const arr = groups.get(key) || [];
-      arr.push(sc);
-      groups.set(key, arr);
+  const projects = useMemo(() => groupIntoProjects(visibleScreens, recentsMap), [visibleScreens, recentsMap]);
+  const usesProjects = groupMode === 'file' && hasMultiScreenProject(projects);
+
+  /**
+   * Runs of standalone screens share one grid, so a workspace of single frames looks exactly as it always did;
+   * only a file with more than one screen becomes a section. Grouping is therefore invisible until it earns
+   * its place, which is the difference between a tidy shelf and a wall of folder chrome.
+   */
+  const projectBlocks = useMemo(() => {
+    if (!usesProjects) return null;
+    const blocks: Array<
+      { kind: 'cards'; screens: DevReadyBundle[] } | { kind: 'project'; project: DesignProject<DevReadyBundle> }
+    > = [];
+    for (const p of projects) {
+      if (p.screens.length > 1) {
+        blocks.push({ kind: 'project', project: p });
+        continue;
+      }
+      const last = blocks[blocks.length - 1];
+      if (last && last.kind === 'cards') last.screens.push(...p.screens);
+      else blocks.push({ kind: 'cards', screens: [...p.screens] });
     }
-    return [...groups.entries()];
-  }, [groupByFile, visibleScreens]);
+    return blocks;
+  }, [usesProjects, projects]);
 
   const startRename = (sc: DevReadyBundle, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -928,9 +957,10 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
             <div className="ws-controls-right">
               <button
                 type="button"
-                className={`ws-pill ${groupByFile ? 'active' : ''}`}
-                onClick={() => setGroupByFile(v => !v)}
-                title="Group screens by Figma file"
+                className={`ws-pill ${groupMode === 'file' ? 'active' : ''}`}
+                onClick={() => patchPrefs({ grouping: groupMode === 'file' ? 'screen' : 'file' })}
+                title="One row per Figma file — its screens stay inside it"
+                aria-pressed={groupMode === 'file'}
               >
                 <Folder size={12} />
                 <span>Group by file</span>
@@ -1061,29 +1091,52 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
                 )}
               </div>
             </div>
-          ) : groupedScreens ? (
+          ) : projectBlocks ? (
             <div className="ws-groups">
-              {groupedScreens.map(([fileName, groupItems]) => {
-                const isCollapsed = Boolean(collapsedGroups[fileName]);
-                return (
-                  <section key={fileName} className="ws-group-section">
-                    <button
-                      type="button"
-                      className="ws-group-head"
-                      onClick={() =>
-                        setCollapsedGroups(prev => ({ ...prev, [fileName]: !prev[fileName] }))
-                      }
-                    >
-                      {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-                      <Folder size={13} className="ws-group-ic" />
-                      <span className="ws-group-title">{fileName}</span>
-                      <span className="ws-count-pill mono">{groupItems.length}</span>
-                    </button>
-                    {!isCollapsed &&
-                      (layout === 'grid' ? renderGridCards(groupItems) : renderListRows(groupItems))}
+              {projectBlocks.map((block, i) =>
+                block.kind === 'cards' ? (
+                  <React.Fragment key={`run-${i}`}>
+                    {layout === 'grid' ? renderGridCards(block.screens) : renderListRows(block.screens)}
+                  </React.Fragment>
+                ) : (
+                  <section key={block.project.key} className="ws-group-section">
+                    {(() => {
+                      const p = block.project;
+                      const isOpen = Boolean(openProjects[p.key]);
+                      const primary = p.screens.find(sc => sc.id === p.primaryId) || p.screens[0];
+                      const shown = isOpen ? p.screens : [primary];
+                      return (
+                        <>
+                          <button
+                            type="button"
+                            className="ws-group-head"
+                            onClick={() => setOpenProjects(prev => ({ ...prev, [p.key]: !prev[p.key] }))}
+                            title={
+                              isOpen
+                                ? `Hide the other ${p.screens.length - 1} screens in this file`
+                                : `Show all ${p.screens.length} screens you copied from this file`
+                            }
+                            aria-expanded={isOpen}
+                          >
+                            {isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                            <Folder size={13} className="ws-group-ic" />
+                            <span className="ws-group-title">{p.title}</span>
+                            <span className="ws-count-pill mono">
+                              {p.screens.length} screens
+                              {p.readyCount > 0 && p.readyCount < p.screens.length
+                                ? ` · ${p.readyCount} ready`
+                                : p.readyCount === p.screens.length
+                                  ? ' · all ready'
+                                  : ''}
+                            </span>
+                          </button>
+                          {layout === 'grid' ? renderGridCards(shown) : renderListRows(shown)}
+                        </>
+                      );
+                    })()}
                   </section>
-                );
-              })}
+                )
+              )}
             </div>
           ) : layout === 'grid' ? (
             renderGridCards(visibleScreens)

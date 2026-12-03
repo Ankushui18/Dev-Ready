@@ -8,6 +8,15 @@ const FALLBACK_KEY = 'devready-studio-screens-v1';
 const RECENTS_KEY = 'devready-studio-recents-v1';
 const PINNED_KEY = 'devready-studio-pinned-v1';
 const CODEGEN_KEY = 'devready-studio-codegen-sizing-v1';
+/**
+ * The unit of the dashboard: one row per Figma file, or one row per screen. A six-artboard copy is one act in
+ * Figma, so the shelf groups by file — and a preference that resets on every reload is a preference the user
+ * stops believing in, which is why this is stored next to the panel's sizing mode instead of living in a
+ * `useState` that the next paint throws away.
+ */
+const DASHBOARD_VIEW_KEY = 'devready-studio-dashboard-view-v1';
+/** Three `setTheme` call sites in `App.tsx`, so the write lives next to the value instead of beside each one. */
+const THEME_KEY = 'devready-studio-theme-v1';
 
 /**
  * Synchronous mirrors of the two things the first paint needs before IndexedDB has answered: which ids are
@@ -122,6 +131,47 @@ export function saveCodegenResponsive(responsive: boolean): void {
   } catch {
     // ignore quota / private-mode error
   }
+}
+
+/**
+ * How the shelf is arranged. Three controls sit in that toolbar, and all three used to be component state —
+ * so every reload quietly answered "grid, recently opened, one row per screen" no matter what you had chosen.
+ * One record, read once on mount and patched on click, because a preference that resets is a preference the
+ * user stops believing in.
+ */
+export interface DashboardPrefs {
+  /** `'file'` folds the screens of one Figma file into a single row; `'screen'` lists every screen. */
+  grouping: 'file' | 'screen';
+  layout: 'grid' | 'list';
+  sort: 'recent' | 'modified' | 'name' | 'layers';
+}
+
+const DASHBOARD_DEFAULTS: DashboardPrefs = { grouping: 'file', layout: 'grid', sort: 'recent' };
+
+export function loadDashboardPrefs(): DashboardPrefs {
+  const raw = readJson<Partial<DashboardPrefs> | null>(DASHBOARD_VIEW_KEY, null);
+  // Each field is checked against its own union rather than trusted: this key is user-visible in storage, and a
+  // stale or hand-edited value must degrade to a default instead of into a shelf that filters out every screen.
+  const oneOf = <T extends string>(value: unknown, allowed: readonly T[], fallback: T): T =>
+    typeof value === 'string' && (allowed as readonly string[]).includes(value) ? (value as T) : fallback;
+  return {
+    grouping: oneOf(raw?.grouping, ['file', 'screen'] as const, DASHBOARD_DEFAULTS.grouping),
+    layout: oneOf(raw?.layout, ['grid', 'list'] as const, DASHBOARD_DEFAULTS.layout),
+    sort: oneOf(raw?.sort, ['recent', 'modified', 'name', 'layers'] as const, DASHBOARD_DEFAULTS.sort)
+  };
+}
+
+export function saveDashboardPrefs(patch: Partial<DashboardPrefs>): void {
+  writeJson(DASHBOARD_VIEW_KEY, { ...loadDashboardPrefs(), ...patch });
+}
+
+/** The shell's light/dark choice. Read synchronously so the first paint is already the right theme. */
+export function loadTheme(): 'dark' | 'light' {
+  return readJson<unknown>(THEME_KEY, null) === 'light' ? 'light' : 'dark';
+}
+
+export function saveTheme(theme: 'dark' | 'light'): void {
+  writeJson(THEME_KEY, theme);
 }
 
 export function loadRecentsMap(): Record<string, number> {
