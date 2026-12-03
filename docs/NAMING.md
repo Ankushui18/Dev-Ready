@@ -92,6 +92,12 @@ Community, npm and trademarks before committing.
 
 ## Recommendation
 
+**Decided 2 December 2026: Frameproof.** The mechanical execution is sequenced in
+[PRODUCT.md](PRODUCT.md) §3b (repo strings → tests → Vercel project rename → Community listing), because the
+Vercel project's name *is* the production origin and renaming it before the repo follows along takes the live app
+offline. Everything below is the reasoning that produced that choice, kept for the record.
+
+
 1. **Now:** the name has to change *before* the Figma Community listing, not after. Another plugin called
    DevReady already owns that marketplace and that search box, and [LAUNCH.md](LAUNCH.md) is right that the
    listing name is not freely renameable afterwards. Interim hygiene, which is free either way: stop using

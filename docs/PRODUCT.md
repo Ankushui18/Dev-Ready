@@ -87,11 +87,65 @@ anything that leans on Figma's brand.
 developers are searching for in 2026, it is already built here, and no competitor pairs it with a free
 inspector. It deserves its own page and its own launch post.
 
+## 3b. Decided on 2 Dec 2026, and what each decision touches
+
+The owner's answers, recorded so the next person does not re-litigate them:
+
+- **Name: to be chosen in this file, not left open.** `docs/NAMING.md` recommended Frameproof and the owner
+  asked for a good name rather than a menu, so **Frameproof** is the working decision — the checks behind it are
+  in NAMING.md, and it is reversible only until the Figma Community listing goes out.
+- **Free, non-commercial, source not public yet, ads later.** PolyForm Noncommercial restricts *licensees*, not
+  the author: putting ads on **our own** hosted instance is allowed today and needs no relicense. What the
+  answer changes is the *distribution* model — see the private-repo consequence below.
+- **The repo goes private in a few days.** That is compatible with the hosted app, and incompatible with three
+  things already in the repo: the Figma listing copy in `docs/LAUNCH.md` ("Source available:
+  github.com/Ankushui18/Dev-Ready"), the CI/license badges and `sameAs` in `web/index.html`'s JSON-LD, and every
+  "install it from this repository" instruction. When the repo flips, those become broken links in the one place
+  reviewers look. Either keep the repo public until after the Community listing is approved, or make the
+  listing a closed-source freeware listing (Figma allows that; the licence text then moves to an in-app screen).
+- **Domain: customise on Vercel ($0), not a purchase.** `list_projects` shows the production aliases today are
+  `devready-studio.vercel.app`, `devready-studio-syal.vercel.app`, `devready-studio-git-main-syal.vercel.app`,
+  and the project id is `prj_QJGorirZ6rVHe9dj4muUA4fw69SL`. Renaming the Vercel project renames the
+  `*.vercel.app` subdomain, so the old URL stops answering: it has to happen in the same change as the repo's
+  origin updates, never before.
+
+Two findings from the same check, both cheap to fix and both bigger than they look:
+
+1. **`ssoProtection: { "deploymentType": "all_except_custom_domains" }`.** Vercel Authentication is on for every
+   `*.vercel.app` URL and waived only for custom domains. Some crawlers are exempted by Vercel and some are not,
+   which is exactly the kind of half-open door that makes a site look fine in a browser and empty in Search
+   Console. Confirm before spending any SEO effort: check the URL in Search Console's URL Inspection, or fetch
+   `/` with a client that does not run JS. If it is blocked, the fix is a project setting
+   (Settings → Deployment Protection → Vercel Authentication → *Protected* → off for production), not code.
+2. **The long share link is a configuration problem, not a formatting one.** `SUPABASE_URL` and
+   `SUPABASE_SERVICE_ROLE_KEY` exist on the project (production, preview and development), but production
+   reports `backend: "memory"` because `main` does not have the Supabase code yet — that is PR #44. Until it
+   merges and redeploys, `/api/handoff` cannot store anything, so every share falls back to the self-contained
+   `#b=` URL that carries the whole design. Today's commit caps it and warns about it; the actual
+   "~120 character link" arrives with that merge.
+
+### The rename, executed as one change
+
+Sequence, because each step breaks something if it goes first:
+
+1. Repo: display strings and every origin reference — `devready-plugin/manifest.json` (`name`, the 12
+   `codegenLanguages[].label`s), `web/index.html` (title, description, OG, canonical, JSON-LD,
+   `apple-mobile-web-app-title`), `web/public/manifest.webmanifest`, `web/public/sitemap.xml`, `web/public/robots.txt`,
+   `api/_lib/runtime.js` (the host allowlist at line ~124 and the CORS origin at ~968), `api/mcp.js` and
+   `api/figma-auth.js` (the `devready-studio.vercel.app` fallbacks), `web/src/lib/pluginZip.ts` copy,
+   `web/figma-bridge-plugin` (the Studio origin it posts to), `README.md`, `web/README.md`, `docs/*`.
+   **Not renamed:** `NS = 'devready'` in plugin data, every `localStorage`/IndexedDB key, `devready_kv`, and the
+   SQL function names — those are data identifiers and changing them deletes users' saved work.
+2. `npm --prefix web test` and the root suite: several assertions quote the old name and will point at exactly
+   the files that were missed.
+3. Vercel: rename the project, then redeploy production from the branch that has step 1.
+4. Only then the Figma Community listing, which is where the name becomes permanent.
+
 ## 4. The gaps, ranked by (impact ÷ effort)
 
 | # | Gap | Why it is the bottleneck | Cost | Who |
 |---|---|---|---|---|
-| 1 | Name + one canonical domain | Every other marketing artefact (listing, OG card, sitemap, docs, repo About) is generated from these two; doing them before deciding means doing them twice | decide | `decide` |
+| 1 | ~~Name + one canonical domain~~ decided 2 Dec 2026 → **execute the rename** (§3b) | Every other marketing artefact (listing, OG card, sitemap, docs, repo About) is generated from these two; doing them before deciding means doing them twice | decide | `decide` |
 | 2 | Repo About, topics, Pages (`./scripts/setup-github-meta.sh`) | The cheapest discoverability on the internet, currently zero; and six files already link to a Pages site that 404s | 1 command | `you` |
 | 3 | Figma Community listing | The only real distribution channel; needs a plugin id, 2FA, a playground file, and the 8 untested matrix rows | a day of clicking | `you` |
 | 4 | A landing page with words a crawler can read | The app is a client-rendered shell: Google executes JS, but Google's *snippet*, X/Slack/WhatsApp unfurl and every LLM citing the product read the static HTML. Add a prerendered first screen (see §5) | 1 PR | `code` |
