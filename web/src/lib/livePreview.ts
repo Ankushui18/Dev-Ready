@@ -1,5 +1,6 @@
 import type { DevReadyBundle, InspectLayer, UnitMode } from '../types';
 import { sanitizeSvg } from './transfer';
+import { imageFillOf, imageSizing, usableImageUrl } from './imageFill';
 import { fontFamilyStack } from './googleFonts';
 
 export type PreviewInteractiveState = 'default' | 'hover' | 'focus' | 'active' | 'disabled';
@@ -296,6 +297,24 @@ export function buildLiveLayerHtmlCss(
       decls.push(fill.startsWith('linear-gradient') ? `background: ${fill};` : `background-color: ${fill};`);
     } else if (!parent && !node.svg && bundle.backgroundColor && bundle.backgroundColor !== 'transparent') {
       decls.push(`background-color: ${bundle.backgroundColor};`);
+    }
+    // An image fill is an extra declaration, not an alternative one: Figma paints a photo *over* the box's
+    // own colour, and CSS layers work the same way. The scale mode decides `cover` vs `contain`, so a
+    // contained photo is not silently re-cropped on the way out of the tool.
+    if (node.type !== 'TEXT' && !node.svg) {
+      const imageFill = imageFillOf(node);
+      const imageUrl = usableImageUrl(node.imageUrl);
+      if (imageFill && imageUrl) {
+        const sizing = imageSizing(imageFill.scaleMode);
+        decls.push(`background-image: url("${imageUrl}");`);
+        decls.push(`background-size: ${sizing.size};`);
+        decls.push(`background-repeat: ${sizing.repeat};`);
+        decls.push('background-position: center;');
+      } else if (imageFill) {
+        // No pixels came with the marker. A comment is the only honest thing to put in code someone will
+        // ship: the hatch belongs on the canvas, never in a stylesheet.
+        decls.push(`/* "${node.name.replace(/\*\//g, '')}" is an image fill — export it from Figma and point this at the file. */`);
+      }
     }
 
     // Typography

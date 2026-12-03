@@ -86,6 +86,15 @@ function extractFills(node, varMap) {
         color: rgbToHex(f.gradientStops[0].color),
         gradient: 'linear-gradient(135deg, ' + stops + ')'
       });
+    } else if (f.type === 'IMAGE') {
+      // The fill is marked, never carried. A photo's bytes stay in Figma: a downscaled JPEG is ~11–20 kB of
+      // base64 each, and a code that big is exactly what `leanScreen()` in ui.html exists to prevent. What the
+      // web cannot infer from silence is the *fact* — without this entry a pasted deck has no way to tell "a
+      // photo belongs here" from "this box is empty", so it paints a gap and generates a bare <div>. With it,
+      // the canvas draws a labelled placeholder, the scale mode survives, and Assets can list what to export.
+      var img = { type: 'IMAGE', scaleMode: f.scaleMode || 'FILL' };
+      if (bv) img.token = '--' + bv.tokenName;
+      out.push(img);
     }
   }
   return out.length ? out : undefined;
@@ -817,7 +826,7 @@ figma.ui.onmessage = async function (msg) {
           status: 'ready',
           updatedAt: nowIso,
           source: 'figma-plugin',
-          pluginVersion: '2.4.0',
+          pluginVersion: '2.4.1',
           canvasX: round(rootBox.x),
           canvasY: round(rootBox.y),
           width: Math.max(1, round(rootBox.width)),

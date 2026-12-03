@@ -82,6 +82,7 @@ try {
       path.join(WEB_DIR, 'src/lib/diff.ts'),
       path.join(WEB_DIR, 'src/lib/figmaAuth.ts'),
       path.join(WEB_DIR, 'src/lib/mcpClient.ts'),
+      path.join(WEB_DIR, 'src/lib/imageFill.ts'),
       path.join(WEB_DIR, 'src/lib/livePreview.ts'),
       path.join(WEB_DIR, 'src/lib/googleFonts.ts'),
       path.join(WEB_DIR, 'src/lib/measure.ts'),
@@ -141,6 +142,7 @@ try {
   const livePreviewMod = await loadBuilt('lib/livePreview.js');
   const tokenPackMod = await loadBuilt('lib/tokenPack.js');
   const pageLayoutMod = await loadBuilt('lib/pageLayout.js');
+  const imageFillMod = await loadBuilt('lib/imageFill.js');
   const { InspectCanvas } = await loadBuilt('components/InspectCanvas.js');
   const { ComponentPlaygroundModal } = await loadBuilt('components/ComponentPlaygroundModal.js');
   const { TrustSecurityModal } = await loadBuilt('components/TrustSecurityModal.js');
@@ -1206,7 +1208,19 @@ try {
         bridgeCode.includes('isPureIconContainer') &&
         bridgeCode.includes('collectPageArtboards') &&
         bridgeCode.includes('resolveExtractionTargets') &&
-        bridgeCode.includes("pluginVersion: '2.4.0'")
+        bridgeCode.includes("pluginVersion: '2.4.1'")
+    );
+
+    // An `IMAGE` fill is marked, never carried: `{ type: 'IMAGE', scaleMode }` is what lets the canvas say
+    // "a photo belongs here" and size it the way Figma did, while the bytes stay out of the clipboard code.
+    const extractFillsSrc = bridgeCode.slice(bridgeCode.indexOf('function extractFills'), bridgeCode.indexOf('function extractStrokes'));
+    assert.ok(
+      extractFillsSrc.includes("f.type === 'IMAGE'") && extractFillsSrc.includes("scaleMode: f.scaleMode || 'FILL'"),
+      'extractFills must serialise an IMAGE fill as a marker with its scale mode'
+    );
+    assert.ok(
+      !/getBytesAsync|imageRef|base64Encode/.test(extractFillsSrc),
+      'and it must not try to carry the bitmap — that is the 1.1 MB clipboard bug waiting to be re-added'
     );
 
     // The handoff codes the plugin writes are the ones users paste into chat windows, so the plugin has
@@ -1531,6 +1545,108 @@ try {
         !codegenMod.generateCode({ ...fidelityRoot.children[2], name: 'Icon' }, 'tailwind', 'px').includes('border'),
         'Tailwind export must not frame an exported icon with a border'
       );
+
+      // 2b. Image fills: the canvas, the stylesheet and the class list must give one answer per photo.
+      const photoLayer = over => ({
+        id: 'photo-1',
+        name: 'Hero / Photo',
+        type: 'IMAGE',
+        x: 0,
+        y: 0,
+        width: 320,
+        height: 200,
+        visible: true,
+        fills: [{ type: 'IMAGE', color: '#2C2C2C', scaleMode: 'FIT' }],
+        ...over
+      });
+      const photoPage = root => ({
+        id: 'photo-page',
+        name: 'Photo Screen',
+        type: 'FRAME',
+        x: 0,
+        y: 0,
+        width: 320,
+        height: 200,
+        visible: true,
+        children: [root]
+      });
+
+      // The sizing table, from the module that owns it: Figma's five modes, and the default is Figma's default.
+      assert.equal(imageFillMod.imageSizing('FILL').size, 'cover');
+      assert.equal(imageFillMod.imageSizing('FIT').size, 'contain');
+      assert.equal(imageFillMod.imageSizing('STRETCH').size, '100% 100%');
+      assert.equal(imageFillMod.imageSizing('TILE').repeat, 'repeat');
+      assert.equal(imageFillMod.imageSizing(undefined).size, 'cover', 'a pre-scaleMode bundle means FILL');
+      assert.equal(imageFillMod.imageSizing('CROP').size, 'cover', 'CROP is out of reach in CSS; cover is the least wrong');
+      assert.deepEqual(imageFillMod.tailwindSizing('FIT'), ['bg-contain']);
+      assert.deepEqual(imageFillMod.tailwindSizing('TILE'), ['bg-auto', 'bg-repeat']);
+      assert.ok(
+        !imageFillMod.tailwindSizing('STRETCH').some(c => c.includes(' ')),
+        'a Tailwind class may not contain a space — bg-[length:100%_100%] is the only spelling that survives'
+      );
+
+      // A url() is a quoting context, so a URL with a quote in it is not a typo, it is an escape.
+      assert.equal(imageFillMod.usableImageUrl('https://cdn.test/a.png'), 'https://cdn.test/a.png');
+      assert.equal(imageFillMod.usableImageUrl('javascript:alert(1)'), null);
+      assert.equal(
+        imageFillMod.usableImageUrl('javascript:document.title'),
+        null,
+        'the scheme is what rules, not just the quoting — no markup context has to be present for it to be refused'
+      );
+      assert.equal(imageFillMod.usableImageUrl('https://cdn.test/a.png\"); background: url("http://x'), null);
+      assert.equal(imageFillMod.usableImageUrl('data:image/png;base64,iVBOR'), 'data:image/png;base64,iVBOR');
+      assert.equal(imageFillMod.usableImageUrl('data:image/png;base64,iVBOR', 8), null, 'a bitmap too big to inline stays out');
+      assert.equal(imageFillMod.usableImageUrl(undefined), null);
+
+      // The canvas paints the URL it was given …
+      const paintedCanvas = renderToStaticMarkup(
+        React.createElement(ArtboardVectorView, {
+          bundle: { backgroundColor: '#FFFFFF', root: photoPage(photoLayer({ imageUrl: 'https://cdn.test/hero.png' })) },
+          scale: 1,
+          tokenByName: new Map(),
+          tokenByDefaultVal: new Map()
+        })
+      );
+      assert.ok(paintedCanvas.includes('url(&quot;https://cdn.test/hero.png&quot;)') || paintedCanvas.includes('url("https://cdn.test/hero.png")'), 'the canvas must paint a photo the bundle carries');
+      assert.ok(/background-size:contain/.test(paintedCanvas), 'and size it the way Figma did, not with cover');
+
+      // … and where the fill arrived without pixels it says so, instead of showing an empty grey box.
+      const markedCanvas = renderToStaticMarkup(
+        React.createElement(ArtboardVectorView, {
+          bundle: { backgroundColor: '#FFFFFF', root: photoPage(photoLayer()) },
+          scale: 1,
+          tokenByName: new Map(),
+          tokenByDefaultVal: new Map()
+        })
+      );
+      assert.ok(markedCanvas.includes('repeating-linear-gradient'), 'a carried IMAGE fill with no bitmap must hatch, not vanish');
+      assert.ok(!markedCanvas.includes('url('), 'and must not invent an address for the file it never got');
+
+      // Codegen asks the same function, so it cannot crop what the canvas did not crop.
+      const photoCss = codegenMod.generateCode(photoLayer({ imageUrl: 'https://cdn.test/hero.png' }), 'html-css', 'px');
+      assert.ok(photoCss.includes('background-size: contain;'), 'html-css must honour FIT');
+      const photoCssFill = codegenMod.generateCode(
+        { ...photoLayer({ imageUrl: 'https://cdn.test/hero.png' }), fills: [{ type: 'IMAGE', scaleMode: 'FILL' }] },
+        'html-css',
+        'px'
+      );
+      assert.ok(photoCssFill.includes('background-size: cover;'), 'and FILL');
+      const photoTw = codegenMod.generateCode(photoLayer({ imageUrl: 'https://cdn.test/hero.png' }), 'tailwind', 'px');
+      assert.ok(photoTw.includes('bg-contain'), 'Tailwind takes its sizing from the same table');
+      const photoDataUrl = codegenMod.generateCode(photoLayer({ imageUrl: 'data:application/x-msdownload,AAAA' }), 'html-css', 'px');
+      assert.ok(!photoDataUrl.includes('background-image'), 'a data URL that is not an image never reaches the stylesheet');
+
+      // The live preview is the code a developer copies out, so it gets the photo and the comment — never the hatch.
+      const lpMod = await loadBuilt('lib/livePreview.js');
+      const livePhoto = lpMod.buildLiveLayerHtmlCss(
+        photoLayer({ imageUrl: 'https://cdn.test/hero.png' }),
+        { backgroundColor: '#FFFFFF', root: photoPage(photoLayer()) },
+        'px'
+      );
+      assert.ok(livePhoto.css.includes('background-image: url("https://cdn.test/hero.png");'), 'the preview must paint the photo too');
+      const liveMarked = lpMod.buildLiveLayerHtmlCss(photoLayer(), { backgroundColor: '#FFF', root: photoPage(photoLayer()) }, 'px');
+      assert.ok(liveMarked.css.includes('image fill — export it from Figma'), 'and name the missing asset where a comment is safe');
+      assert.ok(!liveMarked.css.includes('repeating-linear-gradient'), 'the canvas hatch must never ship in generated CSS');
 
       // 3. buildPreviewHtml: real fonts, sanitized SVG, no box border around icons, multi-line text
       const preview = codegenMod.buildPreviewHtml(pageBundle);
@@ -3658,6 +3774,29 @@ try {
       // through the same tree walker every React target uses).
       const emitted = cg.generateCode(messyRoot, 'react-css', 'px');
       assert.ok(/>Text</.test(emitted), 'the panel warns about layer names printing as copy, but the output does not do it');
+
+      // A photo is the one fill a transfer cannot carry: the bytes stay in Figma, only the marker arrives. The
+      // panel has to name those boxes, or a handoff with every face missing reads as a design with no faces.
+      const photoRoot = over => node({ name: 'Card / Photo', componentName: 'PhotoCard', autoLayout: stack, ...over });
+      const stranded = scoreOf(photoRoot({ fills: [{ type: 'IMAGE', color: '#2C2C2C', scaleMode: 'FIT' }] }));
+      assert.equal(find(stranded, 'photos').level, 'fix', 'a photo whose bitmap stayed in Figma goes unreported');
+      assert.match(find(stranded, 'photos').detail, /1 of the 1 image fills arrived without the bitmap/, 'the row must count the boxes, not the screen');
+      assert.match(find(stranded, 'photos').how, /Export those layers/i, 'and hand the developer the step that fixes it');
+      assert.ok(find(stranded, 'photos').penalty >= 6, 'a missing photo cannot be a note');
+      assert.match(find(stranded, 'photos').agent, /never invent an image url/i, 'the agent brief must forbid fabricating an asset path');
+
+      const carried = scoreOf(
+        photoRoot({ fills: [{ type: 'IMAGE', scaleMode: 'FIT' }], imageUrl: 'https://cdn.test/hero.png' })
+      );
+      assert.equal(find(carried, 'photos').level, 'pass', 'a photo that arrived with a URL is not a problem');
+      assert.match(find(carried, 'photos').detail, /1 image fill carries its pixels\./);
+      assert.ok(carried.score > stranded.score, `the score must move with the bitmap (${carried.score} vs ${stranded.score})`);
+      const noPhoto = scoreOf(photoRoot({ fills: [{ type: 'SOLID', color: '#FFFFFF' }] }));
+      assert.equal(
+        find(noPhoto, 'photos').detail,
+        'Nothing in this subtree paints an image fill.',
+        'a screen with no photos must not be told it lost one'
+      );
 
       // A vector that cannot be inlined ships a pointer at the Assets tab, which is a manual step worth naming;
       // one that does inline is not work at all. Both halves are checked against the emitted component.

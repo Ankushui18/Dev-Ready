@@ -41,6 +41,8 @@ interface FigmaPaint {
   color?: FigmaRGBA;
   gradientStops?: Array<{ position: number; color: FigmaRGBA }>;
   gradientHandlePositions?: Array<{ x: number; y: number }>;
+  /** Only meaningful on an `IMAGE` paint, and the reason the canvas can size a photo correctly. */
+  scaleMode?: 'FILL' | 'FIT' | 'TILE' | 'STRETCH' | 'CROP';
 }
 
 interface FigmaEffect {
@@ -218,7 +220,10 @@ function convertFills(fills?: FigmaPaint[]): FillSpec[] | undefined {
         gradient: `linear-gradient(${angle}deg, ${stops})`
       });
     } else if (f.type === 'IMAGE') {
-      out.push({ type: 'IMAGE', color: '#2C2C2C' });
+      // `color` is the grey Figma itself shows for an unloaded image, kept because the inspector reads a fill's
+      // colour. The scale mode is the part that was being guessed: `FIT` is not `cover`, and `cover` is what
+      // every generated stylesheet said for every photo, which is how a contained image came out cropped.
+      out.push({ type: 'IMAGE', color: '#2C2C2C', scaleMode: f.scaleMode || 'FILL' });
     }
   }
   return out.length > 0 ? out : undefined;
@@ -620,6 +625,64 @@ export async function fetchFigmaBundle(opts: {
   const root = convertNodeTree(doc, rootBox.x, rootBox.y, 0, counter, colorSet, radiusSet, typeSet);
   if (!root) {
     throw new Error('Selected Figma frame is hidden or empty.');
+  }
+
+/**
+ * A photo is the one thing a handoff code cannot carry: the bitmap lives in Figma's asset store, and pasting
+ * ~15 kB of base64 per photo into the clipboard code is exactly the failure the lean transfer exists to avoid.
+ * The REST import can do better, because Figma will hand back a *URL* — one batched render call for every
+ * image-filled layer in the screen. URLs are temporary and public, so they are good for the preview, the
+ * Assets tab and a first pass at the code, and the layer name stays the thing a developer exports by.
+ */
+const MAX_FILL_IMAGE_NODES = 24;
+
+function collectImageFillIds(layer: InspectLayer, ids: string[] = []): string[] {
+  if (ids.length >= MAX_FILL_IMAGE_NODES) return ids;
+  if (layer.fills?.some(f => f.type === 'IMAGE')) ids.push(layer.id);
+  for (const child of layer.children || []) collectImageFillIds(child, ids);
+  return ids;
+}
+
+async function fetchFillImageUrls(
+  fileKey: string,
+  nodeIds: string[],
+  token: string,
+  authType: 'oauth' | 'pat'
+): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  if (nodeIds.length === 0) return out;
+  try {
+    const res = await figmaFetch(
+      `/images/${encodeURIComponent(fileKey)}?ids=${encodeURIComponent(nodeIds.join(','))}&format=png&scale=1&use_absolute_bounds=true`,
+      token,
+      authType
+    );
+    if (!res.ok) return out;
+    const data = (await res.json()) as { images?: Record<string, string | null> };
+    for (const [id, url] of Object.entries(data.images || {})) {
+      if (typeof url === 'string' && url.startsWith('https://')) out[id] = url;
+    }
+  } catch {
+    return out; // an import is not worth failing because a photo could not be resolved
+  }
+  return out;
+}
+
+function applyFillImageUrls(layer: InspectLayer, urls: Record<string, string>): number {
+  let touched = 0;
+  if (urls[layer.id] && layer.fills?.some(f => f.type === 'IMAGE')) {
+    layer.imageUrl = urls[layer.id];
+    touched++;
+  }
+  for (const child of layer.children || []) touched += applyFillImageUrls(child, urls);
+  return touched;
+}
+
+  const imageFillIds = collectImageFillIds(root);
+  if (imageFillIds.length > 0) {
+    onStage?.(`Resolving ${imageFillIds.length} photo fill${imageFillIds.length === 1 ? '' : 's'}…`);
+    const fillUrls = await fetchFillImageUrls(fileKey, imageFillIds, token, authType || 'pat');
+    applyFillImageUrls(root, fillUrls);
   }
 
   onStage?.('Rendering high-res preview…');
