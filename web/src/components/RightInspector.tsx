@@ -2211,7 +2211,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       `AI prompt (${aiScope})`
                     )
                   }
-                  title="Copy structured Markdown design context for Cursor, Claude Code, or Codex"
+                  title="Copy structured Markdown design context for Cursor, Claude Code, or Codex — specs, tokens, a11y, and the conversion pre-flight, so the agent is told which values not to guess at"
                 >
                   {copiedKey === 'ai-prompt' ? <Check size={11} /> : <FileCode2 size={11} />}
                   <span>{copiedKey === 'ai-prompt' ? 'Copied prompt' : 'Copy for AI'}</span>
@@ -2225,7 +2225,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       `MCP JSON (${aiScope})`
                     )
                   }
-                  title="Copy structured MCP JSON context"
+                  title="Copy structured MCP JSON context, including the conversion pre-flight (get_design_context forwards it when you ask for the whole screen)"
                 >
                   {copiedKey === 'ai-mcp-json' ? <Check size={11} /> : <FileJson size={11} />}
                   <span>{copiedKey === 'ai-mcp-json' ? 'Copied JSON' : 'MCP JSON'}</span>

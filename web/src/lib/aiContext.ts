@@ -3,6 +3,8 @@ import { runA11yAudit } from './a11y';
 import { CODE_TARGETS, generateCode } from './codegen';
 import { formatRadius, formatUnit } from './measure';
 import { buildGoogleFontsHrefs, missingFontFamilies, planFonts, resolveFontFamily, stackFor } from './googleFonts';
+import { runDesignLint } from './lint';
+import { runPreflight } from './preflight';
 
 export type AiExportScope = 'layer' | 'screen';
 
@@ -185,6 +187,27 @@ export function buildAiPrompt(
     }
   }
 
+  // The pack is a faithful copy of the design, and a design can be authored in ways that *look* like intent to
+  // a model: coordinates that read as margins, a layer name that reads as copy, a tree that stops mid-screen.
+  // This is the Inspector's own conversion check, addressed to the agent instead of the designer: what not to
+  // trust, and what to ask for rather than invent. Same function, so the pack and the panel cannot disagree.
+  const preflight = runPreflight(targetNode, runDesignLint(bundle));
+  const blockers = preflight.findings.filter(f => f.level !== 'pass');
+  lines.push('');
+  lines.push(`## Conversion check (${preflight.score}/100, from the layer data)`);
+  if (scope === 'layer') {
+    lines.push('_Structure is scored on the selected layer; contrast, colour binding and spacing are screen-wide._');
+  }
+  if (!blockers.length) {
+    lines.push(`- Nothing flagged across ${preflight.layers} layers — every value below is committed, so follow it exactly.`);
+  } else {
+    // No cap and no "…and N more": a pre-flight report has at most eight rows by construction, and a section
+    // that truncates its own warnings is how an agent ends up trusting the half it was shown.
+    for (const f of blockers) {
+      lines.push(`- **${f.label}** — ${f.detail}${f.agent ? ` ${f.agent}` : ''}`);
+    }
+  }
+
   const anns = (bundle.annotations || []).filter(
     a => scope === 'screen' || a.layerId === targetNode.id
   );
@@ -257,6 +280,7 @@ export function buildMcpJson(
   const a11y = runA11yAudit(bundle.root, bundle.backgroundColor).filter(
     f => f.severity !== 'pass' && (scope === 'screen' || f.layerId === targetNode.id)
   );
+  const preflightForJson = runPreflight(targetNode, runDesignLint(bundle));
 
   const payload = {
     schema: 'devready.mcp.design-context/v1',
@@ -289,7 +313,18 @@ export function buildMcpJson(
         : targetNode.componentName && bundle.codeConnect?.[targetNode.componentName]
           ? { [targetNode.componentName]: bundle.codeConnect[targetNode.componentName] }
           : {},
-    accessibility: a11y
+    accessibility: a11y,
+    // Additive, and the reason the schema stays at v1: an agent that only reads the tree gets told which of it
+    // to distrust. Omitted by the server when a caller asks for one layer, because the score is for this subtree.
+    preflight: {
+      score: preflightForJson.score,
+      verdict: preflightForJson.verdict,
+      layers: preflightForJson.layers,
+      counts: preflightForJson.counts,
+      findings: preflightForJson.findings
+        .filter(f => f.level !== 'pass')
+        .map(f => ({ id: f.id, level: f.level, label: f.label, detail: f.detail, agent: f.agent || undefined }))
+    }
   };
 
   return JSON.stringify(payload, null, 2);

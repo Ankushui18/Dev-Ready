@@ -5,6 +5,17 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 ## [Unreleased]
 
 ### Added
+- **The conversion check, and it ships with the pack.** A new pure module (`web/src/lib/preflight.ts`) scores the
+  subtree the Copy button will actually emit — stacks committed to Auto Layout vs held by x/y, text layers whose
+  string never reached the bundle, vectors that inline vs those that ship as an Assets-tab stub, the 600-node
+  generation budget, and whether any layer name says what it is — and the Code tab shows it above the target
+  picker, actionable rows open, passes folded away. The number is 100 minus the penalties printed beside the rows.
+  The same report now travels into `buildAiPrompt`, `buildMcpJson`, `HANDOFF.md` in the project ZIP and the
+  published `get_design_context`, with a second sentence per row addressed to the agent rather than the designer:
+  an AI cannot add Auto Layout to the Figma file, so it is told which values not to read as intent and which
+  strings to ask for instead of inventing. `preflight` is an additive field on `devready.mcp.design-context/v1`
+  (the server only pins that string), and `get_design_context` omits it when a caller re-scopes to one layer —
+  the score describes the subtree that was published, not whichever node is being asked about now.
 - **A Next.js target, and a conversion check that says why the code will need editing.** `next-tailwind-ts` is the
   React + TS + Tailwind emitter wrapped as a route file: `app/<kebab-name>/page.tsx`, a `metadata` export, a
   default export, and no `"use client"` — nothing we generate holds state, and the absence is asserted by a test
