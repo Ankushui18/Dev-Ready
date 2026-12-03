@@ -127,7 +127,7 @@ const MCP_TOOLS = [
   {
     name: 'get_design_context',
     description:
-      'Returns the complete DevReady screen metadata, layout overview, tokens, annotations, Code Connect mappings, and accessibility findings for implementing the UI.',
+      'Returns the complete DevReady screen metadata, layout overview, tokens, annotations, Code Connect mappings, accessibility findings, and the conversion pre-flight (what the design does not commit to, so it must not be guessed at). Scoping to one layer omits the pre-flight, which is measured over the published subtree.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -195,7 +195,12 @@ function executeMcpTool(record, toolName, args = {}) {
       annotations: ctx.annotations || [],
       devResources: ctx.devResources || [],
       codeConnect: ctx.codeConnect || {},
-      accessibility: ctx.accessibility || []
+      accessibility: ctx.accessibility || [],
+      // The pre-flight is a judgement about the subtree that was published, so a caller that re-scopes to one
+      // layer inside it would be handed a verdict that no longer describes what it is looking at. Recomputing
+      // here is not an option either: the scoring rules belong to the web engine, and a second copy in the
+      // server is exactly how a check starts disagreeing with the code it claims to describe.
+      preflight: args.layerId ? undefined : ctx.preflight
     };
     return { content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }] };
   }

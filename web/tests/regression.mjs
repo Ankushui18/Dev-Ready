@@ -265,6 +265,47 @@ try {
     );
     assert.ok(r.result().body.result.content[0].text.includes('@theme'));
 
+    // The pre-flight travels with the pack. An agent that is handed only the tree cannot tell a committed stack
+    // from a pile of coordinates, and the value of the check is that the pack says which one it is.
+    r = makeMockRes();
+    await mcpHandler(
+      {
+        method: 'POST',
+        query: { id: firstId },
+        headers: {},
+        body: { jsonrpc: '2.0', id: 61, method: 'tools/call', params: { name: 'get_design_context', arguments: {} } }
+      },
+      r
+    );
+    const published = JSON.parse(r.result().body.result.content[0].text);
+    assert.ok(published.preflight, 'get_design_context does not forward the conversion pre-flight');
+    assert.ok(published.preflight.score >= 0 && published.preflight.score <= 100, `pre-flight score left its range: ${published.preflight.score}`);
+    assert.ok(typeof published.preflight.verdict === 'string' && published.preflight.verdict.length > 0, 'the pack carries a number with no sentence to read it with');
+    assert.ok(
+      !published.preflight.findings.some(f => f.level === 'pass'),
+      'the machine copy lists passes, which is context window spent saying nothing'
+    );
+
+    // A caller that re-scopes inside the published subtree must not be handed a verdict about the whole of it.
+    r = makeMockRes();
+    await mcpHandler(
+      {
+        method: 'POST',
+        query: { id: firstId },
+        headers: {},
+        body: {
+          jsonrpc: '2.0',
+          id: 62,
+          method: 'tools/call',
+          params: { name: 'get_design_context', arguments: { layerId: layers[0].id } }
+        }
+      },
+      r
+    );
+    const rescoped = JSON.parse(r.result().body.result.content[0].text);
+    assert.equal(rescoped.node.id, layers[0].id, 'the scoped call did not re-target the node');
+    assert.ok(rescoped.preflight === undefined, 'a layer-scoped context carried a verdict scored on a different subtree');
+
     r = makeMockRes();
     await mcpHandler(
       {
@@ -770,6 +811,14 @@ try {
     );
     assert.ok(tsx.includes('export function IconArrow(') && tsx.includes('strokeWidth="2"') && tsx.includes('className="ic"'));
     assert.ok(assetMod.prepareSvgForRaster('<svg viewBox="0 0 16 16"></svg>', 48, 48).includes('width="48"'));
+
+    const handoff = assetMod
+      .buildDevStarterPackFiles(screen, { codeTarget: 'next-tailwind-ts', includePngs: false })
+      .files.find(f => f.name === 'HANDOFF.md');
+    assert.ok(
+      handoff && handoff.content.includes('## Conversion check'),
+      'HANDOFF.md stops telling the receiving engineer what their AI should not guess'
+    );
 
     // A Next page is a route, so the pack must not rename the folder structure away from the framework.
     const nextPackNames = assetMod
@@ -3417,9 +3466,8 @@ try {
       };
 
       // A well-authored card: Auto Layout, real strings, on-grid spacing, a name the generator can use.
-      const tidy = scoreOf(
-        node({
-          name: 'Card / Plan',
+      const tidyRoot = node({
+        name: 'Card / Plan',
           componentName: 'PlanCard',
           autoLayout: stack,
           children: [
@@ -3436,8 +3484,8 @@ try {
               typography: { fontFamily: 'Inter', fontWeight: 400, fontSize: 14, lineHeight: 20 }
             })
           ]
-        })
-      );
+      });
+      const tidy = scoreOf(tidyRoot);
       assert.equal(tidy.counts.fix, 0, `a tidy layer lost points on: ${tidy.findings.filter(f => f.level === 'fix').map(f => f.id).join(', ')}`);
       assert.equal(tidy.score, 100, `a tidy layer scored ${tidy.score}; the panel promises a clean sheet when nothing is wrong`);
       assert.match(tidy.verdict, /nothing here needs a human/i, 'a clean bill of health has to say so');
@@ -3460,8 +3508,8 @@ try {
       const messy = scoreOf(messyRoot);
       assert.ok(messy.counts.fix >= 2, `a positioned, textless frame only flagged ${messy.counts.fix} problem(s)`);
       assert.equal(find(messy, 'text').level, 'fix', 'lost strings must not be softened into a note');
-      assert.match(find(messy, 'text').detail, /2 of 2/, 'the row has to say how much text was lost');
-      assert.match(find(messy, 'auto-layout').detail, /2 of 2/, 'the row has to say how many stacks are positioned');
+      assert.match(find(messy, 'text').detail, /2 of the 2 text layers/, 'the row has to say how much text was lost');
+      assert.match(find(messy, 'auto-layout').detail, /2 of the 2 stacks place their/, 'the row has to say how many stacks are positioned');
       assert.ok(messy.score <= 60, `the messy frame scored ${messy.score} — every string lost and no constraint set should sit under the "usable" line`);
       assert.match(messy.verdict, /expect to edit/i, 'the verdict must not soften a blocked export');
       assert.equal(messy.findings[0].level, 'fix', 'the panel does not lead with the actionable row');
@@ -3485,7 +3533,7 @@ try {
         });
       const stubbed = scoreOf(iconFrame('<rect width="16" height="16" />'));
       assert.equal(find(stubbed, 'icons').level, 'note', 'a stubbed icon goes unreported');
-      assert.match(find(stubbed, 'icons').detail, /1 of 1/, 'the icon row does not count the icons it means');
+      assert.match(find(stubbed, 'icons').detail, /1 of the 1 vector layers cannot be inlined/, 'the icon row does not count the icons it means');
       assert.ok(
         /copy the artwork from the Assets tab/.test(cg.generateCode(iconFrame('<rect width="16" height="16" />'), 'react-css', 'px')),
         'the icon row describes a stub that is not in the output'
@@ -3504,6 +3552,36 @@ try {
       assert.equal(find(capped, 'budget').level, 'fix', 'a truncated export goes unmentioned');
       assert.match(find(capped, 'budget').how, /one at a time/, 'the row offers no way out of the cap');
       assert.equal(capped.layers, cg.MAX_CODEGEN_NODES + 21, 'the scanned count does not match the tree');
+
+      // The context pack an agent is handed says the same thing, phrased for a reader who cannot go back and
+      // fix the file — so it has to carry the score, the refusal to guess, and what it measured.
+      const messyPrompt = aiMod.buildAiPrompt(bundleOf(messyRoot), messyRoot, 'px', 'next-tailwind-ts', 'layer');
+      const pfSection = messyPrompt.slice(messyPrompt.indexOf('## Conversion check'));
+      assert.ok(messyPrompt.includes('## Conversion check'), 'the AI pack has no conversion check');
+      assert.ok(pfSection.includes(`(${messy.score}/100,`), 'the pack and the panel report different scores');
+      assert.ok(
+        pfSection.includes('Never use a layer name as user-visible text'),
+        'the pack describes the problem without telling the agent what to do about it'
+      );
+      assert.ok(
+        pfSection.includes('Do not read those x/y values as intent'),
+        'the pack does not warn against copying coordinates as margins'
+      );
+      assert.ok(!/Nothing flagged/.test(pfSection), 'a blocked design reads as clean in the pack');
+      assert.ok(
+        pfSection.includes('contrast, colour binding and spacing are screen-wide'),
+        'a layer-scoped pack does not say what was measured where'
+      );
+      const tidyPrompt = aiMod.buildAiPrompt(bundleOf(tidyRoot), tidyRoot, 'px', 'react-tailwind-ts', 'screen');
+      assert.match(tidyPrompt, /## Conversion check \(100\/100/, 'a clean design is not told it is clean');
+      assert.ok(tidyPrompt.includes('Nothing flagged across'), 'the clean line does not say what it covered');
+      assert.ok(!tidyPrompt.includes('screen-wide'), 'a screen-scoped pack claims a scope it does not have');
+      const mcpPack = JSON.parse(aiMod.buildMcpJson(bundleOf(messyRoot), messyRoot, 'px', 'layer'));
+      assert.equal(mcpPack.preflight.score, messy.score, 'the JSON pack and the panel disagree');
+      assert.ok(
+        mcpPack.preflight.findings.every(f => f.level !== 'pass' && typeof f.agent === 'string' && f.agent.length > 10),
+        'the JSON pack ships rows an agent cannot act on'
+      );
 
       // A selection with nothing inside it is not the designer's fault: it gets a note, not a penalty.
       const leaf = scoreOf(node({ name: 'Rectangle 1', type: 'RECTANGLE', width: 40, height: 40 }));

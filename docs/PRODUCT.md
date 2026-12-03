@@ -190,11 +190,16 @@ would close it.
    `token` and `grid` counts rather than being re-derived. The sentence it exists to say out loud, to a designer
    who has been told their file is "fine": *the code is only as committed as the frame* — and unlike a model, we
    can name which two layers cost you the points.
-3. **"Design context for your AI" is a first-class button, not a by-product.** We already ship both ends:
-   `api/mcp.js` serves `get_design_context`, `list_layers`, `get_layer_spec`, `get_design_tokens` behind
-   128-bit per-design capability tokens, and `web/src/lib/aiContext.ts` builds the same pack for pasting into
-   a chat. Locofy sells MCP access on paid tiers. So the line writes itself — *free, and the token scopes to
-   one design, not one seat* — but the button has to be findable from the Inspector, not only in `/api/mcp`.
+3. **"Design context for your AI" is a first-class button, not a by-product.** The buttons were already in the
+   Inspector's Code tab; what was missing is that the pack described the design without saying what the design
+   cannot support, which is exactly the failure an LLM fills in with invention. **Shipped:** the conversion check
+   now travels inside `buildAiPrompt` (a `## Conversion check` section), `buildMcpJson` (a `preflight` object) and
+   therefore `HANDOFF.md` in the project ZIP, and `get_design_context` forwards it. Each row carries a second
+   sentence for the machine, because the designer's advice is useless to an agent — not "add Auto Layout in
+   Figma" but "these x/y values are one artboard wide; build the stack with flex and the reported gaps". The JSON
+   pack keeps `schema` at `v1` (the field is additive, and the server only pins that string) and the server drops
+   it when a caller re-scopes to one layer, since the score belongs to the subtree that was published.
+   The marketing line stays as written — *free, and the token scopes to one design, not one seat*.
 4. **Their round-trip gap is our whole story.** Because their Builder push does not pull, the second export
    competes with the engineers' repo. Ours has no repo to fight: the design is read, annotated and measured
    in the browser, `?p=` workspaces are revision-arbitrated server-side (`web/api/project.js` refuses a stale

@@ -26,8 +26,15 @@ export interface PreflightFinding {
   label: string;
   /** What was measured, in the units it was measured in. Never an adjective. */
   detail: string;
-  /** The action that moves this finding to `pass`. Empty when there is nothing to do. */
+  /** The action that moves this finding to `pass`, written for the designer. Empty when there is nothing to do. */
   how: string;
+  /**
+   * The same fact, written as an instruction for the agent that receives the context pack (`buildAiPrompt`,
+   * `get_design_context`). It exists because `how` is un-actionable there: an AI cannot go back and add Auto
+   * Layout to the Figma file, so it has to be told what to do with what it was given — and left alone when the
+   * design says nothing either way.
+   */
+  agent?: string;
   /** Points this finding cost the score, so the number can be argued with. */
   penalty: number;
 }
@@ -43,6 +50,14 @@ export interface PreflightReport {
 
 const PENALTY_FIX = 18;
 const LEVEL_RANK: Record<PreflightLevel, number> = { fix: 0, note: 1, pass: 2 };
+
+/**
+ * `count(1, 'fill holds', 'fills hold')` → "1 fill holds". Every detail line below starts with a number a person
+ * reads aloud in their head, so the noun and the verb inflect together rather than one of them being wrong.
+ */
+function count(n: number, singular: string, plural: string): string {
+  return `${n} ${n === 1 ? singular : plural}`;
+}
 
 function walkDown(layer: InspectLayer, visit: (node: InspectLayer) => void): void {
   visit(layer);
@@ -101,7 +116,7 @@ export function runPreflight(root: InspectLayer, lint: DesignLintReport): Prefli
       id: 'auto-layout',
       level: 'pass',
       label: 'Layout is committed',
-      detail: `All ${containers} stacks use Auto Layout, so they flex instead of holding coordinates.`,
+      detail: `${count(containers, 'stack uses Auto Layout', 'stacks use Auto Layout')}, so the layout flexes instead of holding coordinates.`,
       how: '',
       penalty: 0
     });
@@ -111,8 +126,10 @@ export function runPreflight(root: InspectLayer, lint: DesignLintReport): Prefli
       id: 'auto-layout',
       level: heavy ? 'fix' : 'note',
       label: heavy ? 'Positions, not constraints' : 'Some stacks are positioned',
-      detail: `${positioned} of ${containers} stacks place their children by x/y rather than Auto Layout.`,
+      detail: `${positioned} of the ${containers} stacks ${positioned === 1 ? 'places its' : 'place their'} children by x/y rather than Auto Layout.`,
       how: 'Auto-Layout those frames (Shift + A) — each one turns absolute boxes into a flex row or column.',
+      agent:
+        'Do not read those x/y values as intent: they are one artboard width of measurements, not a layout. Build the stack with flex and the reported gaps rather than copying offsets into margins or absolute positions.',
       penalty: heavy ? PENALTY_FIX : Math.min(12, positioned)
     });
   }
@@ -131,7 +148,7 @@ export function runPreflight(root: InspectLayer, lint: DesignLintReport): Prefli
       id: 'text',
       level: 'pass',
       label: 'All text came through',
-      detail: `${textNodes} text ${textNodes === 1 ? 'layer' : 'layers'} carry their string.`,
+      detail: `${count(textNodes, 'text layer carries its string.', 'text layers carry their string.')}`,
       how: '',
       penalty: 0
     });
@@ -140,8 +157,10 @@ export function runPreflight(root: InspectLayer, lint: DesignLintReport): Prefli
       id: 'text',
       level: 'fix',
       label: 'Layer names will print as copy',
-      detail: `${textMissing} of ${textNodes} text ${textNodes === 1 ? 'layer' : 'layers'} reached the bundle without its string.`,
+      detail: `No string reached the bundle for ${textMissing} of the ${textNodes} text layers, so the code prints the layer name instead.`,
       how: 'Re-copy the frame. Masked text and unsupported fills are what usually drop.',
+      agent:
+        'A text layer with no string here ships its Figma layer name as copy. Never use a layer name as user-visible text: leave an obvious placeholder and list the strings you need before writing the component.',
       // Weighted by share, not by count: one lost string in twenty is a chore, every string lost is the screen
       // shipping its own layer names, and both would be "6 points" under a flat per-node penalty.
       penalty: Math.min(PENALTY_FIX, Math.max(6, Math.round((PENALTY_FIX * textMissing) / textNodes)))
@@ -155,8 +174,9 @@ export function runPreflight(root: InspectLayer, lint: DesignLintReport): Prefli
       id: 'budget',
       level: 'fix',
       label: 'More than one pass generates',
-      detail: `${budget.dropped} of ${budget.total} layers sit past the codegen limit, so the code covers ${budget.keep}.`,
+      detail: `${count(budget.dropped, 'layer sits', 'layers sit')} past the codegen limit of a ${budget.total}-layer tree, so the code covers ${budget.keep}.`,
       how: 'Copy the sections one at a time — each keeps its structure instead of the tail being cut off.',
+      agent: 'This tree is truncated, so an absent layer is not a hidden layer. Do not reconstruct the missing part of the screen from the names that survive.',
       penalty: PENALTY_FIX
     });
   }
@@ -166,8 +186,9 @@ export function runPreflight(root: InspectLayer, lint: DesignLintReport): Prefli
       id: 'icons',
       level: 'note',
       label: 'Icons arrive as a placeholder',
-      detail: `${svgStubs} of ${svgNodes} vector ${svgNodes === 1 ? 'layer' : 'layers'} cannot be inlined, so the code names the artwork instead of drawing it.`,
+      detail: `${svgStubs} of the ${svgNodes} vector layers cannot be inlined, so the code names the artwork instead of drawing it.`,
       how: 'Paste the markup from the Assets tab over each stub, or export the icon set with the project ZIP.',
+      agent: 'No artwork is included for these nodes. Reference the asset by name rather than drawing an approximation of it in markup.',
       penalty: Math.min(12, 2 * Math.ceil(svgStubs / 3))
     });
   } else if (svgNodes) {
@@ -175,7 +196,7 @@ export function runPreflight(root: InspectLayer, lint: DesignLintReport): Prefli
       id: 'icons',
       level: 'pass',
       label: 'Icons come with the code',
-      detail: `All ${svgNodes} vector ${svgNodes === 1 ? 'layer' : 'layers'} inline into the component.`,
+      detail: `All ${svgNodes} vector layers inline into the component.`,
       how: '',
       penalty: 0
     });
@@ -186,7 +207,7 @@ export function runPreflight(root: InspectLayer, lint: DesignLintReport): Prefli
       id: 'names',
       level: 'pass',
       label: 'Names carry meaning',
-      detail: `${named} ${named === 1 ? 'layer' : 'layers'} use a word the generator acts on (Button, Nav, Footer) or a component name.`,
+      detail: `A reusable name (Button, Nav, Card/Plan) or a component name appears on ${named} layer${named === 1 ? '' : 's'}.`,
       how: '',
       penalty: 0
     });
@@ -197,6 +218,7 @@ export function runPreflight(root: InspectLayer, lint: DesignLintReport): Prefli
       label: 'Names say nothing',
       detail: 'No layer name matches a pattern codegen reads, so tags and aria labels come from geometry alone.',
       how: 'Rename the load-bearing layers (Button, Nav, Card/Plan) — the generator uses them verbatim.',
+      agent: 'Names here are Figma defaults, so element roles and prop names are your call. Choose them, and say which ones you invented rather than read from the design.',
       penalty: 6
     });
   }
@@ -207,9 +229,12 @@ export function runPreflight(root: InspectLayer, lint: DesignLintReport): Prefli
     level: token > 12 ? 'fix' : token ? 'note' : 'pass',
     label: token ? 'Colours are not bound' : 'Colours are bound',
     detail: token
-      ? `${token} scanned fill${token === 1 ? '' : 's'} hold a literal hex rather than a variable.`
+      ? `${count(token, 'scanned fill holds', 'scanned fills hold')} a literal hex rather than a variable.`
       : 'Every scanned fill resolves to a design variable.',
     how: token ? 'Bind those fills to variables, and the code emits tokens your theme already owns.' : '',
+    agent: token
+      ? 'These colours are literals in the design, not tokens. Reproduce them as given and flag them; do not invent token names for them.'
+      : '',
     penalty: token > 12 ? PENALTY_FIX : Math.min(6, token)
   });
 
@@ -221,6 +246,7 @@ export function runPreflight(root: InspectLayer, lint: DesignLintReport): Prefli
       ? `${a11y} text ${a11y === 1 ? 'pair sits' : 'pairs sit'} below WCAG AA, and the code ships them that way.`
       : 'No scanned text pair falls below the AA floor.',
     how: a11y ? 'Fix the pair in Figma. Codegen copies colour; it does not judge it.' : '',
+    agent: a11y ? 'The contrast failure is in the design, not in this spec. Reproduce the colours and report it; do not quietly darken them.' : '',
     penalty: a11y ? PENALTY_FIX : 0
   });
 
@@ -229,9 +255,10 @@ export function runPreflight(root: InspectLayer, lint: DesignLintReport): Prefli
     level: grid ? 'note' : 'pass',
     label: grid ? 'Spacing off the grid' : 'Spacing is on the grid',
     detail: grid
-      ? `${grid} scanned gap${grid === 1 ? '' : 's'} or padding${grid === 1 ? '' : 's'} fall off the 4 px scale.`
+      ? `${count(grid, 'scanned gap or padding falls', 'scanned gaps or paddings fall')} off the 4 px scale.`
       : 'Every scanned gap and padding lands on the spacing scale.',
     how: grid ? 'Round them in Figma, or accept the odd 13 px in the stylesheet.' : '',
+    agent: grid ? 'Off-scale values here are what the designer drew. Keep them as authored unless the brief says to normalise them.' : '',
     penalty: grid ? Math.min(6, Math.ceil(grid / 4)) : 0
   });
 
