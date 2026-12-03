@@ -18,9 +18,24 @@ import {
   FIXED_BOX_PX
 } from './responsive';
 
+/**
+ * Two families, because they answer different questions. `TAILWIND_TARGETS` is "may I write a utility class
+ * here" — it decides how a design token is spelled, so the snippet targets belong. `JSX_TAILWIND_TARGETS` is
+ * "may I put a comment above a component and expect it to survive" — the two bare-snippet targets carry no
+ * component to attach one to, so they stay out. A new React-ish target joins both lists, and `generateCode`
+ * has to handle every id in `CODE_TARGETS` or it returns undefined: the switch below has no default.
+ */
+const TAILWIND_TARGETS = new Set<CodeTarget>(['tailwind', 'react-tailwind', 'react-tailwind-ts', 'next-tailwind-ts']);
+const JSX_TAILWIND_TARGETS = new Set<CodeTarget>(['react-tailwind', 'react-tailwind-ts', 'next-tailwind-ts']);
+
+export function isTailwindTarget(target: CodeTarget): boolean {
+  return TAILWIND_TARGETS.has(target);
+}
+
 export const CODE_TARGETS: Array<{ id: CodeTarget; label: string; ext: string; group: string }> = [
   { id: 'react-tailwind-ts', label: 'React + TS + Tailwind', ext: 'tsx', group: 'Web' },
   { id: 'react-tailwind', label: 'React + Tailwind', ext: 'jsx', group: 'Web' },
+  { id: 'next-tailwind-ts', label: 'Next.js (App Router)', ext: 'tsx', group: 'Web' },
   { id: 'react-css', label: 'React + CSS', ext: 'tsx', group: 'Web' },
   { id: 'html-css', label: 'HTML + CSS', ext: 'html', group: 'Web' },
   { id: 'vue', label: 'Vue 3 SFC', ext: 'vue', group: 'Web' },
@@ -193,7 +208,7 @@ function inlineSvgMarkup(svg: string | undefined, jsx: boolean): string | null {
 }
 
 /** A freeform frame anchors its absolutely-positioned children — same rule Figma Dev Mode follows. */
-function hasAbsoluteChildren(layer: InspectLayer): boolean {
+export function hasAbsoluteChildren(layer: InspectLayer): boolean {
   return !layer.autoLayout && (layer.children || []).some(c => c.visible !== false);
 }
 
@@ -721,6 +736,19 @@ export function layerToTailwind(
   return cls.join(' ');
 }
 
+const TAG_BY_NAME: Array<[RegExp, string]> = [
+  [/\b(button|btn|cta)\b/i, 'button'],
+  [/\b(header|topbar|appbar)\b/i, 'header'],
+  [/\b(nav|navbar|sidebar|tabbar)\b/i, 'nav'],
+  [/\b(footer)\b/i, 'footer']
+];
+
+/** True when the layer tells the generator what it is: a component name, or a word from `TAG_BY_NAME`. */
+export function hasSemanticName(layer: InspectLayer): boolean {
+  if (layer.componentName) return true;
+  return TAG_BY_NAME.some(([re]) => re.test(layer.name));
+}
+
 function semanticTag(layer: InspectLayer): string {
   const n = layer.name.toLowerCase();
   if (layer.type === 'TEXT') {
@@ -731,10 +759,8 @@ function semanticTag(layer: InspectLayer): string {
     if ((layer.text || '').length > 55) return 'p';
     return 'span';
   }
-  if (layer.interactive || /\b(button|btn|cta)\b/.test(n)) return 'button';
-  if (/\b(header|topbar|appbar)\b/.test(n)) return 'header';
-  if (/\b(nav|navbar|sidebar|tabbar)\b/.test(n)) return 'nav';
-  if (/\b(footer)\b/.test(n)) return 'footer';
+  if (layer.interactive) return 'button';
+  for (const [re, tag] of TAG_BY_NAME) if (re.test(n)) return tag;
   return 'div';
 }
 
@@ -908,6 +934,16 @@ function fontNoteJs(layer: InspectLayer): string {
   return `${lines.map(l => `// ${l}`).join('\n')}\n`;
 }
 
+/**
+ * Whether a layer's artwork reaches the component or comes out as a stub comment telling the developer to copy
+ * it from the Assets tab. Asked with `jsx = true`, which is what the React and Next targets render with; the
+ * HTML path differs only in attribute casing, so the stub decision is the same. Pre-flight reports this instead
+ * of letting the developer find a box of comments in the pasted file.
+ */
+export function hasInlineSvgFor(layer: InspectLayer): boolean {
+  return Boolean(inlineSvgMarkup(layer.svg, true));
+}
+
 /** Resolves the class name assigned to a node by the shared assignClassNames() pass. */
 function classForNode(classes: Map<string, string> | undefined, path: string, name: string): string {
   return classes?.get(path) ?? toKebab(name);
@@ -1028,6 +1064,15 @@ export function generateCodeFiles(
   const responsive = Boolean(opts?.responsive);
   const budget = planNodeBudget(layer);
   const note = truncationNote(budget.dropped, budget.total);
+  if (target === 'next-tailwind-ts') {
+    // The path is the target: an App Router page is not a component you name after your own file.
+    return [
+      {
+        name: `app/${routeSlug(String(layer.componentName || layer.name || 'design'))}/page.tsx`,
+        code: generateCode(layer, target, unit, opts)
+      }
+    ];
+  }
   if (target === 'react-css') {
     const { markup, css } = renderMarkupWithCss(layer, unit, 2, 'jsx', false, budget.keep, responsive);
     return [
@@ -1291,10 +1336,7 @@ export function generateCode(
   const keep = budget.keep;
   const note = truncationNote(budget.dropped, budget.total);
   // Tailwind targets have no stylesheet to carry the note, so the comment goes above the component.
-  const fluidNote =
-    responsive && (target === 'react-tailwind' || target === 'react-tailwind-ts')
-      ? `${responsiveNote(countResponsive(layer, keep))}\n`
-      : '';
+  const fluidNote = responsive && JSX_TAILWIND_TARGETS.has(target) ? `${responsiveNote(countResponsive(layer, keep))}\n` : '';
 
   switch (target) {
     case 'css':
@@ -1308,6 +1350,29 @@ export function generateCode(
 
     case 'react-tailwind':
       return `${note}${fluidNote}${fontNoteJs(layer)}export function ${compName}() {\n  return (\n${jsxTree(layer, unit, true, 2, keep, responsive)}\n  );\n}\n`;
+
+    case 'next-tailwind-ts': {
+      // An App Router route file differs from a component in two ways the target above cannot assume: it needs
+      // a *default* export, and `metadata` belongs to the route rather than the markup. Nothing here is
+      // interactive — no state, handlers or effects are generated — so this stays a Server Component and must
+      // not grow a "use client" directive. The header comment is the one instruction a designer-to-code paste
+      // always needs: paste it into app/<route>/page.tsx, and delete `metadata` if it becomes a component.
+      const rawTitle = String(layer.componentName || layer.name || compName).replace(/[\r\n]+/g, ' ').trim();
+      const title = rawTitle.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+      return `${note}${fluidNote}${fontNoteJs(layer)}/** ${compName} — generated by DevReady from "${title}".
+ * Route file: drop it in app/${routeSlug(rawTitle)}/page.tsx. Reusing it as a component? Delete \`metadata\`. */
+
+export const metadata = {
+  title: "${title}",
+};
+
+export default function ${compName}() {
+  return (
+${jsxTree(layer, unit, true, 2, keep, responsive)}
+  );
+}
+`;
+    }
 
     case 'react-css': {
       const { markup, css } = renderMarkupWithCss(layer, unit, 2, 'jsx', false, keep, responsive);
@@ -1369,6 +1434,16 @@ export function exportTokens(
   return JSON.stringify(obj, null, 2);
 }
 
+/** A Figma layer name is not a URL: keep only what a filesystem and a router both accept, and never an empty segment. */
+function routeSlug(name: string): string {
+  return (
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'design'
+  );
+}
+
 function toCamelCase(name: string): string {
   return name
     .replace(/^--/, '')
@@ -1387,7 +1462,7 @@ export function formatVariableSyntax(
   if (target === 'compose') return `AppTheme.tokens.${camel}`;
   if (target === 'flutter') return `AppTokens.${camel}`;
   if (target === 'react-native') return `tokens.${camel}`;
-  if (target === 'tailwind' || target === 'react-tailwind' || target === 'react-tailwind-ts') {
+  if (isTailwindTarget(target)) {
     const short = clean.replace(/^color-/, '');
     if (prop === 'bg') return `bg-${short}`;
     if (prop === 'text') return `text-${short}`;

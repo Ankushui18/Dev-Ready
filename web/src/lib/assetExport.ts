@@ -499,12 +499,15 @@ export function buildDevStarterPackFiles(
   const altFilePaths: string[] = [];
   if (codeTarget !== 'react-tailwind-ts') {
     const isStaticPage = codeTarget === 'html-css';
+    // A Next route file already carries its own place in the project (`app/<route>/page.tsx`), so putting it
+    // under src/ would describe a layout the framework does not use.
+    const isRouteFile = codeTarget === 'next-tailwind-ts';
     // React + CSS embeds `import './<Name>.css'`, so the pair must be named from one identifier or
     // the downloaded project fails to resolve it.
     const altCompName = toPascalComponentName(`${slug}-${codeTarget}`, screenCompName);
     const generated = generateCodeFiles(bundle.root, codeTarget, unit, altCompName, { responsive });
     for (const file of generated) {
-      const name = isStaticPage ? `preview/${file.name}` : `src/${file.name}`;
+      const name = isStaticPage ? `preview/${file.name}` : isRouteFile ? file.name : `src/${file.name}`;
       altFilePaths.push(name);
       files.push({ name, content: file.code });
     }

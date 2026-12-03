@@ -75,7 +75,7 @@ The values below are the same ones, for doing it by hand.
 **By hand:** click ⚙️ next to **About** on the repository page.
 
 **Description**:
-> Independent design-to-code inspection & handoff workspace: spec inspect, design tokens (W3C DTCG), WCAG accessibility checks, Live Preview, and codegen in 12 targets (React, Vue, Svelte, SwiftUI, Compose, Flutter).
+> Independent design-to-code inspection & handoff workspace: spec inspect, design tokens (W3C DTCG), WCAG accessibility checks, Live Preview, and codegen in 13 targets (Next.js, React, Vue, Svelte, SwiftUI, Compose, Flutter).
 
 **Website:** `https://devready-studio.vercel.app/`
 

@@ -3167,6 +3167,157 @@ button {
   margin-top: 1px;
 }
 
+/* Conversion check: the pre-flight score above the Code panel. Only theme tokens are used here, so the
+   light theme and the dark one both read correctly without a second block. */
+.pf-panel {
+  margin: 0 0 9px;
+  padding: 8px 9px 7px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-surface);
+}
+.pf-panel.pf-fix {
+  border-color: rgba(242, 72, 34, 0.42);
+}
+.pf-panel.pf-note {
+  border-color: rgba(245, 158, 11, 0.42);
+}
+.pf-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.pf-score {
+  flex-shrink: 0;
+  min-width: 30px;
+  padding: 2px 0;
+  border-radius: 5px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-align: center;
+  color: var(--text-1);
+  background: var(--bg-surface-2);
+}
+.pf-fix .pf-score {
+  background: rgba(242, 72, 34, 0.16);
+  color: var(--err-text);
+}
+.pf-note .pf-score {
+  background: rgba(245, 158, 11, 0.16);
+  color: var(--amber);
+}
+.pf-clean .pf-score {
+  background: var(--dev-green-soft);
+  color: var(--dev-green);
+}
+.pf-verdict {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+.pf-title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: baseline;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.pf-scope {
+  min-width: 0;
+  max-width: 46%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 400;
+  color: var(--text-3);
+}
+.pf-line {
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--text-2);
+}
+.pf-toggle {
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--blue);
+  font-size: 10px;
+  cursor: pointer;
+}
+.pf-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 7px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.pf-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding-left: 1px;
+  border-left: 2px solid transparent;
+}
+.pf-row.pf-fix {
+  border-left-color: var(--redline);
+}
+.pf-row.pf-note {
+  border-left-color: var(--amber);
+}
+.pf-row.pf-pass {
+  border-left-color: var(--dev-green);
+}
+.pf-icon {
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: var(--text-3);
+}
+.pf-row.pf-fix > .pf-icon {
+  color: var(--err-text);
+}
+.pf-row.pf-note > .pf-icon {
+  color: var(--amber);
+}
+.pf-row.pf-pass > .pf-icon {
+  color: var(--dev-green);
+}
+.pf-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+.pf-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.pf-detail,
+.pf-how {
+  font-size: 10px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+.pf-cost {
+  flex-shrink: 0;
+  font-size: 9.5px;
+  color: var(--text-3);
+}
+.pf-foot {
+  margin: 7px 0 0;
+  font-size: 9.5px;
+  line-height: 1.4;
+  color: var(--text-3);
+}
+
 .fig-alert-err {
   display: flex;
   align-items: flex-start;

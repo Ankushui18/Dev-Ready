@@ -72,7 +72,7 @@ The three things only this product does together:
 
 1. **The gate plus change tracking.** Not "see the specs" but "see the specs *of the version we agreed on*, and
    see what moved since". No competitor frames handoff as an event with a diff.
-2. **Real code, 12 targets, no seat fee.** React + TS, Tailwind, Vue, Svelte, RN, SwiftUI, Compose, Flutter —
+2. **Real code, 13 targets, no seat fee.** Next.js, React + TS, Tailwind, Vue, Svelte, RN, SwiftUI, Compose, Flutter —
    output that compiles, which is exactly what the regression suite now measures (generated code compiled and
    diffed byte-for-byte).
 3. **Architecture as a feature.** Zero-knowledge share links, an 11-character workspace id with a revision
@@ -167,19 +167,29 @@ would close it.
 
 ### The parts worth stealing, and the cheapest version of each
 
-1. **A framework the repo's engineers actually use: Next.js.** We emit 12 targets (`web/src/lib/codegen.ts`
-   `CODE_TARGETS`) — React+TS+Tailwind, React+Tailwind, React+CSS, HTML+CSS, Vue 3, Svelte, Tailwind
-   classes, CSS properties, RN, SwiftUI, Compose, Flutter. The two named first-party web frameworks Locofy
-   leads with are React and **Next.js**, and we have no Next target; Svelte is one we have and their lists
-   omit. The honest cheap version is not a new generator — it is our React+TS+Tailwind output written into
-   `app/router/[page]/page.tsx` shape with `<Image>` for image fills and `"use client"` only where state
-   actually appears. `docs/plugin-vs-web-codegen.md` already documents the target contract; extend it.
+1. **A framework the repo's engineers actually use: Next.js.** ~~we have no Next target~~ **shipped** as
+   `next-tailwind-ts` in `CODE_TARGETS` (`web/src/lib/codegen.ts`), which makes the web studio 13 targets where
+   the plugin stays at 12. It is the React+TS+Tailwind emitter, not a new generator: the output is a route file at
+   `app/<kebab-name>/page.tsx` with a `metadata` export, a default export, and a header comment saying where to
+   paste it — deliberately **no** `"use client"`, because nothing we generate has state, and asserting that is a
+   test. Tokens are spelled exactly as in the React target (`isTailwindTarget()` is the single place that decides),
+   and the project ZIP keeps the `app/…` path instead of forcing every target under `src/`.
+   Two refusals inside this one item, both on purpose: no `<Image>` rewrite, because swapping a layer's
+   `imageUrl` for `next/image` needs a remote-patterns config we cannot write for someone else's project, so it
+   would generate a runtime error for the sake of a badge; and no `next.config.js` or `package.json` files, because
+   the Next/React/Tailwind versions belong to the repo being pasted into, and a generated config conflicts with
+   the real one the moment it is dropped in.
 2. **Name the pre-flight we already have.** Their weak spot is documented by them: conversion quality rides
-   on Auto Layout and grouping, and messy files come out as junk markup. `web/src/lib/lint.ts` already
-   computes `error`/`warn` issues in `a11y`, `token` and `grid` categories over the same tree. Packaging that
-   as a score shown *before* anyone asks for code — "this frame will convert cleanly / these 6 layers are why
-   it won't" — costs a panel section and answers the one question every design-to-code tool makes the user
-   guess. Belongs in §4 between rows 6 and 8.
+   on Auto Layout and grouping, and messy files come out as junk markup. ~~Package `lint.ts` as a score~~
+   **shipped** as `web/src/lib/preflight.ts`, shown above the target picker in the Code tab — because that is
+   where a person decides whether to copy. Three things make it more than a lint badge: it scores the *selected
+   subtree* (the same input `generateCode` receives, not the whole screen), the rows are the facts a generator
+   actually consumes (Auto Layout vs coordinates, strings that never reached the bundle, an icon that inlines vs
+   one that ships as a "copy it from Assets" stub, the 600-layer budget), and the number is exactly 100 minus the
+   penalties printed beside the rows, so nobody has to trust a gauge. `lint.ts` stays the source for `a11y`,
+   `token` and `grid` counts rather than being re-derived. The sentence it exists to say out loud, to a designer
+   who has been told their file is "fine": *the code is only as committed as the frame* — and unlike a model, we
+   can name which two layers cost you the points.
 3. **"Design context for your AI" is a first-class button, not a by-product.** We already ship both ends:
    `api/mcp.js` serves `get_design_context`, `list_layers`, `get_layer_spec`, `get_design_tokens` behind
    128-bit per-design capability tokens, and `web/src/lib/aiContext.ts` builds the same pack for pasting into
@@ -227,8 +237,8 @@ below them, including any Next.js target.
 | 10 | Docs site for the long tail | `docs/FAQ.md`, `plugin-vs-web-codegen.md`, `ARCHITECTURE.md` are written and unindexable | fold into §5 | `code` |
 | 11 | Reliability you can point at | `/api/health` already reports `backend`, `durableCloudStorage`, `configured`; give it a public status page and let the keepalive cron write an uptime trail | small | `code` |
 | 12 | Accounts | **Deliberately not a gap.** No sign-in is the differentiator; the workspace link + device-held edit token is the identity model. Revisit only if a paid team tier survives §6 | — | — |
-| 13 | Next.js code target (§3c.1) | Their headline web output and our only missing mainstream one; reuses the React+TS+Tailwind emitter instead of a new generator | 1 PR | `code` |
-| 14 | Surface `lint.ts` as a pre-flight score (§3c.2) | Converts their documented weakness (Auto Layout dependence) into our differentiator, from a module that already runs on every bundle | hours | `code` |
+| 13 | ~~Next.js code target (§3c.1)~~ **shipped** as `next-tailwind-ts` | Their headline web output and our only missing mainstream one — and it did not need a generator: the React+TS+Tailwind emitter, wrapped as `app/<route>/page.tsx` with `metadata`, a default export, and deliberately no `"use client"` | done | `code` |
+| 14 | ~~Surface `lint.ts` as a pre-flight score (§3c.2)~~ **shipped** as `web/src/lib/preflight.ts` | Their documented weakness (conversion quality rides on Auto Layout) becomes our differentiator, because we can say *which* layers cost what. The Code panel scores the subtree Copy will emit; every row is a fact codegen reads, and the score is the sum of its own rows | done | `code` |
 
 ## 5. SEO, concretely
 

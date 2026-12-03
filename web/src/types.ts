@@ -17,6 +17,7 @@ export type CanvasViewMode = 'inspect' | 'preview' | 'diff';
 
 export type CodeTarget =
   | 'react-tailwind-ts'
+  | 'next-tailwind-ts'
   | 'react-tailwind'
   | 'react-css'
   | 'html-css'

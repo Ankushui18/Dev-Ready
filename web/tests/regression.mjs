@@ -87,6 +87,7 @@ try {
       path.join(WEB_DIR, 'src/lib/measure.ts'),
       path.join(WEB_DIR, 'src/lib/tokenPack.ts'),
       path.join(WEB_DIR, 'src/lib/pageLayout.ts'),
+      path.join(WEB_DIR, 'src/lib/preflight.ts'),
       path.join(WEB_DIR, 'src/lib/boot.ts'),
       path.join(WEB_DIR, 'src/lib/storage.ts'),
       path.join(WEB_DIR, 'src/lib/sharedProject.ts'),
@@ -97,6 +98,7 @@ try {
       path.join(WEB_DIR, 'src/components/ArtboardVectorView.tsx'),
       path.join(WEB_DIR, 'src/components/InspectCanvas.tsx'),
       path.join(WEB_DIR, 'src/components/RightInspector.tsx'),
+      path.join(WEB_DIR, 'src/components/PreflightPanel.tsx'),
       path.join(WEB_DIR, 'src/components/ShareModal.tsx'),
       path.join(WEB_DIR, 'src/components/TeamWorkspacePanel.tsx'),
       path.join(WEB_DIR, 'src/components/TransferModal.tsx')
@@ -157,6 +159,7 @@ try {
     pathToFileURL(path.join(WEB_DIR, 'node_modules/react-dom/server.node.js')).href
   );
   const { RightInspector } = await loadBuilt('components/RightInspector.js');
+  const { PreflightPanel } = await loadBuilt('components/PreflightPanel.js');
   const { ShareModal } = await loadBuilt('components/ShareModal.js');
   const { TeamWorkspacePanel } = await loadBuilt('components/TeamWorkspacePanel.js');
   const { TransferModal } = await loadBuilt('components/TransferModal.js');
@@ -768,6 +771,16 @@ try {
     assert.ok(tsx.includes('export function IconArrow(') && tsx.includes('strokeWidth="2"') && tsx.includes('className="ic"'));
     assert.ok(assetMod.prepareSvgForRaster('<svg viewBox="0 0 16 16"></svg>', 48, 48).includes('width="48"'));
 
+    // A Next page is a route, so the pack must not rename the folder structure away from the framework.
+    const nextPackNames = assetMod
+      .buildDevStarterPackFiles(screen, { codeTarget: 'next-tailwind-ts', includePngs: false })
+      .files.map(f => f.name);
+    assert.ok(
+      nextPackNames.some(n => /^app\/[a-z0-9-]+\/page\.tsx$/.test(n)),
+      `the Next target must land in app/<route>/page.tsx, got ${nextPackNames.filter(n => n.includes('page')).join(', ')}`
+    );
+    assert.ok(!nextPackNames.some(n => n.startsWith('src/app/')), 'a route file was pushed under src/ and would not be routed');
+
     const starter = await assetMod.buildDevStarterPackZip(screen, { codeTarget: 'react-tailwind-ts', includePngs: false });
     const starterBytes = new Uint8Array(await starter.blob.arrayBuffer());
     assert.equal(starterBytes[0], 0x50); // 'P'
@@ -829,6 +842,34 @@ try {
       })
     );
     assert.ok(riHtml.includes('Assets (5)') && riHtml.includes('Team comments'));
+
+    // The conversion check is only worth anything if the rows a designer can act on are the ones on screen,
+    // and the passes stay folded away. Static markup is enough to prove that: it renders the default state.
+    const pfHtml = renderToStaticMarkup(
+      React.createElement(PreflightPanel, {
+        scope: 'selection',
+        report: {
+          score: 82,
+          verdict: 'Expect to edit this code, not just review it.',
+          layers: 41,
+          counts: { fix: 1, note: 1, pass: 2 },
+          findings: [
+            { id: 'text', level: 'fix', label: 'Layer names will print as copy', detail: '2 of 5 text layers reached the bundle without its string.', how: 'Re-copy the frame.', penalty: 18 },
+            { id: 'grid', level: 'note', label: 'Spacing off the grid', detail: '3 scanned gaps fall off the 4 px scale.', how: 'Round them in Figma.', penalty: 1 },
+            { id: 'tokens', level: 'pass', label: 'Colours are bound', detail: 'Every scanned fill resolves to a design variable.', how: '', penalty: 0 },
+            { id: 'contrast', level: 'pass', label: 'Contrast holds', detail: 'No scanned text pair falls below the AA floor.', how: '', penalty: 0 }
+          ]
+        }
+      })
+    );
+    assert.ok(pfHtml.includes('>82<'), 'the score is not rendered');
+    assert.ok(pfHtml.includes('Layer names will print as copy'), 'the actionable row is missing');
+    assert.ok(pfHtml.includes('Re-copy the frame.'), 'a row without its fix is a complaint, not a pre-flight');
+    assert.ok(!pfHtml.includes('Contrast holds'), 'the passes are printed by default, which is how this gets ignored');
+    assert.ok(pfHtml.includes('\u2212' + '18'), 'the penalty is not shown next to the row that caused it');
+    assert.ok(pfHtml.includes('Nothing here is a promise about your repo'), 'the panel overstates its own authority');
+    assert.ok(pfHtml.includes('whole screen'), 'the panel does not say where the lint rows were measured');
+    assert.ok(/pf-fix/.test(pfHtml), 'a blocked export is not styled as blocked');
 
     const smHtml = renderToStaticMarkup(
       React.createElement(ShareModal, { bundle: screen, onClose: noop, onNotify: noop })
@@ -1862,7 +1903,7 @@ try {
       const cg = await import(pathToFileURL(path.join(OUT_DIR, 'lib/codegen.js')).href);
       const dm = await import(pathToFileURL(path.join(OUT_DIR, 'data/demoScreens.js')).href);
       const screens = dm.DEMO_SCREENS;
-      const WEB_TARGETS = ['react-css', 'react-tailwind', 'react-tailwind-ts', 'html-css', 'vue', 'svelte', 'react-native'];
+      const WEB_TARGETS = ['react-css', 'react-tailwind', 'react-tailwind-ts', 'next-tailwind-ts', 'html-css', 'vue', 'svelte', 'react-native'];
       // Optional real parsers: when they are installed we compile with them, otherwise the
       // structural assertions below still guard the same invariants.
       const tryImport = async (id) => {
@@ -1885,13 +1926,20 @@ try {
           artifacts++;
           assert.ok(code.length > 500, `${where}: generated nothing`);
 
-          if (target.startsWith('react')) {
+          if (target.startsWith('react') || target.startsWith('next')) {
             // esbuild is the same transform the consumer's bundler will run.
             esbuild.transformSync(
               target === 'react-css' ? code.split('\n\n/* ')[0] : code,
               { loader: 'tsx', jsx: 'transform' }
             );
             assert.ok(!/import React from 'react';/.test(code), `${where}: emits a React import the JSX transform does not need`);
+          }
+          if (target === 'next-tailwind-ts') {
+            // The three things that make it a route rather than a component, and the one thing it must not do.
+            assert.match(code, /export default function [A-Z]/, `${where}: an App Router page needs a default export`);
+            assert.match(code, /export const metadata = \{\n  title: "[^"]*",\n\};/, `${where}: route metadata is missing or malformed`);
+            assert.ok(!/use client/.test(code), `${where}: nothing generated here is interactive, so a client directive would only defeat the Server Component`);
+            assert.ok(!/className={/.test(code), `${where}: a page takes no className prop`);
           }
           if (target === 'html-css') {
             assert.ok(!/<(div|span|nav|button|main|section|p|h1|h2|h3|ul|li|a|figure|img)\b[^>]*\/>/.test(code),
@@ -1955,6 +2003,17 @@ try {
           }
         }
       }
+
+      // A Next target is mostly a path and a token spelling, so both are asserted where the framework reads them.
+      const nextPage = cg.generateCodeFiles(screens[0].root, 'next-tailwind-ts', 'px', undefined, { responsive: true });
+      assert.equal(nextPage.length, 1, 'a route file is one file; a sibling stylesheet would not be imported by anything');
+      assert.match(nextPage[0].name, /^app\/[a-z0-9-]+\/page\.tsx$/, `Next output has to arrive as app/<route>/page.tsx, got ${nextPage[0].name}`);
+      assert.ok(!/\.css/.test(nextPage[0].name), 'Tailwind needs no sibling stylesheet to ship');
+      assert.equal(
+        cg.formatVariableSyntax('--color-brand', 'bg', 'next-tailwind-ts'),
+        cg.formatVariableSyntax('--color-brand', 'bg', 'react-tailwind-ts'),
+        'the Next target must spell a token exactly as the React one does, or it silently loses the theme'
+      );
 
       // react-css must ship the import plus a sibling stylesheet, and the CSS must match the classes used.
       const pair = cg.generateCodeFiles(screens[0].root, 'react-css', 'px', 'RevenueOverviewDesktop');
@@ -3266,6 +3325,28 @@ try {
           /if \(opts\.retirePrompt !== false\) \{\s*\n\s*transferLandedRef\.current = true;\s*\n\s*setHandoffPrompt\('off'\);/.test(appSrc),
           'the retirement must stay gated on the caller, in one place, ahead of every await in upsertScreens'
         );
+        // A panel nobody renders is a module with tests. Pin the shape that keeps the score honest: structure is
+        // read from the subtree Copy will emit, the lint half stays screen-wide (a selected text layer must keep
+        // the background it is contrasted against) and memoised on the bundle (selecting must not re-scan 1,200
+        // layers), and the whole thing is skipped while another tab is showing.
+        assert.match(
+          inspectorSrc,
+          /runPreflight\(layer \?\? bundle\.root, preflightLint\)/,
+          'the conversion check must score the subtree codegen will generate, not the screen around it'
+        );
+        assert.match(
+          inspectorSrc,
+          /const preflightLint = useMemo\(\(\) => runDesignLint\(bundle\), \[bundle\]\)/,
+          'the screen-wide lint must not depend on the selection, or every click re-runs the scan'
+        );
+        assert.match(inspectorSrc, /tab === 'code' \? runPreflight/, 'the check runs even when the Code tab is closed');
+        const panelAt = inspectorSrc.indexOf('{preflight && <PreflightPanel');
+        const pickerAt = inspectorSrc.indexOf('className="code-top-controls"');
+        assert.ok(panelAt > -1, 'the conversion check is imported but never rendered');
+        assert.ok(
+          panelAt < pickerAt,
+          'the conversion check has to sit above the target picker — its whole point is to be read before the code is copied'
+        );
         const hookSrc = fs.readFileSync(path.join(WEB_DIR, 'src/lib/useTeamWorkspace.ts'), 'utf8');
         assert.match(hookSrc, /mergeHydration\(screensRef\.current, mergeRemoteScreens\(/, 'a workspace join must not wipe a paste that landed mid-read either');
         // --- 7. no storage key may contain anything but ASCII ---------------------------------------
@@ -3288,6 +3369,146 @@ try {
         if (prevIndexedDB === undefined) delete globalThis.indexedDB;
         else globalThis.indexedDB = prevIndexedDB;
       }
+    }
+  );
+
+
+  await runTest(
+    'Pre-flight conversion check: every row is a fact codegen reads, and the score is the sum of its own rows',
+    async () => {
+      const pf = await loadBuilt('lib/preflight.js');
+      const cg = await loadBuilt('lib/codegen.js');
+      const lintMod = await loadBuilt('lib/lint.js');
+
+      let uid = 0;
+      const node = over => ({
+        id: `l${++uid}`,
+        type: 'FRAME',
+        name: `Frame ${uid}`,
+        x: 0,
+        y: 0,
+        width: 200,
+        height: 60,
+        ...over
+      });
+      const bundleOf = root => ({
+        version: 1,
+        id: 'b1',
+        name: 'Screen',
+        status: 'ready',
+        updatedAt: '2026-06-01T00:00:00.000Z',
+        source: 'figma-plugin',
+        width: 360,
+        height: 600,
+        backgroundColor: '#FFFFFF',
+        tokens: [],
+        root
+      });
+      // Same split as the UI: structure from the subtree, lint from the screen.
+      const scoreOf = root => pf.runPreflight(root, lintMod.runDesignLint(bundleOf(root)));
+      const find = (report, id) => report.findings.find(f => f.id === id);
+      const stack = {
+        direction: 'VERTICAL',
+        gap: 16,
+        paddingTop: 16,
+        paddingRight: 16,
+        paddingBottom: 16,
+        paddingLeft: 16
+      };
+
+      // A well-authored card: Auto Layout, real strings, on-grid spacing, a name the generator can use.
+      const tidy = scoreOf(
+        node({
+          name: 'Card / Plan',
+          componentName: 'PlanCard',
+          autoLayout: stack,
+          children: [
+            node({
+              type: 'TEXT',
+              name: 'Title',
+              text: 'Starter',
+              typography: { fontFamily: 'Inter', fontWeight: 600, fontSize: 20, lineHeight: 28 }
+            }),
+            node({
+              type: 'TEXT',
+              name: 'Blurb',
+              text: 'Everything you need to ship.',
+              typography: { fontFamily: 'Inter', fontWeight: 400, fontSize: 14, lineHeight: 20 }
+            })
+          ]
+        })
+      );
+      assert.equal(tidy.counts.fix, 0, `a tidy layer lost points on: ${tidy.findings.filter(f => f.level === 'fix').map(f => f.id).join(', ')}`);
+      assert.equal(tidy.score, 100, `a tidy layer scored ${tidy.score}; the panel promises a clean sheet when nothing is wrong`);
+      assert.match(tidy.verdict, /nothing here needs a human/i, 'a clean bill of health has to say so');
+
+      // The same tree authored with coordinates and no strings: two failures a generator cannot invent its way
+      // out of. Missing text is the cruel one, because codegen prints `layer.text || layer.name`, so the Figma
+      // layer name reaches real users as the copy.
+      const messyRoot = node({
+        name: 'Frame 44',
+        children: [
+          node({
+            name: 'Group 3',
+            x: 12,
+            y: 8,
+            children: [node({ type: 'TEXT', name: 'Text', x: 0, y: 0 }), node({ type: 'TEXT', name: 'Text 2', x: 0, y: 28 })]
+          }),
+          node({ name: 'Rectangle 9', x: 12, y: 96, width: 180, height: 44 })
+        ]
+      });
+      const messy = scoreOf(messyRoot);
+      assert.ok(messy.counts.fix >= 2, `a positioned, textless frame only flagged ${messy.counts.fix} problem(s)`);
+      assert.equal(find(messy, 'text').level, 'fix', 'lost strings must not be softened into a note');
+      assert.match(find(messy, 'text').detail, /2 of 2/, 'the row has to say how much text was lost');
+      assert.match(find(messy, 'auto-layout').detail, /2 of 2/, 'the row has to say how many stacks are positioned');
+      assert.ok(messy.score <= 60, `the messy frame scored ${messy.score} — every string lost and no constraint set should sit under the "usable" line`);
+      assert.match(messy.verdict, /expect to edit/i, 'the verdict must not soften a blocked export');
+      assert.equal(messy.findings[0].level, 'fix', 'the panel does not lead with the actionable row');
+      // The score is exactly the rows it shows, so a reviewer can recompute it from the panel alone.
+      const sum = messy.findings.reduce((acc, f) => acc + f.penalty, 0);
+      assert.equal(100 - sum, messy.score, `the rows add up to ${sum} but the panel shows ${messy.score}`);
+
+      // The two claims above are about emitted code, so verify them against emitted code (react-css renders
+      // through the same tree walker every React target uses).
+      const emitted = cg.generateCode(messyRoot, 'react-css', 'px');
+      assert.ok(/>Text</.test(emitted), 'the panel warns about layer names printing as copy, but the output does not do it');
+
+      // A vector that cannot be inlined ships a pointer at the Assets tab, which is a manual step worth naming;
+      // one that does inline is not work at all. Both halves are checked against the emitted component.
+      const iconFrame = svg =>
+        node({
+          name: 'Icon / Close',
+          componentName: 'IconClose',
+          autoLayout: stack,
+          children: [node({ type: 'VECTOR', name: 'close', width: 16, height: 16, svg })]
+        });
+      const stubbed = scoreOf(iconFrame('<rect width="16" height="16" />'));
+      assert.equal(find(stubbed, 'icons').level, 'note', 'a stubbed icon goes unreported');
+      assert.match(find(stubbed, 'icons').detail, /1 of 1/, 'the icon row does not count the icons it means');
+      assert.ok(
+        /copy the artwork from the Assets tab/.test(cg.generateCode(iconFrame('<rect width="16" height="16" />'), 'react-css', 'px')),
+        'the icon row describes a stub that is not in the output'
+      );
+
+      const inlined = scoreOf(iconFrame('<svg viewBox="0 0 16 16"><path d="M2 8l4 4 8-8" /></svg>'));
+      assert.equal(find(inlined, 'icons').level, 'pass', 'artwork that ships inline is reported as manual work');
+      assert.equal(inlined.score, 100, `a clean icon set scored ${inlined.score}`);
+
+      // The generation cap is a fact about the output, so the panel has to admit it.
+      let chain = node({ name: `Leaf ${cg.MAX_CODEGEN_NODES + 20}`, width: 10, height: 10 });
+      for (let i = 0; i < cg.MAX_CODEGEN_NODES + 20; i++) {
+        chain = node({ name: `Level ${i}`, width: 10, height: 10, children: [chain] });
+      }
+      const capped = scoreOf(chain);
+      assert.equal(find(capped, 'budget').level, 'fix', 'a truncated export goes unmentioned');
+      assert.match(find(capped, 'budget').how, /one at a time/, 'the row offers no way out of the cap');
+      assert.equal(capped.layers, cg.MAX_CODEGEN_NODES + 21, 'the scanned count does not match the tree');
+
+      // A selection with nothing inside it is not the designer's fault: it gets a note, not a penalty.
+      const leaf = scoreOf(node({ name: 'Rectangle 1', type: 'RECTANGLE', width: 40, height: 40 }));
+      assert.equal(find(leaf, 'auto-layout').penalty, 0, 'a single layer is charged for having no layout');
+      assert.match(find(leaf, 'auto-layout').how, /select the frame/i, 'the row does not say what to select instead');
     }
   );
 
