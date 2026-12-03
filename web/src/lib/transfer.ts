@@ -583,6 +583,42 @@ export async function decodeClipboardOrJson(text: string): Promise<DevReadyBundl
   return list[0];
 }
 
+/**
+ * How long a URL a chat client will carry on your behalf. The self-contained `#b=` link holds the whole
+ * design, so on a real screen it runs to several thousand characters. That is fine pasted into a browser
+ * address bar and quietly fatal in Slack or WhatsApp: Slack caps a message at 40,000 characters, its link
+ * preview gives up long before that, and nearly every client soft-wraps a long URL so that the link people
+ * click is a *truncated* one. So the portable link is offered only while it is still plausible to send, and
+ * past that the app tells you to send the file instead of handing you a monster — a file has no length
+ * limit, and it is the same bytes.
+ */
+export const CHAT_SAFE_URL_CHARS = 8_000;
+/** Was 56,000, which is a link nobody can share. Past this the app refuses to build a URL at all. */
+export const PORTABLE_URL_MAX_CHARS = 24_000;
+
+/** What to tell someone about the link they are about to paste into a chat window. Kept out of the modal so
+ *  the wording is a unit-tested rule rather than three ternaries in JSX. */
+export function shareLinkAdvice(
+  url: string,
+  meta: { durable: boolean; backend: string; strippedScreenshot?: boolean }
+): { chars: number; kB: number; tooLongForChat: boolean; note: string } {
+  const chars = (url || '').length;
+  const tooLongForChat = !meta.durable && chars > CHAT_SAFE_URL_CHARS;
+  const size = chars.toLocaleString('en-US');
+  let note: string;
+  if (meta.durable) {
+    note =
+      'Short link — the design itself stays in the store until they open it, so nothing here depends on a long URL surviving a chat window.';
+  } else if (tooLongForChat) {
+    note = `Self-contained, and ${size} characters long. Slack truncates a message at 40,000 characters and most clients break a URL this size into an unclickable piece — paste it into a browser address bar, or send the .devready.json file, which carries the same thing with no length limit.`;
+  } else {
+    note = `Self-contained: the screen travels inside the URL (${size} characters), so it never expires and needs no storage.${
+      meta.strippedScreenshot ? ' The 2× PNG backdrop stayed on your device — Interactive HTML below carries it.' : ''
+    } Pasting it into a browser address bar always works; a chat window is the risky one.`;
+  }
+  return { chars, kB: Math.max(1, Math.round(chars / 1024)), tooLongForChat, note };
+}
+
 /** Encode a portable self-contained URL #b=<b64url> bundle (works forever without server storage) */
 export async function encodeHashBundle(
   bundle: DevReadyBundle
@@ -815,10 +851,12 @@ export async function createEncryptedShareLink(
     };
   }
 
-  // Without a durable store (e.g. Vercel Hobby cold starts, no Supabase/Upstash configured), generate a
-  // 100% reliable permanent self-contained portable URL (#b=...) that never 404s or expires!
+  // Without a durable store (no Supabase/Upstash configured, so e.g. every cold start on Hobby), the only
+  // link available is the self-contained #b= one: it never 404s and never expires, but the payload *is* the
+  // URL. PORTABLE_URL_MAX_CHARS is what keeps that from turning into a link that cannot be shared at all —
+  // the honest failure is "send the file", not "here is 40 kB of URL, good luck".
   const { hash, strippedScreenshot } = await encodeHashBundle(bundle);
-  if (hash.length <= 56000) {
+  if (hash.length <= PORTABLE_URL_MAX_CHARS) {
     const url = `${window.location.origin}/#b=${hash}`;
     return {
       url,
@@ -856,7 +894,10 @@ export async function createEncryptedShareLink(
     };
   }
 
-  throw new Error('This screen is too large for a link — export Interactive HTML or .devready.json below.');
+  throw new Error(
+    `This screen would need a ${(hash.length / 1024).toFixed(0)} kB URL, which no chat client will deliver intact. ` +
+      'Send the .devready.json file or Interactive HTML below instead — same bytes, no length limit.'
+  );
 }
 
 /** Fetch owner-only access audit summary for an active cloud share link */

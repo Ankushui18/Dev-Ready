@@ -33,6 +33,16 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 - **`/api/handoff` can now be backed by Supabase (Postgres/PostgREST), not just Upstash Redis.** A share link is only as short as the store behind it: with no durable store the API answers `durable: false`, and the studio hands out a self-contained `#b=` link that carries the whole screen in the URL. `web/supabase/schema.sql` creates one table (`devready_kv`: key, jsonb value, `expires_at`) and one `security definer` function (`devready_incr`) — no client library, no runtime dependency, just `fetch()`. Setting `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` makes every handoff link ~120 characters, revocable, TTL'd 1–30 days, and queryable SQL. The same store now backs team sync, MCP tokens and the per-IP rate limiter: rate-limit and metric counters go through `devready_incr` because a read-then-write would let two concurrent requests both see the old count, and expired rows are treated as missing on read rather than waiting for a cron sweep. `GET /api/health` reports `backend: 'supabase'` and a 404 there names the schema file to run.
 
 ### Fixed
+- **A share link you can actually send.** With no durable store configured the Studio fell back to the
+  self-contained `#b=` link — the whole design inside the URL — and was allowed to build one up to **56,000
+  characters**, longer than Slack's entire message limit, so pasting into Slack produced nothing. The cap is now
+  24 kB and the real number is shown up front (`shareLinkAdvice`): below 8 kB you get "paste it into a browser
+  address bar", above it the app says the link is too long for a chat window and offers the `.devready.json`
+  file — same bytes, no length limit — in one click, plus `navigator.share` so the OS share sheet can take the
+  link without a clipboard round-trip. And the modal no longer says "Copied" when the clipboard refused: a
+  swallowed `.catch(() => {})` on `writeText` was the other half of "share hi nahi ho raha", because the toast
+  promised delivery of a link that was never in the clipboard. A failed copy now falls back to selecting the
+  field so ⌘C still works, and says so.
 - **A reload shows your workspace, not the built-in sample, and lands on the screen you were in.** `screens` was
   seeded synchronously with `DEMO_SCREENS` while the real workspace sat behind an asynchronous IndexedDB read, and
   the boot effect finished that read with `setScreens(merged)` — a replace, so the first frame unavoidably held

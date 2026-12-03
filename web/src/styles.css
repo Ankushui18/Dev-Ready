@@ -3119,6 +3119,25 @@ button {
   color: var(--text-3);
 }
 
+/* The escape hatch under a share link: a link that a chat client will mangle has to sit next to the thing
+   that will not — the file — rather than leave the user to find it in the export menu. */
+.share-alt-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.share-alt-row .fig-btn-clipboard {
+  flex: 0 1 auto;
+}
+
+.fig-hint-line.share-too-long {
+  border-left: 2px solid var(--amber);
+  padding-left: 8px;
+  color: var(--amber);
+}
+
 .fig-hint-line {
   font-size: 10.5px;
   color: var(--text-3);

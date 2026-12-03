@@ -1533,6 +1533,38 @@ try {
       const zlib = await import('node:zlib');
       const nodeCrypto = await import('node:crypto');
       const screen = dm.DEMO_SCREENS[0];
+
+      // --- a share link has to survive being *sent* -----------------------------------------------
+      // A self-contained `#b=` link carries the whole design, so its length is the design's size. Without a
+      // durable store that was allowed to reach 56,000 characters — longer than Slack's whole message limit,
+      // which is why "share to Slack" pasted nothing at all. The budget is pinned to the number that actually
+      // breaks a share, and the advice is what the user is shown instead of a raw URL.
+      assert.ok(tf.PORTABLE_URL_MAX_CHARS < 40_000, 'Slack caps a message at 40,000 characters: a link past that cannot be sent, so it must never be generated');
+      assert.ok(tf.CHAT_SAFE_URL_CHARS <= tf.PORTABLE_URL_MAX_CHARS, 'the warning has to fire before the hard cap, or the long link is offered and then refused');
+      const longLink = `https://studio.test/#b=${'a'.repeat(9_000)}`;
+      const shortLink = 'https://studio.test/?s=abc123#k=xyz';
+      const adviceLong = tf.shareLinkAdvice(longLink, { durable: false, backend: 'hash' });
+      const adviceShort = tf.shareLinkAdvice(shortLink, { durable: false, backend: 'hash' });
+      const adviceCloud = tf.shareLinkAdvice(shortLink, { durable: true, backend: 'supabase' });
+      assert.equal(adviceLong.tooLongForChat, true, 'a 9 kB portable URL must be labelled as unsafe to paste into a chat window');
+      assert.equal(adviceShort.tooLongForChat, false, 'and an ordinary one must not be — crying wolf here costs trust');
+      assert.match(adviceLong.note, /\.devready\.json/, 'the warning has to name the thing that works instead of just refusing');
+      assert.match(adviceShort.note, /browser address bar|browser, not a chat/i, 'the portable link needs its one-line instruction');
+      assert.equal(adviceCloud.tooLongForChat, false, 'a short cloud link is never the chat problem');
+      assert.match(adviceCloud.note, /Short link/, 'and says so plainly, because it is a different shape of link');
+      // A real screen, measured rather than assumed: the demo dashboard's own portable link.
+      const measured = await tf.encodeHashBundle(screen);
+      const measuredAdvice = tf.shareLinkAdvice(`https://studio.test/#b=${measured.hash}`, { durable: false, backend: 'hash' });
+      assert.ok(measured.hash.length > 1_000, 'the fixture should still be a multi-kilobyte link or this proves nothing');
+      assert.ok(measured.hash.length < tf.CHAT_SAFE_URL_CHARS, `an ordinary screen's portable link has to stay inside the chat-safe budget, and it is ${measured.hash.length} chars`);
+      assert.equal(measuredAdvice.tooLongForChat, false, 'so a normal share never sees a warning');
+      assert.ok(!/56000/.test(fs.readFileSync(path.join(WEB_DIR, 'src/lib/transfer.ts'), 'utf8')), 'the old 56 kB allowance is what made an unsharable URL');
+      const shareSrc = fs.readFileSync(path.join(WEB_DIR, 'src/components/ShareModal.tsx'), 'utf8');
+      assert.ok(!/clipboard\.writeText\(res\.url\)\.catch/.test(shareSrc), 'the modal may not swallow a failed clipboard write and still say "Copied" — that is the share that silently never happened');
+      assert.match(shareSrc, /if \(await copyText\(res\.url\)\)/, 'the copy result has to decide what is claimed');
+      assert.match(shareSrc, /shareLinkAdvice\(shareUrl/, 'and the length warning has to be rendered from the shared rule, not from JSX guesses');
+      assert.match(shareSrc, /navigator\.share/, 'a share sheet needs no clipboard round-trip at all');
+      assert.match(shareSrc, /Send the \.devready\.json file instead/, 'the file has to be one click away under the warning');
       // A PNG body is already DEFLATEd, so gzip cannot shrink it twice — pseudo-random chained hashes
       // behave the same way, deterministically.
       const incompressible = bytes => {
