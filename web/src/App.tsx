@@ -28,7 +28,9 @@ import {
   deleteScreen,
   loadPinnedIds,
   loadRecentsMap,
+  loadBootHint,
   loadSavedScreens,
+  saveBootHint,
   saveScreen,
   togglePinScreen,
   touchRecentScreen
@@ -36,7 +38,9 @@ import {
 import {
   decodeClipboardOrJsonMany,
   decodeHashBundles,
-  loadCloudShareLinks
+  isPasteable,
+  loadCloudShareLinks,
+  workspaceJoinIdFromLink
 } from './lib/transfer';
 import { fetchFigmaBundle, parseFigmaUrl } from './lib/figmaApi';
 import { consumeFigmaOAuthCallbackFromUrl, getFigmaSession } from './lib/figmaAuth';
@@ -53,18 +57,24 @@ import {
 } from './lib/teamSync';
 import { buildAiPrompt, buildMcpJson } from './lib/aiContext';
 import { fmtMod } from './lib/platform';
+import { decideHandoffLanding, hasUserWork, pasteFailureNote } from './lib/handoff';
 import { registerFileLaunchHandler, usePwaState } from './lib/pwa';
+import { bootInputFromUrl, decideBoot, mergeHydration, type BootDecision } from './lib/boot';
 import { InspectCanvas, type PadSide } from './components/InspectCanvas';
 import { LeftSidebar } from './components/LeftSidebar';
 import { RightInspector } from './components/RightInspector';
 import type { ImportTab } from './components/TransferModal';
 import { WorkspaceHome } from './components/WorkspaceHome';
+import { useTeamWorkspace } from './lib/useTeamWorkspace';
 
 const TransferModal = lazy(() =>
   import('./components/TransferModal').then(m => ({ default: m.TransferModal }))
 );
 const ShareModal = lazy(() =>
   import('./components/ShareModal').then(m => ({ default: m.ShareModal }))
+);
+const TeamWorkspacePanel = lazy(() =>
+  import('./components/TeamWorkspacePanel').then(m => ({ default: m.TeamWorkspacePanel }))
 );
 const CommandPalette = lazy(() =>
   import('./components/CommandPalette').then(m => ({ default: m.CommandPalette }))
@@ -96,25 +106,33 @@ function hasIncomingUrlBundle(): boolean {
   return false;
 }
 
-function shouldStartInEditor(): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    const url = new URL(window.location.href);
-    if (url.pathname === '/inspect' || url.searchParams.get('from') === 'figma') return true;
-    if (hasIncomingUrlBundle()) return true;
-    const hashParams = new URLSearchParams(url.hash.replace(/^#/, ''));
-    if (hashParams.has('k')) return true;
-  } catch {
-    return false;
+/** Plugin builds whose payload the app understands without the "re-download" nag. */
+const LATEST_PLUGIN_VERSIONS = ['2.2.0', '2.3.0', '2.4.0'];
+
+/**
+ * The first-paint decision, computed once and shared by every useState initializer below. It is memoised
+ * because a decision that changes between two initialisers is how a reload ends up on the dashboard with the
+ * editor's canvas mounted, or vice versa. `loadBootHint` is synchronous localStorage on purpose: IndexedDB
+ * has not answered yet, and the whole point is what to show *before* it does.
+ */
+let bootDecisionCache: BootDecision | null = null;
+function bootDecision(): BootDecision {
+  if (typeof window === 'undefined') return { view: 'home', screenId: null, veil: false, why: 'empty' };
+  if (!bootDecisionCache) {
+    try {
+      bootDecisionCache = decideBoot(bootInputFromUrl(window.location.href, loadBootHint()));
+    } catch {
+      bootDecisionCache = { view: 'home', screenId: null, veil: false, why: 'empty' };
+    }
   }
-  return false;
+  return bootDecisionCache;
 }
 
 export const App: React.FC = () => {
-  const [activeView, setActiveView] = useState<'home' | 'editor'>(() =>
-    shouldStartInEditor() ? 'editor' : 'home'
-  );
-  const [hasVisitedEditor, setHasVisitedEditor] = useState<boolean>(() => shouldStartInEditor());
+  const [activeView, setActiveView] = useState<'home' | 'editor'>(() => bootDecision().view);
+  const [hasVisitedEditor, setHasVisitedEditor] = useState<boolean>(() => bootDecision().view === 'editor');
+  /** True until the stored workspace has been read: the sample design must not paint before that. */
+  const [hydrating, setHydrating] = useState<boolean>(() => bootDecision().veil);
   const [recentsMap, setRecentsMap] = useState<Record<string, number>>(() => loadRecentsMap());
   const [pinnedIds, setPinnedIds] = useState<string[]>(() => loadPinnedIds());
   const [screens, setScreens] = useState<DevReadyBundle[]>(DEMO_SCREENS);
@@ -124,7 +142,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (pwa.isOnline) setOfflineBannerDismissed(false);
   }, [pwa.isOnline]);
-  const [activeScreenId, setActiveScreenId] = useState<string>(DEMO_SCREENS[0].id);
+  const [activeScreenId, setActiveScreenId] = useState<string>(() => bootDecision().screenId || DEMO_SCREENS[0].id);
   const [selectedLayerId, setSelectedLayerId] = useState<string>(
     DEMO_SCREENS[0].root.children?.[2]?.children?.[0]?.id || DEMO_SCREENS[0].root.id
   );
@@ -152,6 +170,7 @@ export const App: React.FC = () => {
   const [syncingFigma, setSyncingFigma] = useState(false);
   const [quickImporting, setQuickImporting] = useState(false);
   const [showShare, setShowShare] = useState(false);
+  const [showTeamWorkspace, setShowTeamWorkspace] = useState(false);
   const [compareHistoryId, setCompareHistoryId] = useState<string | null>(null);
   const [showCompareChanges, setShowCompareChanges] = useState(false);
   const [showVarsTable, setShowVarsTable] = useState(false);
@@ -160,7 +179,17 @@ export const App: React.FC = () => {
   const [showCmdK, setShowCmdK] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showSamplePill, setShowSamplePill] = useState(true);
-  const [figmaBanner, setFigmaBanner] = useState(false);
+  // Whether a handoff is still waiting for its transfer. Derived instead of pushed, because the boot
+  // effect is async: it used to run `setFigmaBanner(true)` *after* a quick ⌘V had already imported the
+  // bundle, so the prompt came back by itself and the sample design took the canvas back — the two
+  // "nothing happened" symptoms in one race. Now a landed transfer can never be overwritten by the boot.
+  const [handoffPrompt, setHandoffPrompt] = useState<'waiting' | 'off'>('off');
+  const transferLandedRef = useRef(false);
+  const figmaBanner = handoffPrompt === 'waiting';
+  // True while a handoff is in flight and the workspace still holds nothing of the user's own: the
+  // sample design must not be presented as their project while we wait for the paste. Scoped to the
+  // editor — on the workspace home the small pill is the right amount of prompting.
+  const handoffWaiting = figmaBanner && !hasUserWork(screens) && activeView === 'editor';
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [toast, setToast] = useState<{ msg: string; onUndo?: () => void } | null>(null);
   const [loadingCloud, setLoadingCloud] = useState<boolean>(() => hasIncomingUrlBundle());
@@ -207,6 +236,22 @@ export const App: React.FC = () => {
   const notify = useCallback((msg: string, onUndo?: () => void) => {
     setToast({ msg, onUndo });
   }, []);
+
+  // Shared team workspace: joining from a ?p= link, debounced pushes, presence, and the conflict hold.
+  // Lives in a hook because those timers have one job nobody else may do — never overwrite a teammate.
+  const team = useTeamWorkspace({
+    screens,
+    setScreens,
+    notify,
+    workspaceName: activeScreen?.name,
+    // An expired or deleted workspace link should read as "nothing to open here", not as the built-in
+    // sample project — that mismatch is what makes a shared link look like the app ignored you.
+    onJoinFailed: () => {
+      setHydrating(false);
+      setHandoffPrompt('waiting');
+      setShowSamplePill(false);
+    }
+  });
 
   useEffect(() => {
     if (!toast) return;
@@ -353,6 +398,7 @@ export const App: React.FC = () => {
         if (showShortcuts) { setShowShortcuts(false); return; }
         if (showImport) { setShowImport(false); return; }
         if (showShare) { setShowShare(false); return; }
+        if (showTeamWorkspace) { setShowTeamWorkspace(false); return; }
         if (showCompareChanges) { setShowCompareChanges(false); return; }
         if (showVarsTable) { setShowVarsTable(false); return; }
         if (showReadyFeed) { setShowReadyFeed(false); return; }
@@ -370,6 +416,7 @@ export const App: React.FC = () => {
         showShortcuts ||
         showImport ||
         showShare ||
+        showTeamWorkspace ||
         showCompareChanges ||
         showVarsTable ||
         showReadyFeed ||
@@ -446,8 +493,19 @@ export const App: React.FC = () => {
     rightWidth
   ]);
 
-  const upsertScreens = useCallback(async (incoming: DevReadyBundle[], announce?: string) => {
+  const upsertScreens = useCallback(async (incoming: DevReadyBundle[], announce?: string, opts: { retirePrompt?: boolean } = {}) => {
     if (!incoming.length) return;
+    // The prompt is a promise about the *next* transfer, so a transfer is what retires it — here, at the top,
+    // ahead of every await below. Retiring it late is the bug the browser E2E kept catching: a landed paste puts
+    // real work into `screens`, which hides the waiting card (`hasUserWork` is what keeps the card and the pill
+    // from ever showing together), while `handoffPrompt` was still 'waiting' for one more render — so the pill
+    // repainted in that gap and looked stuck, "Ready from Figma" sitting over a transfer that had already
+    // worked. Retiring it in this one place instead of in each caller is what keeps the promise from surviving
+    // a paste that landed by any door: clipboard, pill button, link, file drop.
+    if (opts.retirePrompt !== false) {
+      transferLandedRef.current = true;
+      setHandoffPrompt('off');
+    }
     const savedList: DevReadyBundle[] = [];
     setScreens(prev => {
       let nextList = [...prev];
@@ -502,6 +560,8 @@ export const App: React.FC = () => {
     await Promise.all(toPersist.map(item => saveScreen(item)));
     const primary = toPersist[0];
     if (toPersist.length > 1) {
+      // A transfer that landed while the workspace was still loading must not hide behind the veil.
+      setHydrating(false);
       setCanvasLayout('page');
       fitPageOnNextEffectRef.current = true;
       // If activeScreenId didn't change (e.g. re-syncing the same 4 artboards), fit all artboards explicitly
@@ -623,12 +683,14 @@ export const App: React.FC = () => {
             history: !hasSnapshots ? demoMatch.history : sc.history
           };
         });
-        for (const demo of DEMO_SCREENS) {
-          if (!merged.some(s => s.id === demo.id)) merged.push(demo);
-        }
+        // The sample is a first-run affordance, not a dependency. It used to be re-appended here, so a
+        // design you deleted came back on the next reload — and it is what flashed on screen while this
+        // read was in flight. mergeHydration keeps anything that arrived *during* the read (a ⌘V paste is
+        // the usual one, and the pill on this very screen invites it), which a plain replace threw away.
         mergedScreens = merged;
-        setScreens(merged);
+        setScreens(prev => mergeHydration(prev, merged));
       }
+      setHydrating(false);
 
       // Consume Figma OAuth callback fragment if returning from /api/figma-auth
       const oauthRes = consumeFigmaOAuthCallbackFromUrl();
@@ -651,8 +713,11 @@ export const App: React.FC = () => {
       const key = hashParams.get('k') || undefined;
       const inlineBundle = hashParams.get('b');
 
-      if (url.searchParams.get('from') === 'figma') {
-        setFigmaBanner(true);
+      // A link from the plugin is a handoff, not a visit: ask for the paste, and never present the
+      // built-in sample file as if it were the user's project.
+      const handoff = url.searchParams.get('from') === 'figma';
+      if (handoff && !transferLandedRef.current) {
+        setHandoffPrompt('waiting');
         setShowSamplePill(false);
       }
 
@@ -673,14 +738,18 @@ export const App: React.FC = () => {
         isRelayingRef.current = false;
         if (incomingShareId) setActiveShareId(incomingShareId);
         const first = loadedList[0];
-        const isLatestPlugin = first.pluginVersion === '2.2.0' || first.pluginVersion === '2.3.0';
+        const isLatestPlugin = LATEST_PLUGIN_VERSIONS.includes(first.pluginVersion || '');
         const announceMsg =
           loadedList.length > 1
             ? `Synced ${loadedList.length} artboards from Figma`
             : first.source === 'figma-plugin' && !isLatestPlugin
               ? `Loaded "${first.name}" — re-download Bridge Plugin v2.3 (.zip) in Import for multi-artboard sync & UPPERCASE textCase`
               : `Loaded "${first.name}"`;
-        await upsertScreens(loadedList, announceMsg);
+        // A store read is not a transfer: only a payload that actually arrived (a `?s=`/`#b=` link) may retire
+        // the prompt, or the sample design that happens to be saved silences the ask for a paste.
+        await upsertScreens(loadedList, announceMsg, {
+          retirePrompt: Boolean(incomingShareId)
+        });
         // Clean the query/hash payload from the address bar so refreshes never duplicate or re-import
         if (window.location.search || window.location.hash) {
           window.history.replaceState(null, '', '/inspect');
@@ -715,16 +784,13 @@ export const App: React.FC = () => {
         }
       } else {
         isRelayingRef.current = false;
-        // When reloading /inspect directly, restore the most recently opened real screen instead of a demo screen
-        if (url.pathname === '/inspect') {
-          const realSaved = mergedScreens.filter(s => s.source !== 'demo');
-          if (realSaved.length > 0) {
-            const recentMap = loadRecentsMap();
-            const best = [...realSaved].sort(
-              (a, b) =>
-                (recentMap[b.id] || new Date(b.updatedAt).getTime()) -
-                (recentMap[a.id] || new Date(a.updatedAt).getTime())
-            )[0];
+        // On a handoff entry (?from=figma) or an /inspect reload, open the user's own most recently
+        // opened screen. Before this, only /inspect did — so a handoff link to `/` landed on the sample
+        // project and looked like the paste had failed.
+        if ((url.pathname === '/inspect' || handoff) && !transferLandedRef.current) {
+          const landing = decideHandoffLanding(mergedScreens, loadRecentsMap());
+          if (landing.kind === 'screen') {
+            const best = mergedScreens.find(sc => sc.id === landing.id);
             if (best) {
               setActiveScreenId(best.id);
               setSelectedLayerId(best.root.id);
@@ -743,25 +809,50 @@ export const App: React.FC = () => {
     const onPaste = async (e: ClipboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       const text = e.clipboardData?.getData('text/plain');
-      if (!text) return;
-      if (text.trim().startsWith('DEVREADY1:') || text.trim().startsWith('{')) {
-        try {
-          const bundles = await decodeClipboardOrJsonMany(text);
-          setFigmaBanner(false);
-          await upsertScreens(
-            bundles,
-            bundles.length > 1
-              ? `Transferred ${bundles.length} artboards from Figma`
-              : `Transferred "${bundles[0].name}" from Figma`
-          );
-        } catch {
-          // ignore
-        }
+      if (!isPasteable(text)) return;
+      // A Figma design link is a request to import, not a bundle. Before this it fell through the
+      // startsWith('{') gate and did nothing at all, which is exactly "I pasted and the app ignored me".
+      const trimmed = (text || '').trim();
+      // A teammate's workspace link pasted on the page is a join request. It has no bundle in it, so the
+      // decoder would only be able to fail on it.
+      if (workspaceJoinIdFromLink(trimmed)) {
+        setHydrating(false);
+        await teamRef.current.join(trimmed);
+        return;
+      }
+      if (/^https?:\/\/(?:www\.|design\.)?figma\.com\//i.test(trimmed)) {
+        openImportModal('figma-url', trimmed);
+        notify('Figma link recognised — press Import to pull those frames in');
+        return;
+      }
+      try {
+        const bundles = await decodeClipboardOrJsonMany(trimmed);
+        await upsertScreens(
+          bundles,
+          bundles.length > 1
+            ? `Transferred ${bundles.length} artboards from Figma`
+            : `Transferred "${bundles[0].name}" from Figma`
+        );
+      } catch {
+        // Never silent: a swallowed decode error is what made "press ⌘V" look like a broken promise.
+        notify(pasteFailureNote(trimmed));
       }
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [upsertScreens]);
+  }, [upsertScreens, notify]);
+
+  // The paste listener is registered once; it reaches the current workspace actions through this ref
+  // rather than re-subscribing on every render (and every keystroke inside a shared workspace re-renders).
+  const teamRef = useRef(team);
+  teamRef.current = team;
+
+  // The mirror the next first paint reads. Written here rather than inside saveScreen/deleteScreen because
+  // what has to be true is the *view*, and that is only known at this level.
+  useEffect(() => {
+    if (hydrating) return;
+    saveBootHint(activeView, activeScreenId);
+  }, [activeView, activeScreenId, screens.length, hydrating]);
 
   const handleSelectScreen = (id: string) => {
     const target = screens.find(s => s.id === id);
@@ -1130,10 +1221,19 @@ export const App: React.FC = () => {
   };
 
   const handleQuickPasteBanner = async () => {
+    let txt = '';
     try {
-      const txt = await navigator.clipboard.readText();
+      txt = await navigator.clipboard.readText();
+    } catch {
+      notify('Clipboard is locked — press ' + fmtMod('V') + ' on this page instead.');
+      return;
+    }
+    if (!txt.trim()) {
+      notify(pasteFailureNote(txt));
+      return;
+    }
+    try {
       const bundles = await decodeClipboardOrJsonMany(txt);
-      setFigmaBanner(false);
       await upsertScreens(
         bundles,
         bundles.length > 1
@@ -1141,7 +1241,7 @@ export const App: React.FC = () => {
           : `Transferred "${bundles[0].name}" from Figma`
       );
     } catch {
-      setShowImport(true);
+      notify(pasteFailureNote(txt));
     }
   };
 
@@ -1181,7 +1281,14 @@ export const App: React.FC = () => {
       }}
       onDrop={handleDropFile}
     >
-      {activeView === 'home' ? (
+      {hydrating || team.state.attaching ? (
+        <div className="global-drop-overlay boot-veil" role="status" aria-live="polite">
+          <div className="drop-card">
+            <span className="boot-veil-dot" />
+            <strong>Opening your workspace…</strong>
+          </div>
+        </div>
+      ) : activeView === 'home' ? (
         <WorkspaceHome
           screens={screens}
           recentsMap={recentsMap}
@@ -1266,6 +1373,27 @@ export const App: React.FC = () => {
                 <X size={11} />
               </button>
             </div>
+          )}
+
+          {/* The one always-visible proof of what this browser is syncing — and of a save that is stuck. */}
+          {(team.state.enabled || team.state.conflict) && (
+            <button
+              className={`team-canvas-pill${team.state.conflict ? ' is-conflict' : ''}`}
+              onClick={() => setShowTeamWorkspace(true)}
+              title="Team workspace"
+            >
+              <span className="team-canvas-dot" />
+              <span>
+                {team.state.conflict
+                  ? 'Save blocked · resolve'
+                  : team.state.saving
+                    ? 'Saving…'
+                    : team.state.dirty
+                      ? 'Unsaved changes'
+                      : `Shared · rev ${team.state.rev}`}
+              </span>
+              {team.state.viewers.length > 1 && <span className="team-canvas-count">{team.state.viewers.length}</span>}
+            </button>
           )}
 
           {/* Mobile / narrow tablet drawer backdrop & quick toggle bar (hidden on desktop > 820px) */}
@@ -1379,6 +1507,7 @@ export const App: React.FC = () => {
                 onCodeConnectChange={handleCodeConnectChange}
                 onOpenImport={() => openImportModal('figma-url')}
                 onOpenShare={() => setShowShare(true)}
+                onOpenTeamWorkspace={() => setShowTeamWorkspace(true)}
                 onSyncFromFigma={handleSyncFromFigma}
                 syncingFigma={syncingFigma}
                 onOpenCompareChanges={histId => {
@@ -1405,14 +1534,38 @@ export const App: React.FC = () => {
         </>
       )}
 
-      {figmaBanner && (
+      {handoffWaiting && (
+        <div className="handoff-waiting" role="status">
+          <div className="handoff-card">
+            <ClipboardPaste size={20} />
+            <strong>Waiting for your Figma handoff</strong>
+            <p>
+              Nothing has been imported yet, so the workspace is blank rather than the sample design.
+              Press <kbd>{fmtMod('V')}</kbd> on this page to paste the code you copied in Figma.
+            </p>
+            <div className="handoff-actions">
+              <button className="btn-figma-blue" onClick={handleQuickPasteBanner}>
+                Paste now
+              </button>
+              <button className="text-action" onClick={() => openImportModal('figma-url')}>
+                Import instead
+              </button>
+              <button className="text-action" onClick={() => setHandoffPrompt('off')}>
+                Use the sample design
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {figmaBanner && !handoffWaiting && (
         <div className="floating-paste-pill">
           <ClipboardPaste size={13} />
           <span>Ready from Figma — press <kbd>{fmtMod('V')}</kbd></span>
           <button className="btn-figma-blue" onClick={handleQuickPasteBanner}>
             Paste
           </button>
-          <button className="text-action" onClick={() => setFigmaBanner(false)}>
+          <button className="text-action" onClick={() => setHandoffPrompt('off')}>
             Dismiss
           </button>
         </div>
@@ -1484,6 +1637,25 @@ export const App: React.FC = () => {
             bundle={activeScreen}
             onClose={() => setShowShare(false)}
             onNotify={notify}
+            onOpenTeamWorkspace={() => setShowTeamWorkspace(true)}
+          />
+        )}
+        {showTeamWorkspace && (
+          <TeamWorkspacePanel
+            state={team.state}
+            editToken={team.settings?.token || ''}
+            author={team.author}
+            onAuthorChange={team.setAuthor}
+            screenCount={(activeView === 'editor' ? editorScreens : screens).length}
+            onClose={() => setShowTeamWorkspace(false)}
+            onCreate={() => void team.create()}
+            onJoin={link => void team.join(link)}
+            onPushNow={() => void team.pushNow()}
+            onPullNow={() => void team.pullNow()}
+            onResolve={choice => void team.resolve(choice)}
+            onDisable={team.unlink}
+            onDelete={() => void team.remove()}
+            onNotify={notify}
           />
         )}
         {showCmdK && (
@@ -1502,6 +1674,7 @@ export const App: React.FC = () => {
             onToggleRulers={() => setShowRulers(v => !v)}
             onOpenImport={() => openImportModal('figma-url')}
             onOpenShare={() => setShowShare(true)}
+            onOpenTeamWorkspace={() => setShowTeamWorkspace(true)}
             onOpenCompareChanges={() => {
               setActiveView('editor');
               setHasVisitedEditor(true);

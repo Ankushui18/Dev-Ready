@@ -105,6 +105,9 @@ export interface InspectLayer {
   typography?: TypographySpec;
   text?: string;
   svg?: string;
+  /** Wire-format only: the transfer payload swaps repeated icon markup for an index into
+   *  `DevReadyBundle.svgTable`; `validateBundle` writes it back, so nothing else reads this. */
+  svgRef?: number;
   imageUrl?: string;
   interactive?: boolean;
   children?: InspectLayer[];
@@ -124,6 +127,8 @@ export interface AssetEntry {
   width: number;
   height: number;
   svg?: string;
+  /** Wire-format only, see `InspectLayer.svgRef`. */
+  svgRef?: number;
   dataUrl?: string;
 }
 
@@ -196,6 +201,10 @@ export interface CanvasMeasurement {
 
 export interface DevReadyBundle {
   version: 1;
+  /** Wire-format only: the distinct icon markup that a payload's `svgRef` fields index into.
+   *  `validateBundle` expands it back into every layer and asset, so a bundle in the app's own state
+   *  never carries it. See `packSvgTable` in lib/transfer.ts. */
+  svgTable?: string[];
   id: string;
   name: string;
   fileName?: string;
@@ -203,7 +212,10 @@ export interface DevReadyBundle {
   figmaUrl?: string;
   status: ScreenStatus;
   updatedAt: string;
-  source: 'demo' | 'figma-plugin' | 'figma-api' | 'file' | 'cloud-link';
+  /** Where the *current* copy came from. 'shared-project' means a teammate's (or this browser's) save to the
+   *  shared workspace won over an older import — it also means provenance hints like "update your plugin"
+   *  must not fire, since nothing here was touched by the plugin just now. */
+  source: 'demo' | 'figma-plugin' | 'figma-api' | 'file' | 'cloud-link' | 'shared-project';
   pluginVersion?: string;
   /** Original top-left coordinates on the Figma page canvas (used for Figma-style multi-artboard layout) */
   canvasX?: number;

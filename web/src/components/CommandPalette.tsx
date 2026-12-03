@@ -3,6 +3,7 @@ import {
   Figma,
   FileJson,
   GitCompareArrows,
+  Users,
   Home,
   Layers,
   LayoutGrid,
@@ -29,6 +30,8 @@ interface CommandPaletteProps {
   onToggleRulers: () => void;
   onOpenImport: () => void;
   onOpenShare: () => void;
+  /** Shared team workspace (/api/project) — a short live link instead of a frozen encrypted bundle. */
+  onOpenTeamWorkspace: () => void;
   onOpenCompareChanges: () => void;
   onOpenVariablesTable: () => void;
   onOpenReadyFeed: () => void;
@@ -57,6 +60,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onToggleRulers,
   onOpenImport,
   onOpenShare,
+  onOpenTeamWorkspace,
   onOpenCompareChanges,
   onOpenVariablesTable,
   onOpenReadyFeed,
@@ -137,6 +141,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         meta: 'AES-256 E2E',
         icon: <Share2 size={14} />,
         run: onOpenShare
+      },
+      {
+        id: 'act-team',
+        group: 'Actions',
+        label: 'Open team workspace (live shared link)',
+        meta: 'rev-checked',
+        icon: <Users size={14} />,
+        run: onOpenTeamWorkspace
       },
       {
         id: 'act-rulers',

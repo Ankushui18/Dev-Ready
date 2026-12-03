@@ -188,6 +188,10 @@ interface RightInspectorProps {
   onCodeConnectChange: (map: Record<string, CodeConnectEntry>) => void;
   onOpenImport: () => void;
   onOpenShare: () => void;
+  /** Opens the shared-workspace panel. The dot is the only always-visible signal that saves are going out. */
+  onOpenTeamWorkspace?: () => void;
+  teamWorkspaceActive?: boolean;
+  teamWorkspaceConflict?: boolean;
   onSyncFromFigma?: () => void;
   syncingFigma?: boolean;
   onOpenCompareChanges: (historyId?: string) => void;
@@ -250,6 +254,9 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   onCodeConnectChange,
   onOpenImport,
   onOpenShare,
+  onOpenTeamWorkspace,
+  teamWorkspaceActive,
+  teamWorkspaceConflict,
   onSyncFromFigma,
   syncingFigma,
   onOpenCompareChanges,
@@ -811,6 +818,22 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           <button className="btn-figma-dev-green" onClick={onOpenShare}>
             Share
           </button>
+          {onOpenTeamWorkspace && (
+            <button
+              className={`inspector-team-btn${teamWorkspaceActive ? ' is-on' : ''}${teamWorkspaceConflict ? ' is-conflict' : ''}`}
+              onClick={onOpenTeamWorkspace}
+              title={
+                teamWorkspaceConflict
+                  ? 'Team workspace · a teammate saved first, your save is on hold'
+                  : teamWorkspaceActive
+                    ? 'Team workspace · copy the link or force a save'
+                    : 'Share this workspace with your team as one live link'
+              }
+            >
+              Team
+              <span className="inspector-team-dot" />
+            </button>
+          )}
         </div>
 
         <div ref={zoomRef} className="zoom-pop-wrap">

@@ -727,7 +727,7 @@ export const TransferModal: React.FC<TransferModalProps> = ({
             <>
               <div className="fig-field-block">
                 <label className="fig-field-label" htmlFor="fig-import-input">
-                  Share link, clipboard copy, or JSON
+                  Share link, share code, or JSON
                 </label>
                 <form
                   className="fig-input-row"
@@ -741,7 +741,7 @@ export const TransferModal: React.FC<TransferModalProps> = ({
                     ref={pasteInputRef}
                     type="text"
                     className="fig-input"
-                    placeholder="Paste link, clipboard copy, or JSON…"
+                    placeholder="Paste link, share code, or JSON…"
                     value={pasteVal}
                     onChange={e => setPasteVal(e.target.value)}
                     disabled={busy}

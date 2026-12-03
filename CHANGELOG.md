@@ -4,6 +4,122 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+- **`web/src/lib/boot.ts` + a reload check at the mount level.** `decideBoot()` answers the whole first-paint
+  question (URL markers, then the saved session, then the sample) in one pure module, `mergeHydration()` folds a
+  slow store read into live state instead of replacing it, and `web/scripts/reload-boot-check.mjs`
+  (`npm --prefix web run check:reload`, self-skipping without `jsdom`) mounts the real app to assert what the
+  first frame contains.
+- **Multiple people can now work in one workspace, from a short link.** `/api/project` stores a whole
+  imported workspace — screens, layers, tokens, redlines, annotations, generated code — as one row keyed by
+  an 11-character id, and the row carries a revision. A save must name the revision it was based on and
+  matches it in a single Postgres statement (`devready_cas`), so two people writing at once cannot both win:
+  the loser gets `409 {rev, localRev, atomic}` and chooses between *load their version* and *keep mine and
+  save*. Nothing is ever silently rebased. The read link is a capability (no account, no login) and the write
+  link is a different one (`#k=<token>`, held only by the device that created the workspace), so "can look"
+  and "can save" are separate strings. What travels is structure only: the client projects each screen before
+  sending and the server re-applies the same strip list rather than trusting the sender — the 2× PNG backdrop,
+  `previewHtml`, `history[].rootSnapshot` and `assets[].dataUrl` stay where they were made, which is how a
+  400 kB payload becomes a 1,040-byte row that every joiner re-reads cheaply. A 5-minute presence list lives
+  on its own key so "who is here" cannot bump the revision; `GET /api/health`'s `durableCloudStorage` is what
+  the UI uses to promise (or refuse to promise) that the link survives a cold start, and `atomic: false` in a
+  conflict response is the app telling you the store behind it cannot arbitrate. Caps: 24 screens, 20,000
+  nodes, depth 60, 200 kB per vector, 3 MB per workspace, 90-day TTL refreshed on write.
+- **`GET /api/keepalive`, and a `web/vercel.json` cron to call it once a day.** A free-tier Supabase project
+  pauses when nothing touches it and cannot schedule its own cleanup, so one route does both: it pings the
+  store and `DELETE`s rows whose `expires_at` has passed. It requires Vercel's
+  `Authorization: Bearer $CRON_SECRET` whenever that variable is set, and is open only when it is not (which
+  is how local development runs it by hand).
+- **`/api/handoff` can now be backed by Supabase (Postgres/PostgREST), not just Upstash Redis.** A share link is only as short as the store behind it: with no durable store the API answers `durable: false`, and the studio hands out a self-contained `#b=` link that carries the whole screen in the URL. `web/supabase/schema.sql` creates one table (`devready_kv`: key, jsonb value, `expires_at`) and one `security definer` function (`devready_incr`) — no client library, no runtime dependency, just `fetch()`. Setting `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` makes every handoff link ~120 characters, revocable, TTL'd 1–30 days, and queryable SQL. The same store now backs team sync, MCP tokens and the per-IP rate limiter: rate-limit and metric counters go through `devready_incr` because a read-then-write would let two concurrent requests both see the old count, and expired rows are treated as missing on read rather than waiting for a cron sweep. `GET /api/health` reports `backend: 'supabase'` and a 404 there names the schema file to run.
+
+### Fixed
+- **The "Ready from Figma — press ⌘V" pill outlived the paste it was asking for.** `upsertScreens` is the one
+  place that retires the prompt, so no caller can leave it standing after a transfer — that part was deliberate.
+  What made it wrong was *when*: the retirement sat at the end, after
+  `await Promise.all(toPersist.map(item => saveScreen(item)))`, while the waiting card goes away as soon as
+  `hasUserWork(screens)` turns true. So between a paste landing and the store write resolving there was a render
+  in which the card was gone and the pill was up — on a slow store, which is exactly a browser that has just
+  hydrated a workspace, that gap reads as a stuck "Paste" button sitting on top of a file that imported fine. The
+  retirement now happens before any await in the function.
+- **…and the prompt could also be silenced by the app finishing its own load.** A first fix for the same symptom
+  gated the retirement on `b.source !== 'demo'`, because the boot path routes the *saved sample design* through
+  that same function and that must not count as a handoff arriving. The hazard is real; the discriminator was
+  not: `source` describes the payload, not the caller, so it silenced real transfers as readily as hydrations.
+  `handleIncomingBundles` now says what it means — `{ retirePrompt: Boolean(incomingShareId) }` — so a link that
+  arrived retires the prompt and a store read does not, with no guessing about where the bytes came from. Two
+  commits on this branch (`31193f3`, `765f0a0`) shipped wrong versions of this diagnosis; what pinned it down was
+  the Playwright assertion's own message, `the pill must not outlive the transfer`, which failed on `5833971` and
+  `765f0a0` and passed on the runs either side of them. `web/tests/regression.mjs` pins both halves — the caller
+  decides, and the retirement precedes the write — and each was checked to fail (17/18) when reverted.
+- **`web/scripts/reload-boot-check.mjs` could not prove a reload, which is why the bug above survived it.**
+  Every scenario mounted the same module instance, and `App` memoises its first-paint decision at module scope
+  — so a "reload" reported the previous scenario's answer. It also deleted jsdom's globals without closing the
+  window, so a pending `setState` threw through react-dom after the last assertion and the run hung for minutes
+  before printing its verdict (measured: 443s). Mounts now take a process-wide import sequence, `close()` calls
+  `dom.close()`, and the file exits on its own. Two new scenarios drive the real flows instead of seeded
+  fixtures — ⌘V once from `?from=figma`, and a card click from the dashboard — and assert that the **app
+  itself** writes the boot mirror the next reload reads, which the three older scenarios only assumed because
+  they handed the app the hint it was supposed to have written. 4/4 → 6/6. They do not detect the stuck-pill
+  bug above: once the assertion asks for the waiting card rather than the pill, every scenario passes on the
+  unfixed app too, and it was wrong to say otherwise.
+  A third scenario — a handoff into a store that already held the saved sample — was written, found to pass
+  identically with and without the fix (the jsdom hydration never reaches the upsert path it was meant to
+  exercise), and removed rather than left in as a test that only looks like one. The pill race is owned by the
+  Playwright E2E and by the source-order pin in `web/tests/regression.mjs`, which is deterministic and needs no
+  browser; that pin, not this mount check, is what keeps 31193f3's and 765f0a0's misdiagnoses from coming back.
+- **A share link you can actually send.** With no durable store configured the Studio fell back to the
+  self-contained `#b=` link — the whole design inside the URL — and was allowed to build one up to **56,000
+  characters**, longer than Slack's entire message limit, so pasting into Slack produced nothing. The cap is now
+  24 kB and the real number is shown up front (`shareLinkAdvice`): below 8 kB you get "paste it into a browser
+  address bar", above it the app says the link is too long for a chat window and offers the `.devready.json`
+  file — same bytes, no length limit — in one click, plus `navigator.share` so the OS share sheet can take the
+  link without a clipboard round-trip. And the modal no longer says "Copied" when the clipboard refused: a
+  swallowed `.catch(() => {})` on `writeText` was the other half of "share hi nahi ho raha", because the toast
+  promised delivery of a link that was never in the clipboard. A failed copy now falls back to selecting the
+  field so ⌘C still works, and says so.
+- **A reload shows your workspace, not the built-in sample, and lands on the screen you were in.** `screens` was
+  seeded synchronously with `DEMO_SCREENS` while the real workspace sat behind an asynchronous IndexedDB read, and
+  the boot effect finished that read with `setScreens(merged)` — a replace, so the first frame unavoidably held
+  the sample and any ⌘V that landed mid-read was discarded when the snapshot arrived. Separately, the landing view
+  was derived only from the URL, so a plain reload of `/` had no way to know you had been inside a file.
+  `src/lib/boot.ts` now decides the first frame from URL markers *or* a synchronous `localStorage` mirror of the
+  last view and screen, a veil covers the window before the store answers (and before a `?s=` join resolves — a
+  link that returns nothing leaves you on the editor with the paste prompt, not on the dashboard), and both the
+  restore and a remote adopt fold through `mergeHydration` so live edits win ties. The veil lifts in a `finally`, never on a happy path only — an app
+  stranded on "Opening your workspace…" is worse than the flash it hides — and an install upgrading into this
+  build (screens persisted, no hint yet) veils the dashboard for that one boot instead of showing the sample.
+- **⌘V now reads every shape the decoder can, and says so when it cannot.** The paste listener gated on
+  `startsWith('DEVREADY1:') || startsWith('{')` while `decodeClipboard` also accepts a JSON array and any DevReady
+  share link, so an array or a `?s=`/`figma.com` link fell through the listener with no handler at all —
+  indistinguishable from the app ignoring you. One shared `isPasteable()` predicate now gates the listener, and
+  `pasteFailureNote()` explains each rejected shape (a truncated bundle with its kB count, a workspace link
+  missing its `#k=` key, Figma links pointing at Import from Figma). A paste of an unrelated URL stays silent.
+- **Two `localStorage` keys could never be read back.** `sharedProject.ts` carried the names
+  `'devrea…t-v1'` / `'devrea…r-v1'` with a literal U+2026 inside the string, so the write and the
+  read disagreed by one invisible character and a joined workspace was forgotten on the next boot. They are
+  `devready-shared-project-settings-v1` and `devready-shared-project-viewer-v1` now; a workspace saved under the
+  old name is simply not re-joined automatically (the link still works). `tests/regression.mjs` pins that no key
+  literal under `src/lib` contains a non-ASCII character, which is what makes that class of bug invisible.
+- **A Figma handoff no longer opens on the sample project, and its paste prompt retires when the transfer lands.** The boot effect reads the workspace from IndexedDB *before* it reacts to `?from=figma`, so on a fast ⌘V the paste landed first and the boot then overwrote it: it re-armed the "Ready from Figma — press ⌘V" banner and, because only `/inspect` (never `/`, which is what the plugin opens) restored the last real screen, it pushed the sample design back into the canvas. One paste, two symptoms — "it opened the sample file" and "the pill won't go away" — and clicking the pill answered a swallowed decode error by opening the Import modal. The prompt is now derived state (`handoffPrompt`) that a landed transfer clears once, in `upsertScreens`, so nothing can re-arm it; `web/src/lib/handoff.ts` owns the landing rules (a handoff opens the most recently opened real screen, or an explicit *waiting for your handoff* stage when there is none); and a paste that cannot be decoded says what it found — including how many kB were read, because truncation is the usual cause — instead of changing the subject.
+- **Copy for Web stopped carrying screenshots in the code.** The bridge plugin gzipped its whole payload for the clipboard — a 2× PNG per artboard plus every SVG export — so three artboards came to ~1,085,540 characters of text (~360 kB each), which is how a paste ends up truncated and looks like the app ignored you. The plugin's `leanScreen()` now applies the web app's own lean rule to both the clipboard code and the portable `#b=` hash: 14,426 characters for the same three artboards (75× smaller), same generated code, nothing the receiver reads back lost. Its status line reports the size, and a portable link over 8 kB defers to the short `?s=<id>#k=<key>` cloud link rather than pasting 15 kB into a URL. Bridge plugin `2.4.0`.
+
+- **A colour written in Figma's channel shape could not take the app down any more.** `{ r: 0.5, g: 0.25, b: 1 }` is how the Figma node API spells a colour, and while the bridge plugin and the REST importer convert to hex, a hand-edited or third-party bundle carried it straight through into `color.toLowerCase()` in the live-preview builder — one such field unmounted the whole workspace (`TypeError: color.toLowerCase is not a function`) after a paste that had otherwise worked. `validateBundle` now normalises colours at the boundary: 0–1 channel objects become `#RRGGBB` (`#8040FF`), alpha keeps as `#RRGGBBAA`, and a token list is validated for the same reason (`value: 16` becomes `'16'`, an entry with no usable name or value is dropped instead of crashing the panel).
+
+### Changed
+- **Repeated icon markup is indexed once instead of copied per layer.** An icon used 60 times put its SVG string on the wire 60 times; `packSvgTable` in `web/src/lib/transfer.ts` keeps one copy in `svgTable` and leaves an index on each user, and `expandSvgTable` restores it before validation, so renderers, sanitizers and all 11 code targets are unchanged (verified: code generated from a packed and an unpacked tree is byte-identical). Packing is guarded — it needs ≥2 users per distinct SVG and 3× the bytes it costs — so a design of one-off icons ships exactly as before. Icon-heavy list: 5,159 → 4,224 characters of share code.
+- **Share codes are short enough to paste.** The clipboard "share code" carried the whole bundle, so a screen whose bridge capture included the 2× PNG backdrop produced ~460,000 characters of text (the plugin allows 2.2 MB of PNG, and gzip cannot shrink base64 raster twice) plus one extra copy of the layer tree per diff snapshot. `encodeClipboardBundle` now sends the lean transfer shape — no `history[].rootSnapshot`, no `screenshotDataUrl` — which is 76× shorter on the demo dashboard and does not change a single line of generated code, because neither field reaches codegen. The Share row says how long the code is, and notes that the PNG stays in `.devready.json`. The same rule now applies to the encrypted cloud upload, which also sheds the raster if the body would pass the handoff store's 4 MB cap (a link that 413s shares nothing).
+
+### Fixed
+- **Generated code now speaks every colour a bundle can carry.** A fill written as `rgba(0, 0, 0, 0.5)`, `rgb(13 153 255 / 50%)`, `hsl(210deg 100% 50%)` or `#FFF` was spliced into the output verbatim. In the Tailwind targets a space ends a class, so `bg-[rgba(0, 0, 0, 0.5)]` became four classes that match nothing and the colour disappeared from the page while the CSS target kept painting it (36 of 1,228 arbitrary-value classes in a fuzz pass compiled to no rule at all). In Compose and Flutter the same text went into a numeric literal — `Color(0xFFrgba(0, 0, 0, 0.5))`, and `#FFF` gave `Color(0xFFFFF)` — which is not a wrong colour but a file that does not compile. Colours are parsed once (`web/src/lib/color.ts`) and re-emitted per target: canonical hex plus a `/NN` alpha modifier for Tailwind, `0xAARRGGBB` for the compiled targets, channels plus `opacity:` for SwiftUI, a hex string for React Native. Something unrecognisable keeps its text where a browser would still read it and is left out where a guess would break a build.
+- **A layer's opacity is no longer tied to one hex notation.** `primaryFillCss` applied the fill opacity only when the string was exactly `#rrggbb`, so `#FFF` at 50% emitted `background-color: #FFF`. Colour alpha and layer opacity now multiply in every target, and Tailwind writes the result as `#rrggbbaa` rather than double-counting it with a second `/NN` modifier.
+- **Tailwind keeps the design's shadow.** Every drop shadow collapsed to the `shadow-md` utility — offset, blur, spread and colour discarded — and inner shadows were not emitted at all, while the CSS targets used the real values. The utility now carries the same geometry, with spaces escaped as Tailwind expects (`shadow-[0px_8px_24px_-2px_#0d99ff66,inset_0px_1px_2px_0px_#00000033]`).
+
+### Added
+- `web/src/lib/color.ts`: one CSS-colour parser for every code target (3/4/6/8-digit hex, `rgb()`, `rgba()`, `hsl()`, `hsla()` in both legacy and modern syntax, and the common keywords), returning the canonical forms each emitter needs. `web/README.md` documents the contract.
+
+### Changed
+- Demo-screen output for the Tailwind and React + Tailwind targets carries the real elevation shadow instead of `shadow-md`.
+
 ## [2.0.0] — 2026-11-22
 
 ### Breaking changes

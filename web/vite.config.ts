@@ -1,6 +1,7 @@
-import { defineConfig, type Plugin } from 'vite';
+import { defineConfig, loadEnv, type Plugin, type ViteDevServer } from 'vite';
 import react from '@vitejs/plugin-react';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { pathToFileURL } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -53,14 +54,42 @@ function pwaPrecacheManifest(): Plugin {
   };
 }
 
-// Local dev middleware that runs the exact same Vercel /api/handoff handler
+/**
+ * The API handlers read their store config (`SUPABASE_URL`, `UPSTASH_REDIS_REST_URL`, …) from
+ * `process.env`, and Vite does not put `.env.local` there — it only exposes `VITE_*` to the client. So
+ * copy the file's variables in, which is what makes the durable-store paths (short links, rate limits)
+ * testable locally with the same env names Vercel uses in production.
+ */
+function applyLocalApiEnv(server: ViteDevServer): void {
+  const env = loadEnv(server.config.mode, server.config.envDir || process.cwd(), '');
+  for (const [key, value] of Object.entries(env)) {
+    if (process.env[key] === undefined) process.env[key] = value;
+  }
+}
+
+/** The serverless routes, mounted in dev exactly as Vercel runs them in production. */
+const LOCAL_API_ROUTES: Array<[string, string]> = [
+  ['/api/handoff', 'api/handoff.js'],
+  ['/api/project', 'api/project.js'],
+  ['/api/sync', 'api/sync.js'],
+  ['/api/keepalive', 'api/keepalive.js'],
+  ['/api/health', 'api/health.js']
+];
+
+// Local dev middleware that runs the exact same Vercel handlers — /api/handoff used to be the only one
+// wired up, which left team sync, shared workspaces and the health gate untestable without a deploy.
 function localHandoffApi(): Plugin {
   return {
     name: 'devready-local-handoff-api',
     configureServer(server) {
-      server.middlewares.use('/api/handoff', async (req: IncomingMessage, res: ServerResponse) => {
+      applyLocalApiEnv(server);
+      // Resolve against Vite's root, not against the temp file Vite rewrites this config into — a plain
+      // relative import() string here would be looked up next to node_modules/.vite-temp/.
+      const apiRoot = server.config.root;
+      for (const [routePath, moduleRel] of LOCAL_API_ROUTES) {
+      server.middlewares.use(routePath, async (req: IncomingMessage, res: ServerResponse) => {
         try {
-          const mod = await import('./api/handoff.js');
+          const mod = await import(pathToFileURL(path.resolve(apiRoot, moduleRel)).href);
           const handler = mod.default;
           const url = new URL(req.url || '/', 'http://localhost');
           const query: Record<string, string> = {};
@@ -122,6 +151,7 @@ function localHandoffApi(): Plugin {
           res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Internal error' }));
         }
       });
+      }
     }
   };
 }

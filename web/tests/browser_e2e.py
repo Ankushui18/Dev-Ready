@@ -23,6 +23,9 @@ import http.server
 import pathlib
 import re
 import socketserver
+import base64
+import gzip
+import json
 import sys
 import threading
 from urllib.parse import parse_qs, unquote_plus, urlparse
@@ -133,12 +136,80 @@ def start_dist_server() -> tuple[ThreadingSpaServer, str]:
     return httpd, f"http://127.0.0.1:{port}"
 
 
+FONT_FAILURES: list[str] = []
+
+
+def build_handoff_code() -> str:
+    """A `DEVREADY1:` code shaped like the bridge plugin's Copy-for-Web payload (lean: no PNG preview,
+    no assets), gzipped + base64url — the same bytes a user pastes after leaving Figma."""
+    bundle = {
+        "version": 1,
+        "id": "figma-handoff-checkout",
+        "name": "Handoff Checkout",
+        "fileName": "Handoff check",
+        "pageName": "Page 1",
+        "status": "ready",
+        "source": "figma-plugin",
+        "pluginVersion": "2.4.0",
+        "width": 320,
+        "height": 180,
+        "backgroundColor": "#FFFFFF",
+        "tokens": [{"name": "--color-ink", "category": "color", "value": "#111827"}],
+        "assets": [],
+        "root": {
+            "id": "root",
+            "name": "Handoff Checkout",
+            "type": "FRAME",
+            "x": 0,
+            "y": 0,
+            "width": 320,
+            "height": 180,
+            "fills": [{"type": "SOLID", "color": "#FFFFFF"}],
+            "children": [
+                {
+                    "id": "title",
+                    "name": "Heading / 24",
+                    "type": "TEXT",
+                    "x": 20,
+                    "y": 24,
+                    "width": 240,
+                    "height": 30,
+                    "text": "Handed over from Figma",
+                    "typography": {"fontFamily": "Manrope", "fontWeight": 700, "fontSize": 24, "lineHeight": 30},
+                    "fills": [{"type": "SOLID", "color": "#111827"}],
+                }
+            ],
+        },
+    }
+    raw = gzip.compress(json.dumps(bundle, separators=(",", ":")).encode("utf-8"), 6)
+    return "DEVREADY1:" + base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def note_font_failure(req) -> None:
+    """Records a Google Fonts request the page could not finish.
+
+    A `srcdoc` iframe (the live preview, the standalone viewer) is destroyed the moment its modal
+    closes, and Chromium then reports every request still in flight inside that frame as a failure —
+    `net::ERR_ABORTED`, which says nothing about the app. What the live pane must fetch is checked
+    structurally from its own srcdoc below, so an abort is ignored only outside the main frame: a
+    face the studio document itself never loaded is still the signal it was meant to be.
+    """
+    if "fonts.g" not in req.url:
+        return
+    aborted = (req.failure or "").startswith("net::ERR_ABORTED")
+    main_frame = req.frame is not None and req.frame is req.frame.page.main_frame
+    if aborted and not main_frame:
+        return
+    where = req.frame.url if req.frame is not None else "?"
+    FONT_FAILURES.append(f"{req.url} (in {where})")
+
+
 def run_suite() -> None:
     httpd, base_url = start_dist_server()
     page_errors: list[str] = []
     catalog = load_font_catalog()
     font_requests: list[str] = []
-    font_failures: list[str] = []
+    font_failures = FONT_FAILURES  # the request listener above appends to this same list
 
     try:
         with sync_playwright() as p:
@@ -147,7 +218,7 @@ def run_suite() -> None:
             page = context.new_page()
             page.on("pageerror", lambda err: page_errors.append(str(err)))
             page.on("request", lambda req: font_requests.append(req.url) if "fonts.googleapis.com/css2" in req.url else None)
-            page.on("requestfailed", lambda req: font_failures.append(req.url) if "fonts.g" in req.url else None)
+            page.on("requestfailed", note_font_failure)
 
             # Stub external Google Fonts & API calls so CI stays 100% deterministic
             page.route("https://fonts.googleapis.com/**", lambda route: route.fulfill(status=200, body=""))
@@ -340,9 +411,9 @@ def run_suite() -> None:
             for href in links:
                 requested = check_css2_url(href, catalog, "live pane")
                 assert "Inter" in requested, f"the live pane never asks for the body family it styles with: {href}"
+            assert not font_failures, f"font requests the browser could not load: {font_failures}"
             page.keyboard.press("Escape")
             preview.wait_for(state="hidden", timeout=5000)
-            assert not font_failures, f"font requests the browser could not load: {font_failures}"
             print(
                 f"  \u2713 Webfonts: {len(font_requests)} css2 request(s) from the running app, every one"
                 " a family Google hosts at a weight it publishes; canvas stack and preview <link> agree"
@@ -382,10 +453,62 @@ def run_suite() -> None:
             context.set_offline(False)
             print("  ✓ PWA Manifest, Service Worker precache & full Offline Mode reload/inspection")
 
+            # 9. Figma handoff entry: empty workspace, and the paste prompt retires on arrival.
+            #    Fresh context because sections 1-8 touched IndexedDB and offline mode.
+            handoff_ctx = browser.new_context(
+                viewport={"width": 1366, "height": 860},
+                permissions=["clipboard-read", "clipboard-write"],
+            )
+            hpage = handoff_ctx.new_page()
+            hpage.on("pageerror", lambda err: page_errors.append(str(err)))
+            hpage.route("https://fonts.googleapis.com/**", lambda route: route.fulfill(status=200, body=""))
+            hpage.route("https://fonts.gstatic.com/**", lambda route: route.fulfill(status=200, body=b""))
+            hpage.goto(base_url + "/?from=figma", wait_until="networkidle")
+
+            waiting = hpage.locator(".handoff-card")
+            waiting.wait_for(state="visible", timeout=10000)
+            assert "Waiting for your Figma handoff" in waiting.inner_text(), "a handoff must say it is waiting"
+            assert not hpage.locator(".floating-paste-pill").count(), "the pill and the waiting card must not both show"
+            assert not hpage.locator(".sample-onboarding-pill").count(), "the sample project must not be offered as the workspace"
+
+            code = build_handoff_code()
+            hpage.evaluate("async (t) => navigator.clipboard.writeText(t)", code)
+            hpage.locator("body").click(position={"x": 6, "y": 6})
+            hpage.keyboard.press("Control+v")
+            if not hpage.evaluate("() => document.body.innerText.includes('Handoff Checkout')"):
+                # Headless Chromium does not always route Ctrl+V to the document; fire the same event a
+                # real paste produces so the state transition under test is still covered.
+                hpage.evaluate(
+                    """async (t) => {
+                        const dt = new DataTransfer();
+                        dt.setData('text/plain', t);
+                        window.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true }));
+                    }""",
+                    code,
+                )
+            waiting.wait_for(state="hidden", timeout=8000)
+            assert not hpage.locator(".handoff-waiting").count(), "a paste that worked must retire the prompt"
+            assert not hpage.locator(".floating-paste-pill").count(), "the pill must not outlive the transfer"
+            body_text = hpage.locator("body").inner_text()
+            assert "Handoff Checkout" in body_text, "the pasted artboard must be the active project"
+            assert "PulsePay" not in body_text, "the sample design must not stay presented as the user's file"
+            assert "Screens (1)" in body_text, "the handoff must be its own project, not the sample plus one"
+            # the same code again must update the screen in place, not duplicate it
+            hpage.evaluate(
+                """async (t) => {
+                    const dt = new DataTransfer();
+                    dt.setData('text/plain', t);
+                    window.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true }));
+                }""",
+                code,
+            )
+            hpage.wait_for_function("() => document.body.innerText.includes('Screens (1)')", timeout=8000)
+            print("  ✓ Figma handoff opens an empty workspace and the paste prompt retires on arrival")
+
             browser.close()
 
         assert not page_errors, f"Uncaught JS page errors detected: {page_errors}"
-        print("\nSummary: All 8 real-browser Playwright E2E checks PASSED (0 JS errors).\n")
+        print("\nSummary: All 9 real-browser Playwright E2E checks PASSED (0 JS errors).\n")
     finally:
         httpd.shutdown()
         httpd.server_close()

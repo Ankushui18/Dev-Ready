@@ -6,8 +6,14 @@ export interface TeamSyncState {
   updatedAt: string | null;
   updatedBy: string | null;
   comments: TeamComment[];
-  backend: 'upstash' | 'memory' | 'local';
+  /** Which store answered: two durable ones, one per-instance, one offline-only. */
+  backend: 'upstash' | 'supabase' | 'memory' | 'local';
   syncNotice?: string;
+}
+
+/** Anything the server says is not durable is treated as memory: the UI only cares about that split. */
+function normalizeSyncBackend(backend: unknown): TeamSyncState['backend'] {
+  return backend === 'upstash' || backend === 'supabase' ? backend : 'memory';
 }
 
 const AUTHOR_STORAGE_KEY = 'devready-team-author-v1';
@@ -88,7 +94,7 @@ export async function fetchTeamSync(room: string): Promise<TeamSyncState> {
       updatedAt: data.updatedAt || null,
       updatedBy: data.updatedBy || null,
       comments: Array.isArray(data.comments) ? data.comments : [],
-      backend: data.backend === 'upstash' ? 'upstash' : 'memory'
+      backend: normalizeSyncBackend(data.backend)
     };
     writeLocalCache(normalized);
     return normalized;
@@ -127,7 +133,7 @@ async function postTeamSyncAction(
       updatedAt: data.updatedAt || null,
       updatedBy: data.updatedBy || null,
       comments: Array.isArray(data.comments) ? data.comments : [],
-      backend: data.backend === 'upstash' ? 'upstash' : 'memory'
+      backend: normalizeSyncBackend(data.backend)
     };
     writeLocalCache(normalized);
     return normalized;

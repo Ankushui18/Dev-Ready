@@ -817,7 +817,7 @@ figma.ui.onmessage = async function (msg) {
           status: 'ready',
           updatedAt: nowIso,
           source: 'figma-plugin',
-          pluginVersion: '2.3.0',
+          pluginVersion: '2.4.0',
           canvasX: round(rootBox.x),
           canvasY: round(rootBox.y),
           width: Math.max(1, round(rootBox.width)),

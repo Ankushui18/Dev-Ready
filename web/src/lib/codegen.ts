@@ -3,6 +3,7 @@ import { formatRadius, formatUnit } from './measure';
 import { sanitizeSvg } from './transfer';
 import { resolveSvgRenderBox } from './livePreview';
 import { buildGoogleFontsHrefs, fontFamilyStack, missingFontFamilies } from './googleFonts';
+import { canonicalColor, twArbitrary } from './color';
 import {
   countResponsive,
   derivedAutoLayout,
@@ -247,26 +248,55 @@ function primaryFillCss(layer: InspectLayer, useTokens = false): string | null {
   if (!f) return null;
   if (f.type === 'LINEAR_GRADIENT' && f.gradient) return f.gradient;
   if (f.type === 'SOLID' && f.color) {
-    if (f.opacity !== undefined && f.opacity < 0.99) {
-      const hex = f.color.replace('#', '');
-      if (hex.length === 6) {
-        const r = parseInt(hex.slice(0, 2), 16);
-        const g = parseInt(hex.slice(2, 4), 16);
-        const b = parseInt(hex.slice(4, 6), 16);
-        return withToken(`rgba(${r}, ${g}, ${b}, ${Math.round(f.opacity * 100) / 100})`, useTokens ? f.token : undefined);
-      }
+    const c = canonicalColor(f.color);
+    if (c && f.opacity !== undefined && f.opacity < 0.99) {
+      // The layer's opacity and the colour's own alpha multiply. Before this, only a 6-digit hex could
+      // carry a fill opacity — `#FFF`, `#0D99FF80` and `rgba(…)` quietly arrived opaque.
+      const a = Math.round(Math.min(1, c.a * f.opacity) * 100) / 100;
+      return withToken(`rgba(${Math.round(c.r)}, ${Math.round(c.g)}, ${Math.round(c.b)}, ${a})`, useTokens ? f.token : undefined);
     }
-    return withToken(f.color, useTokens ? f.token : undefined);
+    // Something we cannot read is passed through: browsers accept far more colour syntax than we do.
+    return withToken(c ? c.hex : f.color, useTokens ? f.token : undefined);
   }
   return null;
 }
 
+/**
+ * One shadow per effect, in `box-shadow` order, with the colour rendered by the caller — CSS keeps the
+ * author's own `rgba(…)` because it reads better in a stylesheet, while Tailwind needs the hex form
+ * (`#0d99ff66`) since a space would end the class. Both come from here so the two targets cannot drift.
+ */
+function shadowParts(layer: InspectLayer, colorOf: (raw: string) => string): string[] {
+  return (layer.effects || [])
+    .filter(e => e.type === 'DROP_SHADOW' || e.type === 'INNER_SHADOW')
+    .map(s =>
+      [
+        s.type === 'INNER_SHADOW' ? 'inset' : '',
+        `${s.x || 0}px`,
+        `${s.y || 0}px`,
+        `${s.blur || 0}px`,
+        `${s.spread || 0}px`,
+        colorOf(s.color || 'rgba(0, 0, 0, 0.18)')
+      ]
+        .filter(Boolean)
+        .join(' ')
+    );
+}
+
 function shadowCss(layer: InspectLayer): string | null {
-  const shadows = (layer.effects || []).filter(e => e.type === 'DROP_SHADOW' || e.type === 'INNER_SHADOW');
-  if (!shadows.length) return null;
-  return shadows
-    .map(s => `${s.type === 'INNER_SHADOW' ? 'inset ' : ''}${s.x || 0}px ${s.y || 0}px ${s.blur}px ${s.spread || 0}px ${s.color || 'rgba(0,0,0,0.18)'}`)
-    .join(', ');
+  const parts = shadowParts(layer, raw => raw);
+  return parts.length ? parts.join(', ') : null;
+}
+
+/**
+ * `shadow-md` was the whole story for every drop shadow, so a lifted card and a 1px hairline came out
+ * identical and inner shadows were not mentioned at all. The utility carries the real geometry instead
+ * — the same values the CSS target writes, with the spaces Tailwind asks for.
+ */
+function twShadowClasses(layer: InspectLayer): string[] {
+  const parts = shadowParts(layer, raw => canonicalColor(raw)?.hex || twArbitrary(raw));
+  if (!parts.length) return [];
+  return [`shadow-[${parts.map(p => p.replace(/\s+/g, '_')).join(',')}]`];
 }
 
 /**
@@ -476,17 +506,40 @@ function normToken(token: string): string {
  * `text-`/`border-` need the explicit `color:` hint or Tailwind cannot tell them from a size/width.
  */
 function twVarUtility(token: string, fallback: string, prefix: 'bg' | 'text' | 'border'): string {
-  const v = `var(${normToken(token)},${fallback})`;
+  // A space ends a class attribute, so a functional fallback (`var(--x,rgba(0, 0, 0, .5))`) has to be
+  // canonicalised or escaped before it can live inside an arbitrary value.
+  const v = `var(${normToken(token)},${canonicalColor(fallback)?.tw || twArbitrary(fallback)})`;
   return prefix === 'bg' ? `bg-[${v}]` : `${prefix}-[color:${v}]`;
 }
 
 
-function twColorToken(hex: string, prefix: 'bg' | 'text' | 'border', opacity?: number): string {
-  const norm = hex.trim().toUpperCase();
-  const op = opacity !== undefined && opacity < 0.99 ? `/${Math.round(opacity * 100)}` : '';
+const alphaByte = (a: number) => Math.round(Math.max(0, Math.min(1, a)) * 255).toString(16).padStart(2, '0');
+
+/**
+ * The colour utility for one fill. An opaque colour is written the way the design spelled it; anything
+ * else is canonicalised, because a Tailwind arbitrary value cannot contain a space —
+ * `bg-[rgba(0, 0, 0, 0.5)]` splits into four classes inside the `class` attribute and generates no rule
+ * at all, so the colour vanishes from the Tailwind output while the CSS target still paints it. A colour
+ * that keeps its own alpha writes it as `#rrggbbaa` rather than as a `/NN` modifier on top of an
+ * 8-digit hex, which would multiply the two. `white`/`black` stay as the named utilities, and something
+ * the parser cannot read keeps its text with underscores for spaces — the escape `layerToTailwind`
+ * already applies to gradient values, and Tailwind turns them back into spaces.
+ */
+function twColorToken(color: string, prefix: 'bg' | 'text' | 'border', opacity?: number): string {
+  const norm = String(color ?? '').trim().toUpperCase();
+  const c = canonicalColor(color);
+  const layerAlpha = opacity === undefined ? 1 : Math.max(0, Math.min(1, opacity));
+  const a = c ? Math.round(Math.min(1, c.a * layerAlpha) * 100) / 100 : layerAlpha;
+  const op = a < 0.99 ? `/${Math.round(a * 100)}` : '';
   if (norm === '#FFFFFF' || norm === '#FFF') return `${prefix}-white${op}`;
   if (norm === '#000000' || norm === '#000') return `${prefix}-black${op}`;
-  return `${prefix}-[${norm}]${op}`;
+  if (c) {
+    // `#rrggbbaa` for a translucent colour (no modifier, or the alpha is counted twice), plain hex
+    // plus `/NN` when only the layer is faded — the modifier is what a tokenised project expects.
+    if (op) return c.hex.length === 9 ? `${prefix}-[${c.hex.slice(0, 7)}${alphaByte(a)}]` : `${prefix}-[${c.hex}]${op}`;
+    return `${prefix}-[${c.hex}]`;
+  }
+  return `${prefix}-[${twArbitrary(String(color ?? '').trim())}]${op}`;
 }
 
 function twFontSize(px: number): string {
@@ -655,7 +708,7 @@ export function layerToTailwind(
     else if (t.textTransform === 'CAPITALIZE') cls.push('capitalize');
   }
 
-  if (layer.effects?.some(e => e.type === 'DROP_SHADOW')) cls.push('shadow-md');
+  cls.push(...twShadowClasses(layer));
   const twBgBlur = layer.effects?.find(e => e.type === 'BACKGROUND_BLUR');
   if (twBgBlur && twBgBlur.blur > 0) cls.push(`backdrop-blur-[${Math.round(twBgBlur.blur)}px]`);
   const twLayerBlur = layer.effects?.find(e => e.type === 'LAYER_BLUR');
@@ -1046,7 +1099,7 @@ function layerToReactNativeStyle(layer: InspectLayer, parent: InspectLayer | nul
   const stroke = layer.strokes?.[0];
   if (!layer.svg && stroke) {
     p.push(['borderWidth', num(stroke.width || 1)]);
-    if (stroke.color) p.push(['borderColor', `'${stroke.color}'`]);
+    if (stroke.color) p.push(['borderColor', `'${canonicalColor(stroke.color)?.hex || stroke.color}'`]);
   }
   if (layer.type === 'ELLIPSE' && layer.radius === undefined) {
     p.push(['borderRadius', num(Math.min(layer.width, layer.height) / 2)]);
@@ -1128,16 +1181,31 @@ function buildReactNative(layer: InspectLayer, compName: string, keep?: Set<stri
   const keys = assignReactNativeKeys(layer, keep);
   const styleDefs: string[] = [];
   collectReactNativeStyles(layer, keys, styleDefs, '0', null, { keep });
-  return `import { View, Text, StyleSheet } from 'react-native';\n\nexport function ${compName}() {\n  return (\n${renderReactNativeTree(layer, keys, 2)}\n  );\n}\n\nconst styles = StyleSheet.create({\n${styleDefs.join('\n')}\n});\n`;
+  // The tree must walk the same budget the keys and the styles do: without `keep` here, a selection
+  // over MAX_CODEGEN_NODES emitted an element for every dropped layer, each one pointing at
+  // `styles.undefined` — a file that compiles, renders ~900 unstyled bare Views, and still carries a
+  // note claiming those layers were left out.
+  return `import { View, Text, StyleSheet } from 'react-native';\n\nexport function ${compName}() {\n  return (\n${renderReactNativeTree(layer, keys, 2, '0', { keep })}\n  );\n}\n\nconst styles = StyleSheet.create({\n${styleDefs.join('\n')}\n});\n`;
+}
+
+/**
+ * A Kotlin/Dart colour literal is `0xAARRGGBB` and has no way to say "I could not read that", so an
+ * unreadable colour returns null and the caller leaves the modifier off. Splicing the raw string in
+ * (the old `0xFF` + `color.replace('#','')`) produced `Color(0xFFrgba(0, 0, 0, 0.5))` — not a wrong
+ * colour but a syntax error, which is worse: the generated file stops compiling.
+ */
+function nativeArgb(color: string | undefined): string | null {
+  return canonicalColor(color ?? '')?.argbUpper ?? null;
 }
 
 function hexToSwiftColor(hex: string): string {
-  const c = hex.replace('#', '');
-  if (c.length !== 6) return 'Color.primary';
-  const r = (parseInt(c.slice(0, 2), 16) / 255).toFixed(3);
-  const g = (parseInt(c.slice(2, 4), 16) / 255).toFixed(3);
-  const b = (parseInt(c.slice(4, 6), 16) / 255).toFixed(3);
-  return `Color(red: ${r}, green: ${g}, blue: ${b})`;
+  const c = canonicalColor(hex);
+  if (!c) return 'Color.primary';
+  const parts = [`red: ${(c.r / 255).toFixed(3)}`, `green: ${(c.g / 255).toFixed(3)}`, `blue: ${(c.b / 255).toFixed(3)}`];
+  // SwiftUI builds the colour from channels, so alpha has to be carried by hand — a translucent
+  // hex used to paint fully opaque.
+  if (c.a < 0.999) parts.push(`opacity: ${Math.round(c.a * 100) / 100}`);
+  return `Color(${parts.join(', ')})`;
 }
 
 function renderSwiftUI(layer: InspectLayer, depth: number, keep?: Set<string>, path = '0'): string {
@@ -1169,15 +1237,15 @@ function renderCompose(layer: InspectLayer, depth: number, keep?: Set<string>, p
   const ind = '  '.repeat(depth);
   if (layer.type === 'TEXT') {
     const t = layer.typography;
-    const hex = (layer.fills?.[0]?.color || '#111827').replace('#', '');
-    return `${ind}Text(text = "${(layer.text || layer.name).replace(/"/g, '\\"')}", fontSize = ${t?.fontSize || 14}.sp, color = Color(0xFF${hex.toUpperCase()}))`;
+    const argb = nativeArgb(layer.fills?.[0]?.color) || 'FF111827';
+    return `${ind}Text(text = "${(layer.text || layer.name).replace(/"/g, '\\"')}", fontSize = ${t?.fontSize || 14}.sp, color = Color(0x${argb}))`;
   }
   const comp = layer.autoLayout?.direction === 'HORIZONTAL' ? 'Row' : 'Column';
   const mods: string[] = [`Modifier.size(width = ${Math.round(layer.width)}.dp, height = ${Math.round(layer.height)}.dp)`];
-  if (layer.fills?.[0]?.color) {
-    const hex = layer.fills[0].color.replace('#', '').toUpperCase();
+  const composeArgb = nativeArgb(layer.fills?.[0]?.color);
+  if (composeArgb) {
     const shape = typeof layer.radius === 'number' && layer.radius > 0 ? `, RoundedCornerShape(${layer.radius}.dp)` : '';
-    mods.push(`.background(Color(0xFF${hex})${shape})`);
+    mods.push(`.background(Color(0x${composeArgb})${shape})`);
   }
   if (layer.autoLayout?.paddingTop) mods.push(`.padding(horizontal = ${layer.autoLayout.paddingLeft}.dp, vertical = ${layer.autoLayout.paddingTop}.dp)`);
   const kids = keptChildren(layer, path, keep)
@@ -1191,10 +1259,10 @@ function renderFlutter(layer: InspectLayer, depth: number, keep?: Set<string>, p
   const ind = '  '.repeat(depth);
   if (layer.type === 'TEXT') {
     const t = layer.typography;
-    const hex = (layer.fills?.[0]?.color || '#111827').replace('#', '').toUpperCase();
-    return `${ind}Text('${(layer.text || layer.name).replace(/'/g, "\\'")}', style: TextStyle(fontSize: ${t?.fontSize || 14}, fontWeight: FontWeight.w${t?.fontWeight || 400}, color: Color(0xFF${hex}))),`;
+    const argb = nativeArgb(layer.fills?.[0]?.color) || 'FF111827';
+    return `${ind}Text('${(layer.text || layer.name).replace(/'/g, "\\'")}', style: TextStyle(fontSize: ${t?.fontSize || 14}, fontWeight: FontWeight.w${t?.fontWeight || 400}, color: Color(0x${argb}))),`;
   }
-  const hex = layer.fills?.[0]?.color?.replace('#', '').toUpperCase();
+  const flutterArgb = nativeArgb(layer.fills?.[0]?.color);
   const kids = keptChildren(layer, path, keep)
     .map((c, i) => renderFlutter(c, depth + 2, keep, `${path}/${i}`))
     .join('\n');
@@ -1205,7 +1273,7 @@ function renderFlutter(layer: InspectLayer, depth: number, keep?: Set<string>, p
     `${ind}Container(`,
     `${ind}  width: ${Math.round(layer.width)},`,
     `${ind}  height: ${Math.round(layer.height)},`,
-    hex ? `${ind}  decoration: BoxDecoration(color: Color(0xFF${hex}), borderRadius: BorderRadius.circular(${typeof layer.radius === 'number' ? layer.radius : 0})),` : '',
+    flutterArgb ? `${ind}  decoration: BoxDecoration(color: Color(0x${flutterArgb}), borderRadius: BorderRadius.circular(${typeof layer.radius === 'number' ? layer.radius : 0})),` : '',
     childBlock,
     `${ind}),`
   ].filter(Boolean).join('\n');
@@ -1340,7 +1408,7 @@ export function buildPreviewHtml(bundle: DevReadyBundle, activeMode?: string): s
       const clean = t.name.replace(/^--/, '');
       tokenByName.set(clean, modeVal);
       tokenByName.set(`--${clean}`, modeVal);
-      if (t.category === 'color') {
+      if (t.category === 'color' && typeof t.value === 'string') {
         tokenByDefaultVal.set(t.value.toLowerCase(), modeVal);
       }
     }
@@ -1348,7 +1416,7 @@ export function buildPreviewHtml(bundle: DevReadyBundle, activeMode?: string): s
 
   const resolveColor = (color?: string, token?: string): string | undefined => {
     if (token && tokenByName.has(token)) return tokenByName.get(token);
-    if (color && tokenByDefaultVal.has(color.toLowerCase())) {
+    if (typeof color === 'string' && color && tokenByDefaultVal.has(color.toLowerCase())) {
       return tokenByDefaultVal.get(color.toLowerCase());
     }
     return color;

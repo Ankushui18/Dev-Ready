@@ -7,7 +7,9 @@
  *   3. OAuth Security & Token Lifecycle (/api/figma-auth + figmaAuth.ts)
  *   4. Share-Link Permissions, Access Auditing & Rate Limiting (/api/handoff)
  *   5. Production Observability (/api/health + structured log redaction + metrics)
- *   6. Full Import / Export / Codegen / A11y / Lint / Diff / CSS / SSR Regression
+ *   6. Shared Team Workspace (/api/project + the client/server projection pin)
+ *   6b. Reload & paste boot rules (lib/boot.ts + the localStorage mirror in lib/storage.ts)
+ *   7. Full Import / Export / Codegen / A11y / Lint / Diff / CSS / SSR Regression
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -72,6 +74,7 @@ try {
       path.join(WEB_DIR, 'src/lib/aiContext.ts'),
       path.join(WEB_DIR, 'src/lib/assetExport.ts'),
       path.join(WEB_DIR, 'src/lib/codegen.ts'),
+      path.join(WEB_DIR, 'src/lib/color.ts'),
       path.join(WEB_DIR, 'src/lib/responsive.ts'),
       path.join(WEB_DIR, 'src/lib/transfer.ts'),
       path.join(WEB_DIR, 'src/lib/a11y.ts'),
@@ -84,6 +87,10 @@ try {
       path.join(WEB_DIR, 'src/lib/measure.ts'),
       path.join(WEB_DIR, 'src/lib/tokenPack.ts'),
       path.join(WEB_DIR, 'src/lib/pageLayout.ts'),
+      path.join(WEB_DIR, 'src/lib/boot.ts'),
+      path.join(WEB_DIR, 'src/lib/storage.ts'),
+      path.join(WEB_DIR, 'src/lib/sharedProject.ts'),
+      path.join(WEB_DIR, 'src/lib/handoff.ts'),
       path.join(WEB_DIR, 'src/components/ComponentPlaygroundModal.tsx'),
       path.join(WEB_DIR, 'src/components/TrustSecurityModal.tsx'),
       path.join(WEB_DIR, 'src/components/WorkspaceHome.tsx'),
@@ -91,6 +98,7 @@ try {
       path.join(WEB_DIR, 'src/components/InspectCanvas.tsx'),
       path.join(WEB_DIR, 'src/components/RightInspector.tsx'),
       path.join(WEB_DIR, 'src/components/ShareModal.tsx'),
+      path.join(WEB_DIR, 'src/components/TeamWorkspacePanel.tsx'),
       path.join(WEB_DIR, 'src/components/TransferModal.tsx')
     ],
     bundle: true,
@@ -150,6 +158,7 @@ try {
   );
   const { RightInspector } = await loadBuilt('components/RightInspector.js');
   const { ShareModal } = await loadBuilt('components/ShareModal.js');
+  const { TeamWorkspacePanel } = await loadBuilt('components/TeamWorkspacePanel.js');
   const { TransferModal } = await loadBuilt('components/TransferModal.js');
 
   const screen = demoMod.DEMO_SCREENS[0];
@@ -701,6 +710,47 @@ try {
     assert.equal(clean.figmaUrl, undefined);
     assert.ok(!clean.assets[0].svg.includes('<script') && !clean.assets[0].svg.includes('onclick'));
 
+    // A bundle written in Figma's own colour shape must not take the workspace down. The bridge plugin and
+    // the REST importer both convert to hex, but the boundary is where a hand-written or third-party
+    // bundle arrives unnormalised — and every consumer reads colours as strings, so a `{r,g,b}` object
+    // used to reach `color.toLowerCase()` in the inspector and blank the app.
+    const channelColours = structuredClone(screen);
+    channelColours.backgroundColor = { r: 0.5, g: 0.25, b: 1 };
+    channelColours.tokens = [
+      { name: '--ink', category: 'color', value: { r: 0, g: 0, b: 0 } },
+      { name: '--gap', category: 'spacing', value: 16 },
+      { name: '', category: 'color', value: '#FFF' },
+      { name: '--broken', category: 'color', value: { x: 1 } },
+      { name: '--modes', category: 'color', value: '#111111', modes: { Light: { r: 1, g: 1, b: 1 }, Dark: '#000000' } }
+    ];
+    channelColours.root.fills = [{ type: 'SOLID', color: { r: 1, g: 0.5, b: 0 } }];
+    const firstChild = channelColours.root.children?.[0];
+    if (firstChild) {
+      firstChild.effects = [{ type: 'DROP_SHADOW', color: { r: 0, g: 0, b: 0, a: 0.35 }, radius: 8 }];
+    }
+    const normalized = transferMod.validateBundle(channelColours);
+    assert.equal(normalized.backgroundColor, '#8040FF', 'a 0-1 channel colour becomes the hex Figma means');
+    assert.equal(normalized.root.fills[0].color, '#FF8000');
+    if (firstChild) {
+      assert.equal(normalized.root.children[0].effects[0].color, '#00000059', 'and it keeps its alpha');
+    }
+    assert.deepEqual(
+      normalized.tokens.map(t => [t.name, t.value, t.category]),
+      [
+        ['--ink', '#000000', 'color'],
+        ['--gap', '16', 'spacing'],
+        ['--modes', '#111111', 'color']
+      ],
+      'a token with no name or no usable value is dropped, a number is stringified, a colour object becomes hex'
+    );
+    assert.deepEqual(normalized.tokens[2].modes, { Light: '#FFFFFF', Dark: '#000000' }, 'variable modes are colours too');
+    // The consumers the crash came from: the preview builder and every code target must survive it.
+    const preview = codegenMod.buildPreviewHtml(normalized);
+    assert.ok(preview.includes('#FF8000'), 'the normalised fill must reach the preview, not just the tree');
+    for (const target of ['html-css', 'react-tailwind', 'vue', 'svelte']) {
+      assert.ok(codegenMod.generateCode(normalized.root, target, 'px').length > 0, `${target} must still compile`);
+    }
+
     // Hash & Clipboard round-trip
     const { hash } = await transferMod.encodeHashBundle(screen);
     const decodedHash = await transferMod.decodeHashBundle(hash);
@@ -843,6 +893,27 @@ try {
     assert.ok(indexHtml.includes('rel="manifest"') && indexHtml.includes('/manifest.webmanifest'));
     assert.ok(indexHtml.includes('/apple-touch-icon.png'));
     assert.ok(!/free figma|figma dev mode/i.test(indexHtml), 'index.html must not contain third-party trademark marketing phrases');
+    // The app domain has to be able to describe itself without anyone running JS. Crawlers that do execute
+    // scripts still prefer the real thing, and the ones that don't — link unfurlers, the search index
+    // snapshot, and every model asked "what is this tool" — read exactly this.
+    const appSitemap = fs.readFileSync(path.join(WEB_DIR, 'public/sitemap.xml'), 'utf8');
+    const locs = [...appSitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map(m => m[1]);
+    assert.equal(locs.length, 1, 'the studio is one page to a crawler; /inspect is the same shell and listing it is duplicate content');
+    assert.equal(locs[0], 'https://devready-studio.vercel.app/', 'the app sitemap must list the app origin, not the docs host');
+    assert.ok(locs.every(url => !/\/s\/|[?#](s|p|b|k)=/.test(url)),
+      'a capability share link in a sitemap would put a live (if expiring) share URL into a public search result');
+    const robotsRaw = fs.readFileSync(path.join(WEB_DIR, 'public/robots.txt'), 'utf8');
+    assert.match(robotsRaw, /^Sitemap: https:\/\/devready-studio\.vercel\.app\/sitemap\.xml$/m, 'robots.txt has to name the sitemap or it will not be found');
+    assert.ok(robotsRaw.includes('Disallow: /s/'), 'ephemeral share pages stay out of the index');
+    const ldMatch = indexHtml.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
+    assert.ok(ldMatch, 'index.html needs structured data');
+    const ldGraph = JSON.parse(ldMatch[1])['@graph'];
+    const ldApp = ldGraph.find(node => node['@type'] === 'SoftwareApplication');
+    assert.ok(ldApp, 'a SoftwareApplication node is what makes the feature list legible to search');
+    assert.ok(ldApp.featureList.length >= 8, 'the feature list is the part that matches long-tail queries');
+    assert.equal(ldApp.isAccessibleForFree, true, 'free is the claim; say it in the data too');
+    assert.ok(!ldGraph.some(node => node['@type'] === 'FAQPage'),
+      'FAQPage markup describes text a visitor must be able to see, so it waits for the prerendered page');
     const trustHtml = renderToStaticMarkup(React.createElement(TrustSecurityModal, { onClose: noop }));
     assert.ok(trustHtml.includes('Zero-Knowledge Share Encryption') && trustHtml.includes('AES-256-GCM'));
     assert.ok(trustHtml.includes('not affiliated with or endorsed by Figma, Inc.'));
@@ -985,7 +1056,36 @@ try {
         bridgeCode.includes('isPureIconContainer') &&
         bridgeCode.includes('collectPageArtboards') &&
         bridgeCode.includes('resolveExtractionTargets') &&
-        bridgeCode.includes("pluginVersion: '2.3.0'")
+        bridgeCode.includes("pluginVersion: '2.4.0'")
+    );
+
+    // The handoff codes the plugin writes are the ones users paste into chat windows, so the plugin has
+    // to apply the same lean rule the web app applies. Asserted on its source: the defect WAS "the
+    // clipboard got the whole payload, previews included", which no decode test can see.
+    const bridgeUi = fs.readFileSync(path.join(WEB_DIR, 'figma-bridge-plugin/ui.html'), 'utf8');
+    const leanFn = bridgeUi.match(/const leanScreen = \(b, keepAssets\) => \{([\s\S]*?)\};/);
+    assert.ok(leanFn, 'the bridge plugin must have one leanScreen() pass both transfers share');
+    assert.ok(
+      leanFn[1].includes('screenshotDataUrl = undefined') &&
+        leanFn[1].includes('rootSnapshot = undefined') &&
+        leanFn[1].includes('assets = []'),
+      'leanScreen must drop the PNG preview, the design-file snapshot and the SVG exports'
+    );
+    assert.ok(
+      /const encoded = 'DEVREADY1:' \+ toBase64Url\(leanWire\);/.test(bridgeUi),
+      'Copy for Web must encode the lean payload'
+    );
+    assert.ok(
+      !/'DEVREADY1:' \+ toBase64Url\(compressed\)/.test(bridgeUi),
+      'Copy for Web must never encode the full payload again'
+    );
+    assert.ok(
+      /let hashB64 = toBase64Url\(leanWire\);/.test(bridgeUi),
+      'the portable #b= hash must be built from the lean payload too'
+    );
+    assert.ok(
+      !/hashB64\.length > 22000/.test(bridgeUi),
+      'the hash must not be allowed to grow to 22 kB before anything is dropped'
     );
 
     // Multi-artboard devready-pack decode (4 artboards synced together from Figma)
@@ -994,7 +1094,7 @@ try {
       id: `figma-pup-screen-${n}`,
       name: `Artboard ${n}`,
       fileName: 'Pup Collar App',
-      pluginVersion: '2.3.0',
+      pluginVersion: '2.4.0',
       canvasX: 100 + idx * 455,
       canvasY: 200,
       root: { ...fidelityBundle.root, id: `root-${n}` }
@@ -1004,7 +1104,7 @@ try {
     assert.equal(decodedPack.length, 4, 'Expected devready-pack to decode all 4 artboards');
     assert.equal(decodedPack[0].name, 'Artboard 1');
     assert.equal(decodedPack[3].name, 'Artboard 4');
-    assert.equal(decodedPack[0].pluginVersion, '2.3.0');
+    assert.equal(decodedPack[0].pluginVersion, '2.4.0');
     assert.equal(decodedPack[1].canvasX, 555);
     assert.equal(decodedPack[1].canvasY, 200);
 
@@ -1420,6 +1520,338 @@ try {
       assert.ok(
         srcdoc.includes('background-color: #FFFFFF;'),
         'The root layer fill must reach the Live pane stylesheet too'
+      );
+    }
+  );
+
+  await runTest(
+    'Share transfers: the code stays pasteable, the file keeps everything, and old codes still open',
+    async () => {
+      const tf = await import(pathToFileURL(path.join(OUT_DIR, 'lib/transfer.js')).href);
+      const cg = await import(pathToFileURL(path.join(OUT_DIR, 'lib/codegen.js')).href);
+      const dm = await import(pathToFileURL(path.join(OUT_DIR, 'data/demoScreens.js')).href);
+      const zlib = await import('node:zlib');
+      const nodeCrypto = await import('node:crypto');
+      const screen = dm.DEMO_SCREENS[0];
+
+      // --- a share link has to survive being *sent* -----------------------------------------------
+      // A self-contained `#b=` link carries the whole design, so its length is the design's size. Without a
+      // durable store that was allowed to reach 56,000 characters — longer than Slack's whole message limit,
+      // which is why "share to Slack" pasted nothing at all. The budget is pinned to the number that actually
+      // breaks a share, and the advice is what the user is shown instead of a raw URL.
+      assert.ok(tf.PORTABLE_URL_MAX_CHARS < 40_000, 'Slack caps a message at 40,000 characters: a link past that cannot be sent, so it must never be generated');
+      assert.ok(tf.CHAT_SAFE_URL_CHARS <= tf.PORTABLE_URL_MAX_CHARS, 'the warning has to fire before the hard cap, or the long link is offered and then refused');
+      const longLink = `https://studio.test/#b=${'a'.repeat(9_000)}`;
+      const shortLink = 'https://studio.test/?s=abc123#k=xyz';
+      const adviceLong = tf.shareLinkAdvice(longLink, { durable: false, backend: 'hash' });
+      const adviceShort = tf.shareLinkAdvice(shortLink, { durable: false, backend: 'hash' });
+      const adviceCloud = tf.shareLinkAdvice(shortLink, { durable: true, backend: 'supabase' });
+      assert.equal(adviceLong.tooLongForChat, true, 'a 9 kB portable URL must be labelled as unsafe to paste into a chat window');
+      assert.equal(adviceShort.tooLongForChat, false, 'and an ordinary one must not be — crying wolf here costs trust');
+      assert.match(adviceLong.note, /\.devready\.json/, 'the warning has to name the thing that works instead of just refusing');
+      assert.match(adviceShort.note, /browser address bar|browser, not a chat/i, 'the portable link needs its one-line instruction');
+      assert.equal(adviceCloud.tooLongForChat, false, 'a short cloud link is never the chat problem');
+      assert.match(adviceCloud.note, /Short link/, 'and says so plainly, because it is a different shape of link');
+      // A real screen, measured rather than assumed: the demo dashboard's own portable link.
+      const measured = await tf.encodeHashBundle(screen);
+      const measuredAdvice = tf.shareLinkAdvice(`https://studio.test/#b=${measured.hash}`, { durable: false, backend: 'hash' });
+      assert.ok(measured.hash.length > 1_000, 'the fixture should still be a multi-kilobyte link or this proves nothing');
+      assert.ok(measured.hash.length < tf.CHAT_SAFE_URL_CHARS, `an ordinary screen's portable link has to stay inside the chat-safe budget, and it is ${measured.hash.length} chars`);
+      assert.equal(measuredAdvice.tooLongForChat, false, 'so a normal share never sees a warning');
+      assert.ok(!/56000/.test(fs.readFileSync(path.join(WEB_DIR, 'src/lib/transfer.ts'), 'utf8')), 'the old 56 kB allowance is what made an unsharable URL');
+      const shareSrc = fs.readFileSync(path.join(WEB_DIR, 'src/components/ShareModal.tsx'), 'utf8');
+      assert.ok(!/clipboard\.writeText\(res\.url\)\.catch/.test(shareSrc), 'the modal may not swallow a failed clipboard write and still say "Copied" — that is the share that silently never happened');
+      assert.match(shareSrc, /if \(await copyText\(res\.url\)\)/, 'the copy result has to decide what is claimed');
+      assert.match(shareSrc, /shareLinkAdvice\(shareUrl/, 'and the length warning has to be rendered from the shared rule, not from JSX guesses');
+      assert.match(shareSrc, /navigator\.share/, 'a share sheet needs no clipboard round-trip at all');
+      assert.match(shareSrc, /Send the \.devready\.json file instead/, 'the file has to be one click away under the warning');
+      // A PNG body is already DEFLATEd, so gzip cannot shrink it twice — pseudo-random chained hashes
+      // behave the same way, deterministically.
+      const incompressible = bytes => {
+        const chunks = [];
+        let carry = Buffer.from('devready');
+        for (let made = 0; made < bytes; made += 32) {
+          carry = nodeCrypto.createHash('sha256').update(carry).digest();
+          chunks.push(carry);
+        }
+        return Buffer.concat(chunks).subarray(0, bytes).toString('base64');
+      };
+
+      // A bridge capture shaped the way the plugin sends it: a 2× PNG backdrop and three diff snapshots.
+      const png = 'data:image/png;base64,' + incompressible(120000);
+      const captured = {
+        ...structuredClone(screen),
+        screenshotDataUrl: png,
+        history: [0, 1, 2].map(i => ({ at: `2026-11-2${i}T10:00:00.000Z`, author: 'Ankush', note: `v${i}`, rootSnapshot: screen.root }))
+      };
+
+      // 1. The lean payload drops what nothing reads back, and only that.
+      const leanNoPng = JSON.stringify(tf.leanShareBundle(captured, { dropScreenshot: true }));
+      const leanPng = JSON.stringify(tf.leanShareBundle(captured, { dropScreenshot: false }));
+      assert.ok(!leanNoPng.includes('rootSnapshot'), 'a snapshot tree is a second copy of the payload');
+      assert.ok(!leanPng.includes('rootSnapshot'), 'snapshots must never travel, in any transfer shape');
+      assert.ok(leanPng.includes('data:image/png;base64,'), 'the PNG is the sender choice, not an automatic casualty');
+      assert.ok(leanNoPng.includes('"author":"Ankush"'), 'history labels still belong to the receiver');
+      assert.ok(leanNoPng.includes('Recharts') || leanNoPng.includes('tokens'), 'the inspectable screen must survive');
+
+      // 1b. Icon markup is indexed once per distinct SVG and written back on import — a payload with
+      // 360 copies of 14 icons should not carry 360 copies.
+      const icon = i => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M${i} 2 L${i + 6} 12 L${i} 22 Z"/><circle cx="${i}" cy="12" r="3"/><rect x="1" y="1" width="22" height="22" rx="${i}"/></svg>`;
+      const rows = [];
+      for (let r = 0; r < 120; r++) {
+        rows.push({
+          id: `row${r}`,
+          name: 'Row',
+          type: 'FRAME',
+          x: 0,
+          y: r * 44,
+          width: 320,
+          height: 36,
+          children: [0, 1, 2].map(k => ({ id: `i${r}-${k}`, name: 'Icon', type: 'INSTANCE', x: k * 28, y: 4, width: 24, height: 24, svg: icon((r * 3 + k) % 14) }))
+        });
+      }
+      const iconHeavy = {
+        ...structuredClone(screen),
+        id: 'icon-heavy',
+        name: 'Icon heavy list',
+        root: { id: 'r', name: 'List', type: 'FRAME', x: 0, y: 0, width: 360, height: 120 * 44, children: rows },
+        assets: Array.from({ length: 14 }, (_, i) => ({ id: `a${i}`, name: `icon-${i}`, format: 'SVG', width: 24, height: 24, svg: icon(i) }))
+      };
+      const iconCode = await tf.encodeClipboardBundle(iconHeavy);
+      assert.ok(iconCode.length < 12000, `an icon-heavy screen should pack its 720 SVG copies into 14, got ${iconCode.length} characters`);
+      const iconBack = await tf.decodeClipboardOrJson(iconCode);
+      const svgCount = (n) => (typeof n.svg === 'string' ? 1 : 0) + (n.children || []).reduce((a, c) => a + svgCount(c), 0);
+      assert.equal(svgCount(iconBack.root), 360, 'every layer must have its markup back after import');
+      assert.ok(!iconBack.root.children[0].children[0].svg.includes('</svg></svg>'), 'a shared SVG must not be concatenated into its users');
+      assert.equal(iconBack.assets.filter(a => a.svg).length, 14, 'the assets tab must still see all 14 icons');
+      assert.ok(iconBack.svgTable === undefined, 'the expanded bundle must not keep the table around');
+      assert.ok(!JSON.stringify(iconBack).includes('"svgRef"'), 'no index may survive into the imported tree');
+      const naiveIconCode =
+        'DEVREADY1:' +
+        zlib.gzipSync(Buffer.from(JSON.stringify(iconHeavy))).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      assert.ok(
+        iconCode.length < naiveIconCode.length,
+        `packing must beat carrying 720 copies: ${iconCode.length} vs ${naiveIconCode.length}`
+      );
+      assert.equal(
+        cg.generateCode(iconBack.root, 'html-css', 'px'),
+        cg.generateCode(iconHeavy.root, 'html-css', 'px'),
+        'packed and unpacked trees must generate the same inline SVGs'
+      );
+      // A hand-written bundle that never went through the packer must be untouched by it.
+      const plainCode = 'DEVREADY1:' + zlib.gzipSync(Buffer.from(JSON.stringify(iconHeavy))).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      assert.equal(svgCount((await tf.decodeClipboardOrJson(plainCode)).root), 360, 'unpacked payloads must still import');
+
+      // 2. The share code stays short enough to paste into a chat window at all.
+      const code = await tf.encodeClipboardBundle(captured);
+      assert.ok(code.startsWith('DEVREADY1:'), 'the clipboard prefix is how paste detection works');
+      assert.ok(code.length < 20000, `share code is ${code.length} characters for a ${Math.round(JSON.stringify(captured).length / 1024)} KB screen`);
+      const naive = 'DEVREADY1:' + zlib.gzipSync(Buffer.from(JSON.stringify(captured)), { level: 6 }).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      assert.ok(code.length < naive.length / 10, `the code only shrank ${(1 - code.length / naive.length).toFixed(2)}× over sending everything`);
+
+      // 3. Nothing the developer copies changes: same tree in, same code out.
+      const back = await tf.decodeClipboardOrJson(code);
+      assert.equal(back.id, captured.id);
+      assert.equal(back.screenshotDataUrl, undefined, 'the backdrop is what the code leaves out');
+      for (const target of ['html-css', 'react-tailwind', 'compose', 'swiftui']) {
+        assert.equal(
+          cg.generateCode(back.root, target, 'px'),
+          cg.generateCode(captured.root, target, 'px'),
+          `${target} must generate identically from a pasted code and from the screen itself`
+        );
+      }
+
+      // 4. Codes written before this change still open — and keep their PNG.
+      const legacy = await tf.decodeClipboardOrJson(naive);
+      assert.ok(legacy.screenshotDataUrl?.startsWith('data:image/png'), 'a past code must not lose its backdrop on import');
+      assert.ok(legacy.history?.[0]?.rootSnapshot, 'legacy snapshots must still load');
+
+      // 5. The portable URL drops the raster only once it genuinely does not fit.
+      const { hash } = await tf.encodeHashBundle(captured);
+      assert.ok(hash.length < 96000, 'the portable link must stay under the URL ceiling');
+      const reopened = await tf.decodeHashBundle(hash);
+      assert.equal(reopened.root.children.length, captured.root.children.length, 'the link must still carry the whole screen');
+
+      // 6. The cloud handoff stays under the store's 4 MB body cap, dropping the raster if needed.
+      const bodies = [];
+      const prevFetch = globalThis.fetch;
+      const prevWindow = globalThis.window;
+      globalThis.window = { location: { origin: 'https://devready.example.app' } };
+      globalThis.fetch = async (_url, init) => {
+        bodies.push(String(init.body));
+        return { ok: true, status: 200, json: async () => ({ id: 'lnk1', backend: 'upstash', revokeToken: 'r', expiresAt: null, ttlDays: 7 }) };
+      };
+      try {
+        // Over the store's cap: the upload must shed the raster and still land, rather than 413.
+        const big = { ...captured, screenshotDataUrl: 'data:image/png;base64,' + incompressible(3200000) };
+        const link = await tf.createEncryptedShareLink(big);
+        assert.ok(bodies.length === 1, 'one upload per link');
+        assert.ok(link.url.includes('?s=lnk1'), `expected the cloud link, got ${link.url}`);
+        assert.ok(link.strippedScreenshot, 'a PNG that pushes the payload past the cap must be dropped instead of failing the upload');
+        const bodyBytes = Buffer.byteLength(bodies[0], 'utf8');
+        assert.ok(bodyBytes < 4 * 1024 * 1024, `uploaded body is ${Math.round(bodyBytes / 1024)} KB against a 4096 KB cap`);
+        assert.ok(bodyBytes < 3200000 * 1.34, 'the backdrop must actually leave the payload');
+        assert.ok(bodies[0].length > 0 && !bodies[0].includes('data:image/png'), 'the trimmed upload carries no raster at all');
+        assert.ok(!bodies[0].includes('rootSnapshot'), 'the cloud copy must not carry snapshot trees either');
+      } finally {
+        globalThis.fetch = prevFetch;
+        globalThis.window = prevWindow;
+      }
+    }
+  );
+
+  await runTest(
+    'Codegen colours: every target gets the colour the design asked for, in syntax it can compile',
+    async () => {
+      const cg = await import(pathToFileURL(path.join(OUT_DIR, 'lib/codegen.js')).href);
+      const col = await import(pathToFileURL(path.join(OUT_DIR, 'lib/color.js')).href);
+
+      // --- the parser itself: the formats a design tool actually writes, and nothing else ---
+      assert.deepEqual({ r: col.parseCssColor('#abc').r, g: col.parseCssColor('#abc').g, b: col.parseCssColor('#abc').b }, { r: 170, g: 187, b: 204 }, '3-digit hex must expand per channel');
+      assert.equal(col.parseCssColor('#0D99FF').a, 1, 'opaque hex must not gain alpha');
+      assert.equal(Math.round(col.parseCssColor('#0D99FF80').a * 100), 50, '8-digit hex carries its own alpha');
+      assert.equal(Math.round(col.parseCssColor('rgba(9, 153, 255, 0.4)').a * 10), 4, 'legacy rgba() with commas');
+      assert.equal(col.parseCssColor('rgb(13 153 255 / 50%)').r, 13, 'modern rgb() with slashes');
+      assert.equal(col.canonicalColor('hsl(210deg 100% 50%)').hex, '#0080ff', 'hsl() must convert, not pass through as a name');
+      assert.equal(col.canonicalColor('rebeccapurple').hex, '#663399', 'CSS colour keywords');
+      assert.equal(col.parseCssColor('transparent').a, 0, 'transparent is black at zero alpha');
+      assert.equal(col.parseCssColor('nonsense'), null, 'an unreadable colour must come back null, never guessed');
+      assert.equal(col.parseCssColor('rgb(999, 0, 0)'), null, 'out-of-range channels are not a colour');
+      assert.equal(col.canonicalColor('#0D99FF').hex, '#0D99FF', 'an opaque hex keeps the spelling the design used');
+      assert.equal(col.canonicalColor('rgba(9, 153, 255, 0.4)').argbUpper, '660999FF', 'AARRGGBB for the compiled targets');
+
+      const CORPUS = ['#0D99FF', '#FFF', '#FFFFFF', '#000', '#0D99FF80', 'rgba(0, 0, 0, 0.5)', 'rgb(13 153 255 / 50%)', 'hsl(210deg 100% 50%)', 'hsla(210, 100%, 50%, 0.5)', 'rebeccapurple', 'transparent', 'currentColor', 'nonsense-color'];
+      const swatch = (color, opacity) => ({
+        id: 'c',
+        name: 'Swatch',
+        type: 'RECTANGLE',
+        x: 0,
+        y: 0,
+        width: 120,
+        height: 48,
+        fills: [{ type: 'SOLID', color, ...(opacity === undefined ? {} : { opacity }), token: '--color-surface' }],
+        strokes: [{ color, width: 1, align: 'INSIDE' }],
+        effects: [{ type: 'DROP_SHADOW', x: 0, y: 8, blur: 24, spread: -2, color }, { type: 'INNER_SHADOW', x: 0, y: 1, blur: 2, color: 'rgba(0, 0, 0, 0.2)' }],
+        radius: 8
+      });
+
+      for (const color of CORPUS) {
+        // --- Tailwind: a space inside an arbitrary value ends the class, so the rule never exists ---
+        const tw = cg.generateCode(swatch(color), 'tailwind', 'px');
+        const classes = (tw.match(/class(?:Name)?="([^"]*)"/) || [, tw])[1].split(/\s+/).filter(Boolean);
+        for (const cls of classes) {
+          assert.equal(
+            (cls.match(/\[/g) || []).length,
+            (cls.match(/\]/g) || []).length,
+            `"${cls}" from ${color}: a bracket that does not close inside one class token means Tailwind generated no rule`
+          );
+          assert.ok(!cls.includes(' '), `"${cls}" from ${color}: a raw space splits the class attribute in two`);
+        }
+        assert.ok(classes.some(c => /^(bg|text)-/.test(c)), `${color}: the fill produced no colour utility at all`);
+        assert.ok(
+          !classes.some(c => /-\[\]/.test(c)),
+          `${color}: an empty arbitrary value is a class that styles nothing`
+        );
+
+        // --- compiled targets: one bad character is a build error, so the literal must be well-formed ---
+        for (const target of ['compose', 'flutter']) {
+          const out = cg.generateCode(swatch(color), target, 'px');
+          for (const lit of out.match(/Color\(0x[0-9A-Fa-f(), .]+\)/g) || []) {
+            const body = lit.slice('Color(0x'.length, -1);
+            assert.match(body, /^[0-9A-F]{8}$/u, `${target}: "${lit}" from ${color} is not a 0xAARRGGBB literal (the file would not compile)`);
+          }
+          assert.ok(!/Color\(0x[^)]*[G-Za-z][^)]*\)/u.test(out), `${target}: ${color} leaked raw CSS text into a numeric literal`);
+        }
+        // --- React Native takes a colour *string*, so anything we can read is handed over as a hex ---
+        const rn = cg.generateCode(swatch(color), 'react-native', 'px');
+        const rnColors = [...rn.matchAll(/(?:backgroundColor|borderColor|color): '([^']+)'/g)].map(m => m[1]);
+        assert.ok(rnColors.length >= 2, `${color}: React Native lost the fill and the border`);
+        if (col.parseCssColor(color)) {
+          for (const value of rnColors) {
+            assert.match(
+              value,
+              /^(#[0-9a-fA-F]{3,8}|(rgba?|hsla?)\([^)]*\))$/u,
+              `react-native: "${value}" should have been written as a colour React Native can parse, from ${color}`
+            );
+          }
+        }
+      }
+
+      // --- a fill opacity must reach the colour, whatever notation it arrived in ---
+      // Same swatch without a token, so the declaration shows the colour itself rather than the
+      // `var(--token, …)` wrapper the theme-aware targets add.
+      const plain = (color, opacity) => ({ ...swatch(color, opacity), fills: [{ type: 'SOLID', color, ...(opacity === undefined ? {} : { opacity }) }], strokes: undefined, effects: [] });
+      assert.match(cg.generateCode(plain('#FFF', 0.5), 'html-css', 'px'), /background-color: rgba\(255, 255, 255, 0\.5\);/u, 'a 3-digit hex lost its layer opacity');
+      assert.match(cg.generateCode(plain('#0D99FF80', 0.5), 'html-css', 'px'), /background-color: rgba\(13, 153, 255, 0\.25\);/u, 'colour alpha and layer opacity must multiply');
+      assert.ok(cg.generateCode(plain('#FFF', 0.5), 'tailwind', 'px').includes('bg-white/50'), 'Tailwind lost a layer opacity');
+      assert.ok(
+        /bg-\[#00000080\](?!\/)/u.test(cg.generateCode(plain('rgba(0, 0, 0, 0.5)'), 'tailwind', 'px')),
+        'a translucent colour must keep its alpha in the hex without a second /NN modifier'
+      );
+      assert.ok(
+        !/bg-\[[^\]]* /u.test(cg.generateCode(plain('rgba(0, 0, 0, 0.5)'), 'tailwind', 'px')),
+        'a colour utility may never contain a space'
+      );
+
+      // --- SwiftUI builds from channels, so alpha has to be carried explicitly ---
+      assert.match(
+        cg.generateCode(swatch('rgba(0, 0, 0, 0.5)'), 'swiftui', 'px'),
+        /Color\(red: 0\.000, green: 0\.000, blue: 0\.000, opacity: 0\.5\)/u,
+        'SwiftUI flattened a translucent fill to opaque'
+      );
+
+      // --- the shadow must say what the design said, in both Tailwind flavours ---
+      const shadowed = cg.generateCode(swatch('#0D99FF'), 'tailwind', 'px');
+      assert.ok(!/\bshadow-md\b/.test(shadowed), 'a blanket shadow-md discards the design offset, blur, spread and colour');
+      assert.match(shadowed, /shadow-\[0px_8px_24px_-2px_#0D99FF[^\]]*\]/u, 'Tailwind must carry the real shadow geometry');
+      assert.ok(/inset/u.test(shadowed), 'the inner shadow vanished from the Tailwind output');
+      const cssShadow = cg.generateCode(swatch('#0D99FF'), 'html-css', 'px').match(/box-shadow: ([^;]+);/)[1];
+      assert.ok(cssShadow.includes('inset') && cssShadow.includes('24px'), 'CSS output lost a shadow layer');
+      const [twGeom] = shadowed.match(/shadow-\[([^\]]+)\]/u);
+      for (const geom of ['0px', '8px', '24px', '-2px']) {
+        assert.ok(cssShadow.includes(geom) && twGeom.includes(geom.replace(/_/g, '_')), `${geom} differs between the CSS and Tailwind shadow for the same layer`);
+      }
+    }
+  );
+
+  await runTest(
+    'Codegen budget: the React Native markup, keys and styles stop at the same layer as the note claims',
+    async () => {
+      const cg = await import(pathToFileURL(path.join(OUT_DIR, 'lib/codegen.js')).href);
+      const budget = cg.MAX_CODEGEN_NODES;
+      const kids = [];
+      for (let i = 0; i < budget + 100; i++) {
+        kids.push({
+          id: `k${i}`,
+          name: `Row ${i}`,
+          type: 'FRAME',
+          x: 0,
+          y: i * 40,
+          width: 300,
+          height: 36,
+          children: [{ id: `t${i}`, name: `Label ${i}`, type: 'TEXT', x: 0, y: 0, width: 120, height: 20, text: `copy ${i}` }]
+        });
+      }
+      const huge = { id: 'r', name: 'Huge', type: 'FRAME', x: 0, y: 0, width: 1440, height: (budget + 100) * 40, children: kids };
+      const out = cg.generateCode(huge, 'react-native', 'px');
+
+      assert.match(out, /Note: this selection has/u, 'an over-budget selection must say that layers were left out');
+      assert.ok(!/styles\.undefined/.test(out), 'a style key the StyleSheet never defines renders the element unstyled, silently');
+      const defined = new Set([...out.matchAll(/^ {2}([A-Za-z0-9_]+): \{/gm)].map(m => m[1]));
+      const refs = [...out.matchAll(/styles\.([A-Za-z0-9_]+)/g)].map(m => m[1]);
+      assert.ok(refs.length > 0, 'expected the generated component to reference its styles');
+      for (const ref of refs) {
+        assert.ok(defined.has(ref), `styles.${ref} is referenced but never defined`);
+      }
+      // The markup cannot be bigger than the budget the note describes: an earlier version walked the
+      // whole tree here, so ~800 of the 1400 emitted elements carried no style at all.
+      const elements = (out.match(/<(View|Text)\b/g) || []).length;
+      assert.ok(elements <= budget, `${elements} elements emitted for a ${budget}-layer budget`);
+      const [file] = cg.generateCodeFiles(huge, 'react-native', 'px', 'HugeScreen');
+      assert.equal(
+        (file.code.match(/<(View|Text)\b/g) || []).length,
+        elements,
+        'the file export and the code panel must emit the same elements for one tree'
       );
     }
   );
@@ -2045,6 +2477,796 @@ try {
         many.length,
         'one <link> per chunk, or the second half of a big design never loads'
       );
+    }
+  );
+
+  await runTest(
+    'Handoff landing: the sample project never stands in for a paste, the prompt retires on arrival, and the plugin code is as lean as the app code',
+    async () => {
+      const ho = await import(pathToFileURL(path.join(OUT_DIR, 'lib/handoff.js')).href);
+      const tf = await import(pathToFileURL(path.join(OUT_DIR, 'lib/transfer.js')).href);
+      const cg = await import(pathToFileURL(path.join(OUT_DIR, 'lib/codegen.js')).href);
+      const dm = await import(pathToFileURL(path.join(OUT_DIR, 'data/demoScreens.js')).href);
+      const zlib = await import('node:zlib');
+      const nodeCrypto = await import('node:crypto');
+      const demo = dm.DEMO_SCREENS;
+
+      // --- 1. a first-run handoff waits; it must not open on the sample design --------------------
+      assert.deepEqual(ho.decideHandoffLanding(demo, {}), { kind: 'waiting' }, 'a handoff with nothing of the user\u2019s own must wait, not show the sample');
+      assert.equal(ho.hasUserWork(demo), false);
+      assert.equal(ho.hasUserWork([{ id: 'a', source: 'demo' }, { id: 'b', source: 'figma-plugin' }]), true);
+
+      // --- 2. an existing screen is opened even when the sample sits at index 0 -------------------
+      const older = { id: 'figma-x', source: 'figma-plugin', name: 'Checkout', updatedAt: '2026-01-01T00:00:00.000Z' };
+      const newer = { id: 'figma-y', source: 'figma-plugin', name: 'Pricing', updatedAt: '2026-05-05T00:00:00.000Z' };
+      assert.deepEqual(ho.decideHandoffLanding([older, ...demo], {}), { kind: 'screen', id: 'figma-x' });
+      assert.deepEqual(ho.decideHandoffLanding([newer, older, ...demo], {}), { kind: 'screen', id: 'figma-y' }, 'the most recently updated real screen wins over the sample');
+      assert.deepEqual(
+        ho.decideHandoffLanding([newer, older], { [older.id]: Date.now() }),
+        { kind: 'screen', id: 'figma-x' },
+        'what the user last opened beats the update stamp — a re-sync must not steal their place'
+      );
+      assert.deepEqual(ho.decideHandoffLanding([], {}), { kind: 'waiting' });
+
+      // --- 3. a failed paste says what actually happened ----------------------------------------
+      assert.match(ho.pasteFailureNote(''), /Nothing on the clipboard/);
+      assert.match(ho.pasteFailureNote('   \n'), /Nothing on the clipboard/);
+      assert.match(ho.pasteFailureNote('DEVREADY1:abc'), /incomplete \(0 kB read\)/, 'the size is the useful part of the message');
+      assert.match(ho.pasteFailureNote('{"hello":1}'), /hold a DevReady code/);
+      assert.ok(
+        !/modal|import your file/i.test(ho.pasteFailureNote('DEVREADY1:abc')),
+        'a truncated code is not a reason to shove the user into another flow'
+      );
+
+      // --- 4. numbers: what the plugin put on the clipboard before vs. now ----------------------
+      // A 2x PNG export per artboard, built as a hash chain so gzip cannot shrink it twice.
+      const pngBytes = (() => {
+        const out = [];
+        let h = nodeCrypto.createHash('sha256').update('screenshot').digest();
+        while (out.length < 256 * 1024) {
+          h = nodeCrypto.createHash('sha256').update(h).digest();
+          for (const byte of h) out.push(byte);
+        }
+        return Buffer.from(out);
+      })();
+      const shot = 'data:image/png;base64,' + pngBytes.toString('base64');
+      const heavy = structuredClone(demo[0]);
+      heavy.assets = [
+        { id: 'i1', name: 'icon-1', format: 'SVG', width: 24, height: 24, svg: '<svg viewBox="0 0 24 24"><path d="M2 2 L22 22" /></svg>'.repeat(40) },
+        { id: 'i2', name: 'icon-2', format: 'SVG', width: 24, height: 24, svg: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /></svg>'.repeat(40) }
+      ];
+      heavy.screenshotDataUrl = shot;
+      heavy.rootSnapshot = { ...heavy.root, children: [...(heavy.root.children || [])] };
+      const toCode = obj => 'DEVREADY1:' + zlib.gzipSync(Buffer.from(JSON.stringify(obj)), { level: 6 }).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      // exactly what the plugin did: JSON.stringify(payload) with the whole bundle in it
+      const before = toCode({ version: 1, kind: 'devready-pack', screens: [heavy, heavy, heavy] }).length;
+      // ...and what the plugin NOW sends — run its own helpers out of ui.html rather than a copy of
+      // them here, so the shipped code is what the numbers and the round-trip describe.
+      const uiSrc = fs.readFileSync(path.join(WEB_DIR, 'figma-bridge-plugin/ui.html'), 'utf8');
+      const leanSrc = uiSrc.match(/const leanScreen = \(b, keepAssets\) => \{[\s\S]*?\n      \};/);
+      const packSrc = uiSrc.match(/const packOf = \(list\) =>\n\s*[^;]+;/);
+      assert.ok(leanSrc && packSrc, 'the bridge plugin must keep leanScreen() and packOf() findable, not inlined at each call site');
+      const plugin = new Function(`${leanSrc[0]}\n${packSrc[0]}\nreturn { leanScreen, packOf };`)();
+      const lean = plugin.leanScreen;
+      assert.equal(plugin.packOf([heavy]), heavy, 'one artboard must not be wrapped in a pack');
+      assert.equal(plugin.packOf([heavy, heavy]).kind, 'devready-pack', 'more than one has to be');
+      assert.equal(lean(heavy, true).screenshotDataUrl, undefined, 'not even the cloud body carries a PNG');
+      assert.equal(lean(heavy, true).assets, heavy.assets, 'the cloud body keeps the SVG exports');
+      assert.equal(lean(heavy, false).assets.length, 0, 'the clipboard and the URL hash do not');
+      const after = toCode(plugin.packOf([heavy, heavy, heavy].map(b => lean(b, false)))).length;
+      assert.ok(before > 300000, `the old payload should have been huge, got ${before}`);
+      assert.ok(after * 12 < before, `the plugin code must shrink by an order of magnitude: ${before} → ${after}`);
+      console.log(
+        `      3 artboards, clipboard code: ${before.toLocaleString()} → ${after.toLocaleString()} chars (${Math.round(before / after)}× smaller)`
+      );
+
+      // ...and the receiver must not lose anything the code panel needs.
+      const decoded = await tf.decodeClipboardOrJsonMany(toCode(plugin.packOf([lean(heavy, false)])));
+      assert.equal(decoded.length, 1);
+      const got = decoded[0];
+      assert.equal(got.screenshotDataUrl, undefined, 'the preview stays out');
+      assert.ok(!got.rootSnapshot, 'the snapshot stays out');
+      assert.equal(got.assets.length, 0, 'assets stay in Figma');
+      assert.ok(got.root && got.name === heavy.name, 'structure and identity come through');
+      for (const target of ['html-css', 'react-tailwind', 'compose', 'swiftui']) {
+        assert.equal(
+          cg.generateCode(got.root, target, 'px'),
+          cg.generateCode(heavy.root, target, 'px'),
+          `${target} must compile identically from a lean handoff`
+        );
+      }
+    }
+  );
+
+  await runTest(
+    'Supabase store: one table and one function behind handoffs, sync, the rate limiter and metrics',
+    async () => {
+      const runtime = runtimeMod;
+      const tf = await import(pathToFileURL(path.join(OUT_DIR, 'lib/transfer.js')).href);
+      runtime.__resetRuntimeForTests();
+
+      const ENV_KEYS = ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'DEVREADY_STORE', 'DEVREADY_SILENT_LOGS'];
+      const prevEnv = ENV_KEYS.map(k => [k, process.env[k]]);
+      const prevFetch = globalThis.fetch;
+      const prevWindow = globalThis.window;
+      const rows = new Map();
+      const seen = [];
+      let cloudReply = null;
+      let broken = null;
+      const jsonRes = (body, status) => ({
+        ok: status < 400,
+        status,
+        json: async () => body,
+        text: async () => (body === null ? '' : JSON.stringify(body))
+      });
+
+      // A small PostgREST over a Map, covering exactly the query shapes the store issues.
+      globalThis.fetch = async (rawUrl, init = {}) => {
+        const href = String(rawUrl);
+        if (broken) return jsonRes({ code: broken.code, message: broken.message }, broken.status);
+        if (!/^https?:/i.test(href)) {
+          seen.push({ path: href, method: init.method || 'GET' });
+          return cloudReply ? jsonRes(cloudReply, 200) : jsonRes({ error: 'nope' }, 500);
+        }
+        const url = new URL(href);
+        const path = url.pathname.replace(/^.*\/rest\/v1/, '');
+        const q = url.searchParams;
+        seen.push({ path: path + url.search, method: init.method || 'GET', headers: init.headers, body: init.body });
+        if (path.startsWith('/rpc/')) {
+          const { p_key, p_ttl, p_delta } = JSON.parse(init.body);
+          const hit = rows.get(p_key);
+          const live = hit && Date.parse(hit.expires_at) > Date.now();
+          const next = (live ? Number(hit.value?.n) || 0 : 0) + p_delta;
+          rows.set(p_key, {
+            key: p_key,
+            value: { n: next },
+            expires_at: new Date(Date.now() + Math.max(1, p_ttl) * 1000).toISOString()
+          });
+          return jsonRes([{ n: next }], 200);
+        }
+        if (path === '/devready_kv' && (init.method === 'POST' || init.method === 'PATCH')) {
+          for (const row of JSON.parse(init.body)) rows.set(row.key, { ...rows.get(row.key), ...row });
+          return jsonRes(null, 201);
+        }
+        if (path === '/devready_kv' && init.method === 'DELETE') {
+          const key = q.get('key')?.replace(/^eq\./, '');
+          const existed = rows.delete(decodeURIComponent(key || ''));
+          return jsonRes(existed ? [{ key }] : [], 200);
+        }
+        if (path === '/devready_kv') {
+          const filter = q.get('key');
+          if (!filter) return jsonRes([...rows.values()].slice(0, Number(q.get('limit') || 1)), 200);
+          if (filter.startsWith('like.')) {
+            const prefix = decodeURIComponent(filter.slice(5)).replace(/\*$/, '');
+            return jsonRes(
+              [...rows.values()].filter(r => r.key.startsWith(prefix)).map(r => ({ key: r.key, value: r.value })),
+              200
+            );
+          }
+          const hit = rows.get(decodeURIComponent(filter.replace(/^eq\./, '')));
+          return jsonRes(hit ? [hit] : [], 200);
+        }
+        return jsonRes({ code: 'PGRST205', message: `Could not find the relation "${path}"` }, 404);
+      };
+
+      for (const [k, v] of prevEnv) if (v === undefined) delete process.env[k];
+      process.env.SUPABASE_URL = 'https://proj-xyz.supabase.co';
+      process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-role-secret-abcdef';
+      process.env.DEVREADY_SILENT_LOGS = '1';
+
+      try {
+        // --- 1. selection: Supabase is picked up from its own env vars, and counts as durable ---------
+        assert.equal(runtime.getStoreConfig().kind, 'supabase', 'SUPABASE_URL + a key must select the store');
+        assert.equal(runtime.getSupabaseConfig().url, 'https://proj-xyz.supabase.co/rest/v1', 'the REST path is appended for you');
+        assert.equal(runtime.getStoreConfig().supabase.table, 'devready_kv');
+        assert.ok(runtime.isDurableBackend('supabase') && runtime.isDurableBackend('upstash'));
+        assert.equal(runtime.isDurableBackend('memory'), false);
+        assert.equal(runtime.isDurableBackend(undefined), false);
+
+        // --- 2. a handoff record round-trips through the table ---------------------------------------
+        const key = 'devready:handoff:ab12CD';
+        const written = await runtime.kvSetJson(key, { name: 'Checkout', bundle: 'gibberish==' }, 7 * 24 * 3600, '/api/handoff');
+        assert.deepEqual(written, { backend: 'supabase', durable: true, degraded: false });
+        assert.equal(JSON.stringify([...rows.keys()]), JSON.stringify([key]), 'one upsert, keyed by key');
+        const stored = rows.get(key);
+        assert.ok(Date.parse(stored.expires_at) - Date.now() > 6.9 * 24 * 3600 * 1000, 'ttl becomes an expires_at column');
+        const read = await runtime.kvGetJson(key, '/api/handoff');
+        assert.deepEqual(read.value, { name: 'Checkout', bundle: 'gibberish==' }, 'a record comes back exactly as sent');
+        assert.equal(read.backend, 'supabase');
+        assert.equal(read.durable, true);
+        assert.equal((await runtime.kvGetJson('devready:handoff:missing', '/api/handoff')).value, null, 'a miss is a miss, not an error');
+
+        // --- 3. expiry is enforced on read, because nothing sweeps the table ---------------------------
+        rows.set(key, { ...rows.get(key), expires_at: new Date(Date.now() - 1000).toISOString() });
+        const stale = await runtime.kvGetJson(key, '/api/handoff');
+        assert.equal(stale.value, null, 'an expired row must never be served');
+        await new Promise(r => setTimeout(r, 20));
+        assert.equal(rows.has(key), false, 'and reading it must clean it up');
+
+        // --- 4. delete + ping -------------------------------------------------------------------------
+        await runtime.kvSetJson('devready:sync:room1', { comments: [] }, 3600, '/api/sync');
+        assert.equal((await runtime.kvDelete('devready:sync:room1', '/api/sync')).deleted, true);
+        assert.equal(rows.has('devready:sync:room1'), false);
+        const ping = await runtime.kvPing();
+        assert.deepEqual({ backend: ping.backend, ok: ping.ok, configured: ping.configured }, { backend: 'supabase', ok: true, configured: true });
+
+        // --- 5. the rate limiter goes through the atomic RPC, not a read-then-write -------------------
+        const mkReq = ip => ({ method: 'POST', headers: { 'x-forwarded-for': ip } });
+        const mkRes = () => { const h = {}; return { setHeader: (k, v) => { h[k.toLowerCase()] = v; }, headers: h }; };
+        const rlRes = mkRes();
+        const first = await runtime.checkRateLimit(mkReq('8.8.8.8'), rlRes, 'handoff:POST', { limit: 2, windowSec: 60 });
+        const second = await runtime.checkRateLimit(mkReq('8.8.8.8'), mkRes(), 'handoff:POST', { limit: 2, windowSec: 60 });
+        const third = await runtime.checkRateLimit(mkReq('8.8.8.8'), mkRes(), 'handoff:POST', { limit: 2, windowSec: 60 });
+        assert.ok(first.allowed && second.allowed, 'the first two requests fit inside the window');
+        assert.equal(third.allowed, false, 'the third must be refused, so the counter has to be atomic');
+        assert.ok(Number(rlRes.headers['x-ratelimit-remaining']) >= 0);
+        const counterRow = [...rows.values()].find(r => r.key.startsWith('devready:rl:handoff:POST:'));
+        assert.ok(counterRow, 'the window lives in the store, not only in this instance');
+        assert.equal(counterRow.value.n, 3);
+
+        // --- 6. metrics aggregate in one query ---------------------------------------------------------
+        await runtime.recordMetric('handoffs_created', 1);
+        await runtime.recordMetric('handoffs_created', 1);
+        await runtime.recordMetric('handoffs_viewed', 5);
+        const metrics = await runtime.readMetrics();
+        assert.equal(metrics.handoffs_created, 2, 'counters must survive the process that wrote them');
+        assert.equal(metrics.handoffs_viewed, 5);
+        assert.equal(metrics.errors, 0);
+        assert.equal(
+          seen.filter(c => c.path.includes('like.devready')).length,
+          1,
+          'one read for all counters — not one RPC per metric'
+        );
+
+        // --- 7. the route itself reports the store, so the client can trust it ------------------------
+        const created = makeMockRes();
+        await handoffHandler(
+          {
+            method: 'POST',
+            query: {},
+            headers: { 'x-forwarded-for': '10.9.9.9', 'content-type': 'application/json' },
+            body: { v: 1, enc: true, name: 'Checkout', iv: 'iviv', ct: 'ciphertext', permissions: { ttlDays: 7 } }
+          },
+          created
+        );
+        assert.equal(created.result().statusCode, 201);
+        assert.equal(created.result().body.backend, 'supabase');
+        assert.equal(created.result().body.durable, true, 'the plugin and the share modal both switch on this');
+        const handoffId = created.result().body.id;
+        const readBack = makeMockRes();
+        await handoffHandler({ method: 'GET', query: { id: handoffId }, headers: { 'x-forwarded-for': '10.9.9.10' } }, readBack);
+        assert.equal(readBack.result().statusCode, 200);
+        assert.equal(readBack.result().body.name, 'Checkout', 'the record must come back out of Postgres intact');
+        assert.equal(readBack.result().body.revokeHash, undefined, 'a reader never sees the owner token');
+        const audit = makeMockRes();
+        await handoffHandler(
+          {
+            method: 'GET',
+            query: { id: handoffId, audit: '1', token: created.result().body.revokeToken },
+            headers: { 'x-forwarded-for': '10.9.9.11' }
+          },
+          audit
+        );
+        assert.equal(audit.result().statusCode, 200);
+        assert.equal(audit.result().body.backend, 'supabase', 'the owner view says where the row lives');
+        assert.equal(audit.result().body.durable, true);
+        assert.ok(audit.result().body.viewCount >= 1);
+
+        // --- 8. the studio offers a short link for ANY durable store, and only for those --------------
+        globalThis.window = { location: { origin: 'https://devready.example.app' } };
+        cloudReply = { id: 'sbLink1', backend: 'supabase', durable: true, ttlDays: 7, revokeToken: 'rt' };
+        const dm = await import(pathToFileURL(path.join(OUT_DIR, 'data/demoScreens.js')).href);
+        const supaLink = await tf.createEncryptedShareLink(structuredClone(dm.DEMO_SCREENS[1]), { ttlDays: 7 });
+        assert.ok(supaLink.url.includes('/?s=sbLink1'), `expected the short cloud link, got ${supaLink.url}`);
+        assert.equal(supaLink.backend, 'supabase');
+        assert.equal(supaLink.durable, true);
+        cloudReply = { id: 'memLink1', backend: 'memory', durable: false, ttlDays: 7, revokeToken: 'rt' };
+        const memoryLink = await tf.createEncryptedShareLink(structuredClone(dm.DEMO_SCREENS[1]), { ttlDays: 7 });
+        assert.ok(memoryLink.url.includes('#b='), 'a link that dies with the instance must not be sold as durable');
+        assert.equal(memoryLink.durable, false);
+
+        // --- 9. a missing table degrades instead of failing, and says what to run ---------------------
+        broken = { status: 404, code: 'PGRST205', message: 'Could not find the relation "public.devready_kv"' };
+        const degraded = await runtime.kvSetJson('devready:handoff:zz', { a: 1 }, 3600, '/api/handoff');
+        assert.equal(degraded.backend, 'memory', 'writes must keep working while the schema is missing');
+        assert.equal(degraded.degraded, true);
+        assert.equal((await runtime.kvGetJson('devready:handoff:zz', '/api/handoff')).value.a, 1, 'and the read must see the fallback copy');
+        const brokenPing = await runtime.kvPing();
+        assert.equal(brokenPing.ok, false);
+        assert.match(brokenPing.error, /schema\.sql/, 'the health route must name the file to run');
+        broken = null;
+
+        // --- 10. precedence & pinning -----------------------------------------------------------------
+        process.env.UPSTASH_REDIS_REST_URL = 'https://upstash.example.com';
+        process.env.UPSTASH_REDIS_REST_TOKEN = 'upstash-token-secret';
+        assert.equal(runtime.getStoreConfig().kind, 'upstash', 'Upstash wins when both are configured (native TTL, cheaper INCR)');
+        process.env.DEVREADY_STORE = 'supabase';
+        assert.equal(runtime.getStoreConfig().kind, 'supabase', 'DEVREADY_STORE pins one');
+        process.env.DEVREADY_STORE = 'memory';
+        assert.equal(runtime.getStoreConfig().kind, 'memory');
+        assert.equal((await runtime.kvPing()).backend, 'memory');
+        process.env.DEVREADY_STORE = 'supabase';
+
+        // --- 11. the service key never leaves the server except as an Authorization header ------------
+        const authed = seen.filter(c => c.headers && (c.headers.apikey || c.headers.Authorization));
+        assert.ok(authed.length > 0, 'Supabase calls must carry the key');
+        for (const call of authed) {
+          assert.equal(call.headers.Authorization, 'Bearer service-role-secret-abcdef');
+          assert.ok(!String(call.body || '').includes('service-role-secret-abcdef'), 'the key must not be in a payload');
+        }
+        const logged = JSON.stringify(rows) + JSON.stringify([...seen.map(c => c.path)]);
+        assert.ok(!logged.includes('service-role-secret-abcdef'), 'keys must not reach stored rows or request paths');
+      } finally {
+        globalThis.fetch = prevFetch;
+        globalThis.window = prevWindow;
+        for (const [k, v] of prevEnv) {
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
+        runtime.__resetRuntimeForTests();
+      }
+    }
+  );
+
+  await runTest(
+    'Shared team workspace (/api/project): the revision check is the product, and the client may not send more than the server will keep',
+    async () => {
+      const project = await loadApi('project.js');
+      const keepalive = await loadApi('keepalive.js');
+      const runtime = await loadApi('_lib/runtime.js');
+      const sp = await loadBuilt('lib/sharedProject.js');
+      runtime.__resetRuntimeForTests();
+
+      const call = async (reqInit) => {
+        const res = makeMockRes();
+        await project.default({ method: 'GET', headers: {}, query: {}, body: undefined, ...reqInit }, res);
+        return res.result();
+      };
+
+      // A deliberately fat screen: everything the shared row must NOT carry, plus one thing it must.
+      const fat = {
+        version: 1,
+        id: 'scr-1',
+        name: 'Checkout',
+        status: 'ready',
+        updatedAt: '2026-11-27T00:00:00.000Z',
+        source: 'figma-plugin',
+        width: 1440,
+        height: 900,
+        backgroundColor: '#ffffff',
+        screenshotDataUrl: 'data:image/png;base64,' + 'A'.repeat(40000),
+        screenshot: 'data:image/png;base64,' + 'B'.repeat(20000),
+        previewHtml: '<div style="x">' + 'C'.repeat(30000) + '</div>',
+        history: [{ id: 'h1', label: 'before paste', rootSnapshot: { deep: 'D'.repeat(5000) } }],
+        tokens: [{ name: '--ink', value: '#111111', category: 'color' }],
+        annotations: [{ id: 'a1', text: 'tighten this', x: 4, y: 8 }],
+        assets: [{ id: 'as1', kind: 'svg', name: 'icon', dataUrl: 'data:image/svg+xml;base64,' + 'E'.repeat(900), svg: '<svg>' + 'F'.repeat(40) + '</svg>' }],
+        root: {
+          id: 'r',
+          name: 'Frame',
+          type: 'FRAME',
+          x: 0,
+          y: 0,
+          width: 1440,
+          height: 900,
+          screenshotDataUrl: 'data:image/png;base64,' + 'G'.repeat(12000),
+          children: [
+            { id: 'l1', name: 'Text', type: 'TEXT', x: 8, y: 8, width: 200, height: 24, characters: 'Pay now' },
+            { id: 'l2', name: 'Vector', type: 'VECTOR', x: 8, y: 40, width: 24, height: 24, svg: '<svg>' + 'H'.repeat(300000) + '</svg>' }
+          ]
+        }
+      };
+
+      // --- 1. the client projection and the server projection are the same contract -----------------
+      const clientLean = sp.buildProjectScreen(fat);
+      const leanOut = project.__leanScreens([structuredClone(fat)]);
+      assert.equal(typeof leanOut.droppedBytes, 'number', 'the server must report what it refused to store');
+      const serverLean = leanOut.screens[0];
+      const rawSize = JSON.stringify([fat]).length;
+      const leanSize = JSON.stringify([clientLean]).length;
+      assert.ok(leanSize < rawSize * 0.6, `the projection only saved ${rawSize - leanSize} of ${rawSize} bytes — it is not stripping enough`);
+      assert.ok(leanSize > 1000, 'a projection that shrank to nothing dropped the design too');
+      // The panel quotes "kept local", so the number has to exist somewhere. The server cannot supply it —
+      // a client that strips first makes the server's counter read 0 — so it is measured here and pinned here.
+      const stats = sp.projectionStats([fat]);
+      assert.equal(stats.bytes, leanSize, 'projectionStats and buildProjectScreen disagree about what gets sent');
+      assert.equal(stats.fingerprint, sp.projectFingerprint([clientLean]), 'the dirty-check hash must be stable across projections');
+      assert.ok(stats.keptLocalBytes > 100000, `the panel would show ~0 kept local; got ${stats.keptLocalBytes}`);
+      assert.deepEqual(
+        JSON.parse(JSON.stringify(clientLean)),
+        JSON.parse(JSON.stringify(serverLean)),
+        'the client strips a different set of fields than the server keeps — the pin in sharedProject.ts has drifted from leanScreens() in api/project.js'
+      );
+      assert.equal(clientLean.screenshotDataUrl, undefined, 'raster backdrops must never travel');
+      assert.equal(clientLean.screenshot, undefined, 'the compact screenshot field must never travel');
+      assert.equal(clientLean.previewHtml, undefined, 'rendered HTML is a per-browser artifact');
+      assert.equal(clientLean.history, undefined, 'a browser\u2019s own change log must never travel');
+      assert.equal(clientLean.assets[0].dataUrl, undefined, 'embedded asset bytes must never travel');
+      assert.equal(clientLean.root.children[0].characters, 'Pay now', 'real content must survive the projection');
+      assert.ok(clientLean.root.children[1].svg.length <= 200 * 1024, 'an oversized vector is truncated, not dropped');
+      // Re-projecting what the server would store must be a no-op — that is what keeps autosave quiet.
+      assert.equal(
+        sp.projectFingerprint([sp.buildProjectScreen(clientLean)]),
+        sp.projectFingerprint([clientLean]),
+        'the projection is not idempotent: a join would schedule a pointless push'
+      );
+
+      // --- 2. create: the response carries the edit token once, and says whether it will survive ------
+      const created = await call({ method: 'POST', body: { name: 'Checkout flow', screens: [fat], author: 'Ankush' } });
+      assert.equal(created.statusCode, 201);
+      const { id, token, rev, bytes, strippedBytes, durable, backend } = created.body;
+      assert.match(String(id), /^[A-Za-z0-9_-]{8,20}$/, 'the id is a read capability, so it has to be unguessable');
+      assert.ok(token && String(token).length >= 16, 'an edit token is handed out exactly once');
+      assert.equal(rev, 1);
+      assert.equal(durable, false, 'no store is configured in CI, and the client must be told that');
+      assert.equal(backend, 'memory');
+      assert.ok(bytes > 0 && bytes < leanSize + 2000, `the stored row must be the lean shape plus server bookkeeping, got ${bytes}`);
+      assert.ok(strippedBytes > 100000, `the strip should have dropped the oversized vector and all raster, got ${strippedBytes}`);
+
+      // --- 3. read is open, write is not -------------------------------------------------------------
+      const read = await call({ method: 'GET', query: { id } });
+      assert.equal(read.statusCode, 200);
+      assert.equal(read.body.screens.length, 1);
+      assert.equal(read.body.screens[0].source, 'shared-project', 'provenance must not claim the plugin just wrote this');
+      assert.equal(read.body.screens[0].screenshotDataUrl, undefined);
+      assert.equal(read.body.screens[0].history, undefined);
+      assert.ok(!('token' in read.body), 'a read must never echo the edit token back');
+
+      const meta = await call({ method: 'GET', query: { id, meta: '1' } });
+      assert.equal(meta.statusCode, 200);
+      assert.equal(meta.body.rev, 1);
+      assert.equal(meta.body.screens, 1, 'meta reports a count, not the payload');
+      assert.ok(!meta.body.screens?.length || typeof meta.body.screens === 'number');
+      assert.ok(JSON.stringify(meta.body).length < 600, `a poll has to be cheap, got ${JSON.stringify(meta.body).length} bytes`);
+
+      const noToken = await call({ method: 'POST', body: { id, rev: 1, screens: [clientLean], author: 'Mira' } });
+      assert.equal(noToken.statusCode, 403, 'a link id alone must never be enough to overwrite a workspace');
+      const wrongToken = await call({ method: 'POST', body: { id, token: 'x'.repeat(24), rev: 1, screens: [clientLean] } });
+      assert.equal(wrongToken.statusCode, 403);
+
+      // --- 4. the revision check: the whole point of the feature ------------------------------------
+      const stale = await call({ method: 'POST', body: { id, token, rev: 99, screens: [clientLean], author: 'Mira' } });
+      assert.equal(stale.statusCode, 409, 'a write based on a revision the server does not have is refused');
+      assert.equal(stale.body.rev, 1);
+      assert.equal(stale.body.localRev, 99);
+      assert.equal(stale.body.atomic, false, 'on the in-memory fallback a read-check-write is NOT atomic, and the client is told so');
+      const fresh = await call({ method: 'POST', body: { id, token, rev: 1, screens: [clientLean], author: 'Mira' } });
+      assert.equal(fresh.statusCode, 200);
+      assert.equal(fresh.body.rev, 2);
+      const reuse = await call({ method: 'POST', body: { id, token, rev: 1, screens: [clientLean], author: 'Mira' } });
+      assert.equal(reuse.statusCode, 409, 'a replayed revision must not double-apply');
+
+      // --- 5. presence must not touch the revision ---------------------------------------------------
+      const ping = await call({ method: 'POST', body: { action: 'ping', id, viewerId: 'v-1', viewerName: 'Ankush' } });
+      assert.equal(ping.statusCode, 200);
+      assert.equal(ping.body.viewers.length, 1);
+      assert.equal(ping.body.viewers[0].name, 'Ankush');
+      const afterPing = await call({ method: 'GET', query: { id, meta: '1' } });
+      assert.equal(afterPing.body.rev, 2, 'a "who is here" ping must never schedule anyone\u2019s rebase');
+
+      // --- 6. size caps are enforced, not advertised --------------------------------------------------
+      const tiny = {
+        ...clientLean,
+        root: { id: 'r', name: 'Frame', type: 'FRAME', x: 0, y: 0, width: 10, height: 10 }
+      };
+      const tooMany = await call({
+        method: 'POST',
+        body: { id, token, rev: 2, screens: Array.from({ length: 40 }, (_, k) => ({ ...tiny, id: `s${k}`, name: `S${k}` })) }
+      });
+      assert.equal(tooMany.statusCode, 200, 'over-cap screens are truncated rather than rejected, so a big paste still saves');
+      assert.equal(tooMany.body.screens, project.__limits.MAX_SCREENS);
+      const huge = await call({
+        method: 'POST',
+        body: { id, token, rev: tooMany.body.rev, screens: [{ ...tiny, junk: 'Z'.repeat(project.__limits.MAX_PROJECT_BYTES) }] }
+      });
+      assert.equal(huge.statusCode, 413, 'a payload over the row budget must be refused before it is written');
+
+      // --- 7. delete is owner-only, and it is really gone ---------------------------------------------
+      const badDelete = await call({ method: 'DELETE', query: { id } });
+      assert.equal(badDelete.statusCode, 403);
+      const gone = await call({ method: 'DELETE', query: { id, token } });
+      assert.equal(gone.statusCode, 200);
+      assert.equal(gone.body.deleted, true);
+      const after = await call({ method: 'GET', query: { id } });
+      assert.equal(after.statusCode, 404, 'the row must actually be gone, not flagged');
+      const badId = await call({ method: 'GET', query: { id: 'nope!!' } });
+      assert.equal(badId.statusCode, 400, 'a malformed id is a client error, not a lookup');
+
+      // --- 8. the keepalive route keeps the free tier awake and sweeps expired rows --------------------
+      const beat = makeMockRes();
+      await keepalive.default({ method: 'GET', headers: {}, query: {} }, beat);
+      const beatOut = beat.result();
+      assert.equal(beatOut.statusCode, 200);
+      assert.equal(beatOut.body.ok, true);
+      assert.equal(beatOut.body.backend, 'memory');
+      assert.equal(typeof beatOut.body.sweptExpiredRows, 'number');
+      const beatOff = makeMockRes();
+      await keepalive.default({ method: 'POST', headers: {}, query: {} }, beatOff);
+      assert.equal(beatOff.result().statusCode, 405, 'the cron ping is a GET; nothing else is exposed');
+
+      // --- 9. the panel, rendered: what it promises has to be backed by what it knows -------------------
+      const prevWindow = globalThis.window;
+      globalThis.window = {
+        location: { origin: 'https://studio.test', href: 'https://studio.test/', hash: '' },
+        addEventListener() {},
+        removeEventListener() {}
+      };
+      try {
+        const noop = () => {};
+        const base = {
+          enabled: true, id: 'Ab3-9xQz_1K', name: 'Checkout flow', rev: 7, durable: true, backend: 'supabase',
+          degraded: false, editable: true, saving: false, dirty: false, conflict: false, conflictServerRev: 0,
+          atomic: true, viewers: [{ id: 'v1', name: 'Ankush', lastSeenAt: 1 }, { id: 'v2', name: 'Mira', lastSeenAt: 2 }],
+          lastSeen: Date.now() - 60000, lastSyncedAt: Date.now() - 3000, bytes: 1040, strippedBytes: 400790,
+          screens: 2, error: null
+        };
+        const shared = { editToken: 'tok-abcdefghijklmnop', author: 'Ankush', screenCount: 3, onClose: noop, onCreate: noop, onJoin: noop, onPushNow: noop, onPullNow: noop, onResolve: noop, onDisable: noop, onDelete: noop, onNotify: noop };
+        const render = over => renderToStaticMarkup(React.createElement(TeamWorkspacePanel, { ...shared, ...over }));
+        const strip = html => html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+
+        const on = render({ state: base });
+        assert.ok(on.includes('?p=Ab3-9xQz_1K') && on.includes('#k=tok-abcdefghijklmnop'), 'the edit link must carry both halves');
+        assert.ok(strip(on).includes('Ankush \u00b7 Mira'), 'presence has to name the people, not a count');
+        assert.ok(strip(on).includes('In sync') && strip(on).includes('rev 7'));
+
+        const conflicted = render({ state: { ...base, conflict: true, conflictServerRev: 9, dirty: true, atomic: false } });
+        const conflictedText = strip(conflicted);
+        assert.ok(conflictedText.includes('rev 9'), 'the conflict card must name the server revision');
+        assert.ok(conflictedText.includes('Load their version') && conflictedText.includes('Keep mine and save'));
+        assert.ok(conflictedText.includes('cannot arbitrate two saves in one step'), 'atomic:false is a promise about safety; it must be shown, not swallowed');
+        assert.ok(conflictedText.includes('Pushing is paused'));
+
+        const viewer = render({ state: { ...base, editable: false }, editToken: '' });
+        assert.ok(!viewer.includes('#k='), 'a device without the token must never be shown a link it cannot use');
+        assert.ok(!viewer.includes('delete for everyone'), 'a viewer must not be offered deletion');
+
+        const off = render({ state: { ...base, enabled: false, durable: false } });
+        assert.ok(strip(off).includes('no durable store'), 'sharing must not be offered as durable when it is not');
+        assert.ok(off.includes('open a teammate'), 'a link that arrived as text has to be openable');
+
+        const busy = render({ state: { ...base, saving: true, error: 'Could not reach the workspace \u2014 503' } });
+        assert.ok(strip(busy).includes('Saving\u2026') && strip(busy).includes('503'), 'a pending save and its error must both stay visible');
+      } finally {
+        if (prevWindow === undefined) delete globalThis.window;
+        else globalThis.window = prevWindow;
+      }
+    }
+  );
+
+  await runTest(
+    'Reload lands where you left off, the sample never paints as yours, and one paste gate covers every shape the decoder reads',
+    async () => {
+      const boot = await loadBuilt('lib/boot.js');
+      const tf = await loadBuilt('lib/transfer.js');
+      const ho = await loadBuilt('lib/handoff.js');
+
+      // A storage key name is read out of the source rather than retyped here, because a fixture that
+      // seeds a name the app never looks up turns every scenario into a first run — and "no flash of the
+      // sample" then passes for the wrong reason entirely.
+      const storageSource = fs.readFileSync(path.join(WEB_DIR, 'src/lib/storage.ts'), 'utf8');
+      const bootKeyOf = name => {
+        const match = storageSource.match(new RegExp(`const ${name} = '([^']+)'`));
+        if (!match) throw new Error(`${name} not found in src/lib/storage.ts — did it get renamed?`);
+        return match[1];
+      };
+
+      // --- 1. the first-paint decision is made from what is stored, not from luck ----------------------
+      const home = { pathname: '/', search: {}, hash: {}, hint: null };
+      assert.deepEqual(boot.decideBoot(home), { view: 'home', screenId: null, veil: false, why: 'empty' }, 'a first run shows the sample design and must not hide it behind a veil');
+
+      const session = boot.decideBoot({
+        ...home,
+        hint: { view: 'editor', screenId: 'scr-7', savedCount: 2 }
+      });
+      assert.equal(session.view, 'editor', 'a reload of a session that was inside a screen must not dump the user on the dashboard');
+      assert.equal(session.screenId, 'scr-7', 'and it must open the screen they were in, not screens[0]');
+      assert.equal(session.veil, true, 'the canvas has to wait for IndexedDB rather than paint the sample');
+
+      assert.deepEqual(
+        boot.decideBoot({ ...home, hint: { view: 'editor', screenId: 'scr-7', savedCount: 0 } }),
+        { view: 'home', screenId: null, veil: false, why: 'empty' },
+        'a hint about a screen that is no longer persisted must be ignored, not opened into an empty editor'
+      );
+      const onHome = boot.decideBoot({ ...home, hint: { view: 'home', screenId: 'scr-7', savedCount: 3 } });
+      assert.deepEqual({ view: onHome.view, veil: onHome.veil, why: onHome.why }, { view: 'home', veil: true, why: 'session' }, 'the dashboard also has to wait: its card grid is where the sample flashed');
+      assert.equal(onHome.screenId, null, 'the dashboard owns no screen');
+
+      // Link entries are requests to open a design, so they win over any stale session hint.
+      for (const input of [
+        { pathname: '/inspect', search: {}, hash: {} },
+        { pathname: '/', search: { from: 'figma' }, hash: {} },
+        { pathname: '/', search: { s: 'abc123' }, hash: { k: 'key' } },
+        { pathname: '/', search: {}, hash: { b: 'bundle' } },
+        { pathname: '/s/abc123XY', search: {}, hash: {} },
+        { pathname: '/', search: { p: 'Ab3-9xQz_1K' }, hash: { k: 'tok-abcdefghijklmnop' } }
+      ]) {
+        const d = boot.decideBoot({ ...input, hint: { view: 'home', screenId: 'old', savedCount: 9 } });
+        assert.equal(d.view, 'editor', `incoming work at ${input.pathname}${JSON.stringify(input.search)} must open the editor`);
+        assert.equal(d.veil, true);
+        assert.equal(d.screenId, null, 'the arriving payload owns the screen choice');
+        assert.equal(d.why, 'url');
+      }
+      assert.equal(boot.decideBoot({ pathname: '/', search: { utm_source: 'x' }, hash: { ref: 'y' }, hint: null }).view, 'home', 'unrelated query params are not an incoming transfer');
+
+      const parsed = boot.bootInputFromUrl('https://studio.test/?p=Ab3-9xQz_1K#k=tok-1', null);
+      assert.deepEqual({ p: parsed.search.p, k: parsed.hash.k, path: parsed.pathname }, { p: 'Ab3-9xQz_1K', k: 'tok-1', path: '/' }, 'the fragment half has to be parsed for the boot decision too');
+
+      // --- 2. a late read folds into live state instead of replacing it ---------------------------------
+      const pasted = { id: 'scr-new', updatedAt: '2026-12-02T10:00:00.000Z', name: 'Pasted' };
+      const storedOlder = { id: 'scr-7', updatedAt: '2026-12-01T10:00:00.000Z', name: 'stored copy' };
+      const liveNewer = { id: 'scr-7', updatedAt: '2026-12-02T09:00:00.000Z', name: 'edited this session' };
+      const merged = boot.mergeHydration([liveNewer, pasted], [storedOlder]);
+      assert.deepEqual(merged.map(m => m.id), ['scr-new', 'scr-7'], 'a screen the read never saw comes first, and the rest keep stored order');
+      assert.equal(merged[1].name, 'edited this session', 'the read must not roll back an edit made while it was in flight');
+      assert.equal(boot.mergeHydration([{ id: 'a', updatedAt: '2026-01-01T00:00:00.000Z' }], [{ id: 'a', updatedAt: '2026-01-01T00:00:00.000Z' }])[0].name, undefined, 'a tie goes to the incoming copy so a deliberate reload actually reloads');
+      assert.equal(boot.mergeHydration([{ id: 'a' }], []).length, 1, 'an empty read must be able to erase local work');
+      assert.equal(boot.mergeHydration([], [{ id: 'a' }])[0].id, 'a');
+      assert.equal(boot.mergeHydration([{ id: 'a', updatedAt: 'garbage' }], [{ id: 'a', updatedAt: '2026-01-01T00:00:00.000Z' }])[0].updatedAt, 'garbage', 'an unreadable live stamp must not justify overwriting what is on screen');
+      assert.equal(boot.mergeHydration([{ id: 'a', updatedAt: '2026-01-01T00:00:00.000Z' }], [{ id: 'a', updatedAt: 'nonsense' }])[0].updatedAt, '2026-01-01T00:00:00.000Z', 'and neither may a missing stamp on the stored copy');
+      const liveIn = [{ id: 'a' }];
+      boot.mergeHydration(liveIn, [{ id: 'a' }, { id: 'b' }]);
+      assert.deepEqual(liveIn, [{ id: 'a' }], 'mergeHydration must not mutate its inputs');
+
+      // --- 3. the paste gate and the decoder agree ------------------------------------------------------
+      const single = JSON.stringify({ ...screen, source: 'file' });
+      const packed = await tf.encodeClipboardBundle(screen);
+      for (const [label, text] of [
+        ['devready clipboard code', packed],
+        ['bare bundle json', single],
+        ['array of bundles', JSON.stringify([screen, screen])],
+        ['devready pack', JSON.stringify({ kind: 'devready-pack', screens: [screen] })],
+        ['share link', 'https://studio.test/?s=abc123#k=deadbeef'],
+        ['portable link', 'https://studio.test/#b=abcdef']
+      ]) {
+        assert.equal(tf.isPasteable(text), true, `${label} must reach the decoder instead of being dropped on the floor`);
+        if (!/^https/.test(text)) {
+          const decoded = await tf.decodeClipboardOrJsonMany(text);
+          assert.ok(Array.isArray(decoded) && decoded.length >= 1, `${label} should decode`);
+        }
+      }
+      for (const junk of ['', '   ', 'hello world', 'https://example.com/blog/post', 'https://vercel.com/pricing', '{ not json']) {
+        // Malformed JSON is the one case that must still answer: it looks like a bundle and failed to parse,
+        // and silence there is how "I pasted my .devready.json and nothing happened" gets reported forever.
+        if (junk === '{ not json') continue;
+        assert.equal(tf.isPasteable(junk), false, `junk like "${junk}" must stay silent, not nag on every copy`);
+      }
+      assert.equal(tf.isDevReadyLink('https://studio.test/?utm_source=slack'), false, 'a link to the app without a share id is not a transfer');
+      assert.equal(tf.isDevReadyLink('https://studio.test/blog'), false);
+      for (const link of [
+        'https://studio.test/?s=abc123#k=key',
+        'https://studio.test/s/abc123XY',
+        'https://studio.test/?p=Ab3-9xQz_1K#k=tok',
+        'https://studio.test/#b=abcdef',
+        'https://www.figma.com/design/xyz/Pay?node-id=1-2'
+      ]) {
+        assert.equal(tf.isDevReadyLink(link), true, `${link} is a link this app can act on`);
+        assert.equal(tf.isPasteable(link), true);
+      }
+      // A workspace link is a join request; a malformed one must answer null rather than throw on paste.
+      assert.equal(tf.workspaceJoinIdFromLink('https://studio.test/?p=Ab3-9xQz_1K#k=tok'), 'Ab3-9xQz_1K');
+      assert.equal(tf.workspaceJoinIdFromLink('https://studio.test/?s=abc123#k=key'), null);
+      assert.equal(tf.workspaceJoinIdFromLink('http://['), null, 'an unparseable URL must be null, not an exception inside the paste handler');
+      assert.equal(tf.workspaceJoinIdFromLink('not a url'), null);
+
+      // --- 4. a paste that cannot land says what it found, per shape ------------------------------------
+      assert.match(ho.pasteFailureNote(''), /Nothing on the clipboard/);
+      assert.match(ho.pasteFailureNote('DEVREADY1:abc'), /incomplete/);
+      assert.match(ho.pasteFailureNote('https://www.figma.com/design/xyz/Pay?node-id=1-2'), /Figma link|Import from Figma/i);
+      assert.match(ho.pasteFailureNote('https://studio.test/?s=abc123'), /key|expire/i);
+      assert.match(ho.pasteFailureNote('https://studio.test/blog'), /share link/i);
+      assert.match(ho.pasteFailureNote('[1,2,3]'), /array/i);
+      assert.match(ho.pasteFailureNote('some other text'), /Copy for Web/i);
+
+      // --- 5. the synchronous mirror storage.ts writes for the next first paint ------------------------
+      const store = new Map();
+      const prevLocalStorage = globalThis.localStorage;
+      const prevIndexedDB = globalThis.indexedDB;
+      globalThis.localStorage = {
+        getItem: k => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => store.set(k, String(v)),
+        removeItem: k => store.delete(k)
+      };
+      delete globalThis.indexedDB; // forces the localStorage fallback path in storage.ts
+      try {
+        const st = await loadBuilt('lib/storage.js');
+        assert.equal(st.loadBootHint(), null, 'a clean browser has no session to restore');
+        assert.equal(st.loadSavedIds().length, 0);
+        st.saveBootHint('editor', 'scr-7');
+        assert.equal(st.loadBootHint(), null, 'with nothing persisted the hint must not promise a screen');
+
+        await st.saveScreen({ ...screen, id: 'scr-7', source: 'figma-plugin' });
+        assert.deepEqual(st.loadSavedIds(), ['scr-7'], 'a save records the id synchronously');
+        st.saveBootHint('editor', 'scr-7');
+        assert.deepEqual(st.loadBootHint(), { view: 'editor', screenId: 'scr-7', savedCount: 1 });
+        assert.equal(boot.decideBoot({ ...home, hint: st.loadBootHint() }).screenId, 'scr-7', 'the mirror has to be enough for decideBoot on its own');
+
+        await st.saveScreen({ ...screen, id: 'scr-8', source: 'figma-plugin' });
+        assert.equal(st.loadSavedIds().length, 2);
+        await st.deleteScreen('scr-7');
+        assert.deepEqual(st.loadSavedIds(), ['scr-8'], 'a delete removes it from the mirror, so the next boot cannot ask for a dead screen');
+        await st.deleteScreen('scr-8');
+        st.saveBootHint('editor', 'scr-8');
+        assert.equal(st.loadBootHint(), null, 'deleting everything clears the promise, and the first-run sample shows again');
+
+        // A read of the store rewrites the mirror, so a browser that lost data corrects itself on next boot.
+        await st.saveScreen({ ...screen, id: 'scr-9', source: 'figma-plugin' });
+        // The fixture seeds the mirror by its real name, read from the source. Duplicating a key literal
+        // in a test is its own failure mode: the seed lands somewhere the app never looks, every scenario
+        // then reads as a first run, and "it forgot my session" passes while proving nothing.
+        store.set(bootKeyOf('SAVED_IDS_KEY'), JSON.stringify(['ghost-1', 'ghost-2', 'scr-9']));
+        await st.loadSavedScreens();
+        assert.deepEqual(st.loadSavedIds(), ['scr-9'], 'the mirror is refreshed from the store, not trusted blindly');
+
+        // Upgrading into this build: screens are persisted but no hint was ever written. The one boot that
+        // has nothing to restore still has to hide the sample, so the hint reads as a veiled dashboard.
+        st.saveBootHint('editor', 'scr-9');
+        store.delete(bootKeyOf('BOOT_KEY'));
+        assert.deepEqual(
+          st.loadBootHint(),
+          { view: 'home', screenId: '', savedCount: 1 },
+          'persisted work with no hint should still veil, on the dashboard, for exactly one boot'
+        );
+        assert.equal(boot.decideBoot({ ...home, hint: st.loadBootHint() }).veil, true, 'the upgrade boot must not paint the sample');
+        store.set(bootKeyOf('SAVED_IDS_KEY'), '[]');
+        assert.equal(st.loadBootHint(), null, 'and with nothing persisted, a first run shows the sample with no veil');
+        // --- 6. the wiring, pinned structurally ----------------------------------------------------
+        // These read App.tsx because the defect was never the helper — it was the call site choosing
+        // `setScreens(merged)` over folding the read into live state. A unit test of mergeHydration cannot
+        // catch a boot effect that stops calling it, so the suite checks the call site directly.
+        const appSrc = fs.readFileSync(path.join(WEB_DIR, 'src/App.tsx'), 'utf8');
+        assert.match(appSrc, /setScreens\(prev => mergeHydration\(prev, merged\)\)/, 'the IndexedDB restore must fold into live state, not replace it');
+        assert.ok(!/setScreens\(merged\)/.test(appSrc), 'a wholesale setScreens(merged) in the boot path is the paste-eating bug coming back');
+        assert.match(appSrc, /isPasteable\(text\)/, 'the paste gate must stay the shared predicate, not a local startsWith list');
+        assert.ok(!/startsWith\('DEVREADY1:'\)/.test(appSrc), 'the paste handler must not re-invent which clipboard shapes it accepts');
+        assert.match(appSrc, /hydrating \|\| team\.state\.attaching \? \(/, 'the veil has to cover both the store read and a workspace join');
+        assert.match(appSrc, /saveBootHint\(activeView, activeScreenId\)/, 'the session mirror must be written from the view state, or the next reload guesses');
+        assert.match(
+          appSrc,
+          /if \(handoff && !transferLandedRef\.current\) \{[\s\S]{0,140}setHandoffPrompt\('waiting'\)/,
+          'a link from the plugin has to ask for the paste, or the sample design is what greets the user'
+        );
+        // Two halves, and the browser E2E is what proved they are different bugs. (1) The *decision* to
+        // retire must come from who called — a store read that happens to return the saved sample is not the
+        // user's handoff — not from the payload's `source`, because a real paste can carry any source and a
+        // hydration can carry a real one. (2) The retirement must land in the same render as the work itself:
+        // it used to sit after `await Promise.all(toPersist.map(saveScreen))`, so for one frame the card was
+        // gone (`hasUserWork`) and the pill was up (`handoffPrompt` still 'waiting') — which is the "paste
+        // button is stuck" the E2E names out loud: "the pill must not outlive the transfer".
+        const hydrateCall = appSrc.match(/upsertScreens\(\s*loadedList,\s*announceMsg,\s*\{\s*retirePrompt:\s*Boolean\(incomingShareId\)\s*\}\s*\)/);
+        assert.ok(
+          hydrateCall,
+          'the boot hydration has to opt out of retiring the prompt, or loading the saved sample silences the ask for a paste'
+        );
+        const retireAt = appSrc.indexOf('setHandoffPrompt(\'off\');');
+        const writeAt = appSrc.indexOf('await Promise.all(toPersist.map(item => saveScreen(item)))');
+        assert.ok(retireAt > -1 && writeAt > -1, 'both the retirement and the persistence write should still exist');
+        assert.ok(retireAt < writeAt, 'the prompt must be retired before the store write, not after it — the gap between them is a visible, stuck pill');
+        assert.ok(
+          /if \(opts\.retirePrompt !== false\) \{\s*\n\s*transferLandedRef\.current = true;\s*\n\s*setHandoffPrompt\('off'\);/.test(appSrc),
+          'the retirement must stay gated on the caller, in one place, ahead of every await in upsertScreens'
+        );
+        const hookSrc = fs.readFileSync(path.join(WEB_DIR, 'src/lib/useTeamWorkspace.ts'), 'utf8');
+        assert.match(hookSrc, /mergeHydration\(screensRef\.current, mergeRemoteScreens\(/, 'a workspace join must not wipe a paste that landed mid-read either');
+        // --- 7. no storage key may contain anything but ASCII ---------------------------------------
+        // A smart quote or ellipsis that survives into a localStorage key is invisible in review and fatal
+        // at runtime: the write succeeds under one name, the read asks for another, and the app looks
+        // amnesiac rather than typo'd. Cheap to pin, and it pins every key in the folder at once.
+        for (const file of fs.readdirSync(path.join(WEB_DIR, 'src/lib')).filter(f => /\.ts$/.test(f))) {
+          const src = fs.readFileSync(path.join(WEB_DIR, 'src/lib', file), 'utf8');
+          for (const [, name, value] of src.matchAll(/const ([A-Z][A-Z0-9_]*_KEY) = '([^']*)'/g)) {
+            assert.ok(
+              /^[ -~]+$/.test(value),
+              `${file}: ${name} = '${value}' contains a non-ASCII character, so nothing will ever read it back`
+            );
+            assert.match(value, /^devready[:a-z0-9_-]+$/, `${file}: ${name} should live under the devready namespace, with only key-safe characters`);
+          }
+        }
+      } finally {
+        if (prevLocalStorage === undefined) delete globalThis.localStorage;
+        else globalThis.localStorage = prevLocalStorage;
+        if (prevIndexedDB === undefined) delete globalThis.indexedDB;
+        else globalThis.indexedDB = prevIndexedDB;
+      }
     }
   );
 

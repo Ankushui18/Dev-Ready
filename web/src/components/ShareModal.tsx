@@ -12,7 +12,9 @@ import {
   Loader2,
   Lock,
   Package,
+  Share2,
   Trash2,
+  Users,
   X
 } from 'lucide-react';
 import type { DevReadyBundle } from '../types';
@@ -22,6 +24,7 @@ import {
   fetchShareLinkAudit,
   getSavedShareLinks,
   revokeCloudShareLink,
+  shareLinkAdvice,
   type SavedShareLink,
   type ShareLinkAuditSummary
 } from '../lib/transfer';
@@ -34,14 +37,20 @@ interface ShareModalProps {
   bundle: DevReadyBundle;
   onClose: () => void;
   onNotify: (msg: string) => void;
+  /**
+   * The other half of sharing. A handoff link is a frozen snapshot for one reviewer; a team workspace is a
+   * live row several people can keep editing. Users pick wrong here constantly, so both are offered side by side.
+   */
+  onOpenTeamWorkspace?: () => void;
 }
 
-export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotify }) => {
+export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotify, onOpenTeamWorkspace }) => {
   const modalRef = useRef<HTMLDivElement>(null);
   useFocusTrap(modalRef, onClose);
   const [shareUrl, setShareUrl] = useState<string | null>(null);
   const [meta, setMeta] = useState<{
     backend: string;
+    durable?: boolean;
     ttlDays: number;
     encrypted: boolean;
     strippedScreenshot?: boolean;
@@ -72,6 +81,39 @@ export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotif
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
+  const linkInputRef = useRef<HTMLInputElement>(null);
+
+  /**
+   * Copy, and tell the caller whether the clipboard actually took it. Every other copy in this modal is a
+   * convenience; this one is the delivery, and a silent `writeText(x).catch(() => {})` next to a "Copied"
+   * toast is exactly how "share to Slack" ends with nothing in the message box: the browser refused the
+   * write (permission, focus, a document that is not focused because the modal owns it), the toast lied,
+   * and ⌘V pasted whatever was there before. The fallback selects the text instead, so ⌘C still works.
+   */
+  const copyText = async (text: string): Promise<boolean> => {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      /* the selection fallback below is the answer */
+    }
+    try {
+      const scratch = document.createElement('textarea');
+      scratch.value = text;
+      scratch.setAttribute('readonly', '');
+      scratch.style.position = 'fixed';
+      scratch.style.top = '-1000px';
+      scratch.style.opacity = '0';
+      document.body.appendChild(scratch);
+      scratch.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(scratch);
+      return ok;
+    } catch {
+      return false;
+    }
+  };
+
   const handleCreateLink = async () => {
     setLoading(true);
     setError(null);
@@ -84,15 +126,30 @@ export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotif
       setShareUrl(res.url);
       setMeta({
         backend: res.backend,
+        durable: res.durable,
         ttlDays: res.ttlDays,
         encrypted: res.encrypted,
         strippedScreenshot: res.strippedScreenshot
       });
       setActiveLinks(getSavedShareLinks(bundle.id));
-      await navigator.clipboard.writeText(res.url).catch(() => {});
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-      onNotify(res.backend === 'hash' ? 'Share link copied to clipboard' : 'Encrypted link copied to clipboard');
+      const advice = shareLinkAdvice(res.url, {
+        durable: res.durable,
+        backend: res.backend,
+        strippedScreenshot: res.strippedScreenshot
+      });
+      if (await copyText(res.url)) {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1800);
+        onNotify(
+          res.backend === 'hash'
+            ? `Self-contained link copied · ${advice.chars.toLocaleString('en-US')} characters — paste it into a browser, not a chat window`
+            : 'Encrypted link copied to clipboard'
+        );
+      } else {
+        linkInputRef.current?.focus();
+        linkInputRef.current?.select();
+        onNotify(`Clipboard blocked — the link is selected, press ${fmtMod('C')}`);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to create share link');
     } finally {
@@ -180,7 +237,10 @@ export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotif
     try {
       const encoded = await encodeClipboardBundle(bundle);
       await navigator.clipboard.writeText(encoded);
-      onNotify('Copied clipboard bundle');
+      // A code this long is pasted into a chat window, so say how long it is and what it left out —
+      // the raster backdrop is the one thing that turns a 6 KB code into a 400 KB one.
+      const size = `${Math.max(1, Math.round(encoded.length / 1024))} KB`;
+      onNotify(bundle.screenshotDataUrl ? `Copied ${size} code · PNG backdrop stays in .devready.json` : `Copied ${size} code`);
     } catch {
       setError('Could not access clipboard — export .devready.json instead.');
     }
@@ -216,8 +276,8 @@ export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotif
               <div className="fig-access-sub">
                 {meta?.backend === 'hash'
                   ? 'Permanent portable link · Full inspection & codegen · No login needed'
-                  : meta?.backend === 'upstash'
-                    ? `Can inspect & copy code · ${meta.ttlDays}d · E2E encrypted`
+                  : meta?.backend === 'upstash' || meta?.backend === 'supabase' || meta?.durable
+                    ? `Can inspect & copy code · ${meta.ttlDays}d · E2E encrypted · survives restarts`
                     : 'Opens full interactive inspection, redlines & codegen in any browser'}
               </div>
             </div>
@@ -274,6 +334,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotif
             <>
               <div className="fig-input-row">
                 <input
+                  ref={linkInputRef}
                   type="text"
                   readOnly
                   value={shareUrl}
@@ -283,13 +344,14 @@ export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotif
                 <button
                   className="fig-btn-primary"
                   onClick={async () => {
-                    try {
-                      await navigator.clipboard.writeText(shareUrl);
+                    if (await copyText(shareUrl)) {
                       setCopied(true);
                       setTimeout(() => setCopied(false), 1600);
                       onNotify('Link copied');
-                    } catch {
-                      onNotify('Clipboard blocked — select link & press Copy');
+                    } else {
+                      linkInputRef.current?.focus();
+                      linkInputRef.current?.select();
+                      onNotify(`Clipboard blocked — the link is selected, press ${fmtMod('C')}`);
                     }
                   }}
                 >
@@ -297,13 +359,48 @@ export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotif
                   <span>{copied ? 'Copied' : 'Copy'}</span>
                 </button>
               </div>
-              <p className="fig-hint-line" style={{ marginTop: 8 }}>
-                {meta?.backend === 'hash'
-                  ? meta.strippedScreenshot
-                    ? 'Vector specs, layout & code included in URL #hash (works forever). Use Interactive HTML below to include the 2× PNG screenshot.'
-                    : 'All layers, tokens & code live directly inside the URL #hash — works forever on any browser with zero server storage.'
-                  : 'Send this link to any developer — they can inspect layers, redlines & code without Figma.'}
-              </p>
+              {(() => {
+                const advice = shareLinkAdvice(shareUrl, {
+                  durable: Boolean(meta?.durable),
+                  backend: meta?.backend || 'hash',
+                  strippedScreenshot: meta?.strippedScreenshot
+                });
+                const canShare =
+                  typeof navigator !== 'undefined' &&
+                  typeof navigator.share === 'function' &&
+                  (!navigator.canShare || navigator.canShare({ url: shareUrl, title: bundle.name }));
+                return (
+                  <>
+                    <p className={`fig-hint-line${advice.tooLongForChat ? ' share-too-long' : ''}`} style={{ marginTop: 8 }}>
+                      {advice.note}
+                    </p>
+                    <div className="share-alt-row">
+                      {canShare && (
+                        <button
+                          type="button"
+                          className="fig-btn-clipboard"
+                          title="Hand the link to your system's share sheet, so no chat client has to paste it"
+                          onClick={() => {
+                            navigator
+                              .share({ title: 'DevReady', text: bundle.name, url: shareUrl })
+                              .then(() => onNotify('Shared'))
+                              .catch(() => {
+                                /* dismissed — not an error worth a toast */
+                              });
+                          }}
+                        >
+                          <Share2 size={12} />
+                          <span>Share…</span>
+                        </button>
+                      )}
+                      <button type="button" className="fig-btn-clipboard" onClick={handleExportJson}>
+                        <Download size={12} />
+                        <span>Send the .devready.json file instead</span>
+                      </button>
+                    </div>
+                  </>
+                );
+              })()}
             </>
           )}
 
@@ -349,7 +446,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotif
                       type="button"
                       className="quiet-icon-btn"
                       onClick={() => {
-                        navigator.clipboard.writeText(item.url).catch(() => {});
+                        copyText(item.url).then(ok => onNotify(ok ? 'Link copied' : `Clipboard blocked — copy the link from the row, or press ${fmtMod('C')}`));
                         onNotify('Link copied');
                       }}
                       title="Copy link"
@@ -417,8 +514,8 @@ export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotif
           <button className="fig-menu-row" onClick={handleCopyClipboardBundle}>
             <Copy size={14} className="fig-menu-ic" />
             <div className="fig-menu-text">
-              <span className="fig-menu-title">Copy clipboard bundle</span>
-              <span className="fig-menu-sub">Paste directly with {fmtMod('V')} in another browser</span>
+              <span className="fig-menu-title">Copy share code</span>
+              <span className="fig-menu-sub">Layers, tokens &amp; code · paste with {fmtMod('V')} anywhere</span>
             </div>
             <Copy size={12} className="fig-menu-trail" />
           </button>
@@ -430,6 +527,16 @@ export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotif
             <Lock size={11} />
             <span>Key stays in URL #hash · Never sent to server</span>
           </span>
+          {onOpenTeamWorkspace && (
+            <button
+              className="fig-btn-ghost share-team-cta"
+              onClick={onOpenTeamWorkspace}
+              title="A link several people can keep editing — redlines, annotations and saves — instead of one frozen snapshot"
+            >
+              <Users size={11} />
+              <span>Share the whole workspace</span>
+            </button>
+          )}
           <button className="fig-btn-ghost" onClick={onClose}>
             Done
           </button>

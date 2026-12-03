@@ -35,7 +35,7 @@ DevReady is a **Figma plugin**, not a website. Pick the path that matches you:
 | **Fix the repo if files were uploaded to the wrong place** | [docs/GITHUB_SETUP.md](docs/GITHUB_SETUP.md) |
 | **Help people find this repo on Google** | [docs/SEO.md](docs/SEO.md) |
 
-> **Status: v2.0.0, local development plugin.** It is not on Figma Community yet, so you install it from GitHub (below). Everything runs inside Figma — no account, no server, no tracking.
+> **Status: v2.0.0, local development plugin.** It is not on Figma Community yet, so you install it from GitHub (below). Everything the plugin does runs inside Figma — no account, no server, no tracking. (The separate Web Studio is also server-free until you choose to share: [PRIVACY.md](PRIVACY.md) lists the four endpoints and what each one sends.)
 
 ---
 

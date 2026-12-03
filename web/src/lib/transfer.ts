@@ -99,6 +99,209 @@ export function sanitizeSvg(svg?: string): string | undefined {
   }
 }
 
+/**
+ * Repeated icon markup dominates a handoff payload: a 600-layer list that uses 14 icons 360 times
+ * carries 720 copies of those strings. `packSvgTable` keeps one copy of each distinct SVG and points
+ * the layers at it, `expandSvgTable` puts them back on import. It is only a wire-format step — a
+ * validated bundle looks exactly like it always did — so codegen, the assets tab and the preview are
+ * untouched, while the share code and the portable `#b=` link shrink by ~24% on icon-heavy screens.
+ */
+function packSvgTable(bundle: DevReadyBundle): DevReadyBundle {
+  const table: string[] = [];
+  const index = new Map<string, number>();
+  const ref = (svg: string) => {
+    const hit = index.get(svg);
+    if (hit !== undefined) return hit;
+    index.set(svg, table.length);
+    table.push(svg);
+    return table.length - 1;
+  };
+
+  // Is it worth it? An index costs about 12 bytes a node, and pulling repeated markup out of the tree
+  // and into one array also breaks the adjacency gzip was exploiting for free. So pack only when every
+  // table entry is pulled in by at least two users AND the bytes saved beat the indices by 3x; a screen
+  // of 120 one-off icons then keeps its inline markup (measured: packing that case costs ~26%).
+  const uses = new Map<string, number>();
+  const queue: Array<Record<string, unknown>> = [bundle.root as unknown as Record<string, unknown>];
+  let counted = 0;
+  let savedBytes = 0;
+  while (queue.length && counted++ < 40000) {
+    const node = queue.pop()!;
+    if (typeof node.svg === 'string' && node.svg) {
+      const hit = uses.get(node.svg);
+      if (hit === undefined) {
+        uses.set(node.svg, 1);
+        savedBytes -= node.svg.length;
+      } else {
+        uses.set(node.svg, hit + 1);
+        savedBytes += node.svg.length;
+      }
+    }
+    if (Array.isArray(node.children)) {
+      for (const kid of node.children as Array<Record<string, unknown>>) {
+        if (kid && typeof kid === 'object') queue.push(kid);
+      }
+    }
+  }
+  for (const a of (Array.isArray(bundle.assets) ? bundle.assets : []) as unknown as Array<Record<string, unknown>>) {
+    if (typeof a.svg === 'string' && a.svg) {
+      const hit = uses.get(a.svg);
+      if (hit === undefined) uses.set(a.svg, 1);
+      else {
+        uses.set(a.svg, hit + 1);
+        savedBytes += a.svg.length;
+      }
+    }
+  }
+  let totalUses = 0;
+  for (const n of uses.values()) totalUses += n;
+  if (!uses.size || totalUses < uses.size * 2 || savedBytes < 36 * totalUses) return bundle;
+
+  // Copy on the way through: the caller keeps its own tree, and a bundle in memory must not lose the
+  // markup the code panel and the canvas render from.
+  const source = bundle.root as unknown as Record<string, unknown>;
+  const root = { ...source };
+  const stack: Array<Record<string, unknown>> = [root];
+  let guard = 0;
+  while (stack.length && guard++ < 20000) {
+    const node = stack.pop()!;
+    if (typeof node.svg === 'string' && node.svg) {
+      node.svgRef = ref(node.svg);
+      delete node.svg;
+    }
+    const kids = Array.isArray(node.children) ? (node.children as Array<Record<string, unknown>>) : undefined;
+    if (kids) {
+      node.children = kids.map(k => (k && typeof k === 'object' ? { ...k } : k));
+      for (const kid of node.children as Array<Record<string, unknown>>) if (kid && typeof kid === 'object') stack.push(kid);
+    }
+  }
+  const assets = Array.isArray(bundle.assets) ? (bundle.assets as unknown as Array<Record<string, unknown>>) : [];
+  const packedAssets = assets.map(a => (typeof a.svg === 'string' && a.svg ? { ...a, svgRef: ref(a.svg), svg: undefined } : a));
+  const packed = { ...bundle, root: root as unknown as DevReadyBundle['root'], assets: packedAssets as unknown as DevReadyBundle['assets'] };
+  return table.length ? { ...packed, svgTable: table } : packed;
+}
+
+/**
+ * The inverse, run before any other validation so the SVG sanitizer still sees the markup on every
+ * layer. Copies instead of mutating: a caller may still be holding the parsed JSON.
+ */
+function expandSvgTable(obj: Record<string, unknown>): Record<string, unknown> {
+  const table = obj.svgTable;
+  if (!Array.isArray(table) || !table.length) return obj;
+  const lookup = (i: unknown) => (typeof i === 'number' && i >= 0 && i < table.length ? String(table[i]) : undefined);
+  const out: Record<string, unknown> = { ...obj };
+  delete out.svgTable;
+  const stack: Array<Record<string, unknown>> = [];
+  if (obj.root && typeof obj.root === 'object') {
+    const root = { ...(obj.root as Record<string, unknown>) };
+    out.root = root;
+    stack.push(root);
+  }
+  let guard = 0;
+  while (stack.length && guard++ < 20000) {
+    const node = stack.pop()!;
+    const kids = Array.isArray(node.children) ? (node.children as unknown[]) : undefined;
+    if (kids) {
+      const next = kids.map(k => (k && typeof k === 'object' ? { ...(k as Record<string, unknown>) } : k));
+      node.children = next;
+      for (const kid of next) if (kid && typeof kid === 'object') stack.push(kid as Record<string, unknown>);
+    }
+    if (node.svgRef !== undefined) {
+      const svg = lookup(node.svgRef);
+      delete node.svgRef;
+      if (typeof node.svg !== 'string' && svg) node.svg = svg;
+    }
+  }
+  if (Array.isArray(obj.assets)) {
+    out.assets = (obj.assets as Array<Record<string, unknown>>).map(a => {
+      if (!a || typeof a !== 'object' || a.svgRef === undefined) return a;
+      const clone = { ...a };
+      const svg = lookup(clone.svgRef);
+      delete clone.svgRef;
+      if (typeof clone.svg !== 'string' && svg) clone.svg = svg;
+      return clone;
+    });
+  }
+  return out;
+}
+
+/**
+ * Figma's node API writes a colour as `{ r, g, b, a }` with 0–1 channels. The bridge plugin and the REST
+ * importer convert to hex, but a hand-written or third-party bundle carries the object shape through
+ * untouched — and every consumer reads colours as CSS strings, so one such object was enough to take the
+ * whole workspace down (`color.toLowerCase is not a function`). Normalising at the boundary keeps the
+ * colour instead of losing it, and fixes it once for all 11 targets instead of per call site.
+ */
+export function normalizeColorField(value: unknown): string | undefined {
+  if (typeof value === 'string') return value;
+  if (!value || typeof value !== 'object') return undefined;
+  const c = value as Record<string, unknown>;
+  if (typeof c.r !== 'number' || typeof c.g !== 'number' || typeof c.b !== 'number') return undefined;
+  if (!Number.isFinite(c.r) || !Number.isFinite(c.g) || !Number.isFinite(c.b)) return undefined;
+  const byte = (v: number) => Math.max(0, Math.min(255, Math.round(v >= 0 && v <= 1 ? v * 255 : Math.round(v))));
+  const hex = (v: number) => byte(v).toString(16).padStart(2, '0');
+  const alpha = typeof c.a === 'number' && Number.isFinite(c.a) && c.a < 1 ? hex(c.a) : '';
+  return `#${hex(c.r)}${hex(c.g)}${hex(c.b)}${alpha}`.toUpperCase();
+}
+
+const COLOR_KEYS = ['color', 'backgroundColor', 'primaryColor', 'secondaryColor'];
+const COLOR_LIST_KEYS = ['fills', 'strokes', 'gradientStops', 'effects'];
+
+/** In-place, on a node this function already copied: strings pass through, channel objects become hex,
+ *  anything else that claims to be a colour is dropped rather than shipped to a `.toLowerCase()`. */
+function normalizeLayerColors(node: Record<string, unknown>): void {
+  for (const key of COLOR_KEYS) {
+    if (!(key in node) || node[key] === undefined) continue;
+    const css = normalizeColorField(node[key]);
+    if (css) node[key] = css;
+    else delete node[key];
+  }
+  for (const key of COLOR_LIST_KEYS) {
+    const list = node[key];
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (item && typeof item === 'object') normalizeLayerColors(item as Record<string, unknown>);
+    }
+  }
+}
+
+const TOKEN_CATEGORIES = ['color', 'spacing', 'radius', 'typography', 'shadow'] as const;
+
+/**
+ * A token list arrives written four different ways (plugin, REST, Tokens Studio export, by hand) and the
+ * UI reads every entry as strings. So validate it here: an entry with no usable name or value is dropped,
+ * a colour object under `value` becomes hex, and `category` can only be one the consumers switch on.
+ */
+function sanitizeTokens(raw: unknown): DevReadyBundle['tokens'] {
+  if (!Array.isArray(raw)) return [];
+  const out: DevReadyBundle['tokens'] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const src = entry as Record<string, unknown>;
+    const name = typeof src.name === 'string' && src.name.trim() ? src.name : undefined;
+    const color = normalizeColorField(src.value);
+    const value = color ?? (typeof src.value === 'number' || typeof src.value === 'boolean' ? String(src.value) : undefined);
+    if (!name || value === undefined) continue;
+    const modes: Record<string, string> = {};
+    if (src.modes && typeof src.modes === 'object') {
+      for (const [mode, modeValue] of Object.entries(src.modes as Record<string, unknown>)) {
+        const css = normalizeColorField(modeValue);
+        if (css) modes[mode] = css;
+        else if (typeof modeValue === 'number') modes[mode] = String(modeValue);
+      }
+    }
+    out.push({
+      name,
+      value,
+      category: (TOKEN_CATEGORIES as readonly string[]).includes(String(src.category))
+        ? (src.category as (typeof TOKEN_CATEGORIES)[number])
+        : 'color',
+      ...(Object.keys(modes).length ? { modes } : {})
+    });
+  }
+  return out;
+}
+
 function sanitizeLayerTree(layer: InspectLayer, depth = 0, counter = { n: 0 }): InspectLayer {
   counter.n++;
   const { children: rawChildren, svg: rawSvg, ...rest } = layer;
@@ -117,7 +320,7 @@ function sanitizeLayerTree(layer: InspectLayer, depth = 0, counter = { n: 0 }): 
       }
     }
   }
-  return {
+  const out = {
     ...rest,
     x: safeX,
     y: safeY,
@@ -126,6 +329,8 @@ function sanitizeLayerTree(layer: InspectLayer, depth = 0, counter = { n: 0 }): 
     ...(nextSvg !== undefined ? { svg: nextSvg } : {}),
     ...(nextChildren !== undefined ? { children: nextChildren } : {})
   };
+  normalizeLayerColors(out as unknown as Record<string, unknown>);
+  return out;
 }
 
 function sanitizeCodeConnect(raw: unknown): DevReadyBundle['codeConnect'] {
@@ -180,7 +385,7 @@ async function gzipDecompress(input: Uint8Array): Promise<Uint8Array> {
 
 export function validateBundle(raw: unknown): DevReadyBundle {
   if (!raw || typeof raw !== 'object') throw new Error('Invalid bundle format');
-  const obj = raw as Record<string, unknown>;
+  const obj = expandSvgTable(raw as Record<string, unknown>);
   if (obj.version !== 1 || !obj.root || typeof obj.root !== 'object') {
     throw new Error('Unsupported DevReady bundle version (expected v1)');
   }
@@ -201,6 +406,7 @@ export function validateBundle(raw: unknown): DevReadyBundle {
       obj.source === 'figma-plugin' ||
       obj.source === 'figma-api' ||
       obj.source === 'cloud-link' ||
+      obj.source === 'shared-project' ||
       obj.source === 'demo'
         ? obj.source
         : 'file',
@@ -209,13 +415,13 @@ export function validateBundle(raw: unknown): DevReadyBundle {
     canvasY: typeof obj.canvasY === 'number' && Number.isFinite(obj.canvasY) ? obj.canvasY : undefined,
     width: typeof obj.width === 'number' && Number.isFinite(obj.width) && obj.width > 0 ? obj.width : root.width,
     height: typeof obj.height === 'number' && Number.isFinite(obj.height) && obj.height > 0 ? obj.height : root.height,
-    backgroundColor: typeof obj.backgroundColor === 'string' ? obj.backgroundColor : '#FFFFFF',
+    backgroundColor: normalizeColorField(obj.backgroundColor) || '#FFFFFF',
     screenshotDataUrl:
       typeof obj.screenshotDataUrl === 'string' && SAFE_SCREENSHOT_RE.test(obj.screenshotDataUrl)
         ? obj.screenshotDataUrl
         : undefined,
     root: sanitizeLayerTree(obj.root as DevReadyBundle['root']),
-    tokens: Array.isArray(obj.tokens) ? (obj.tokens as DevReadyBundle['tokens']) : [],
+    tokens: sanitizeTokens(obj.tokens),
     tokenModes: Array.isArray(obj.tokenModes) ? (obj.tokenModes as string[]) : undefined,
     assets: Array.isArray(obj.assets)
       ? (obj.assets as AssetEntry[]).map(a => (a.svg ? { ...a, svg: sanitizeSvg(a.svg) } : a))
@@ -252,14 +458,88 @@ export function validateBundles(raw: unknown): DevReadyBundle[] {
   return [validateBundle(raw)];
 }
 
+/**
+ * A copy of the bundle shaped for transfer rather than for the local store. Two fields are dropped:
+ *
+ * - `history[].rootSnapshot` — a whole extra copy of the layer tree per snapshot, so three of them
+ *   triple the payload. Nothing in the studio ever reads it back (the Diff tab works from the live
+ *   tree and the QA shot), so on the wire it is pure weight;
+ * - `screenshotDataUrl` — a base64 PNG. Raster has already been compressed once, so gzip cannot
+ *   shrink it again: the plugin's 2.2 MB ceiling becomes ~3.9 million characters of code, which no
+ *   one can paste into Slack, and it is also what pushes the 4 MB cloud-handoff cap.
+ *
+ * `.devready.json` keeps both — a file has no length limit — and so does the local store.
+ */
+export function leanShareBundle(bundle: DevReadyBundle, opts: { dropScreenshot?: boolean } = {}): DevReadyBundle {
+  const dropScreenshot = Boolean(opts.dropScreenshot);
+  const history = bundle.history?.slice(0, 6).map(({ rootSnapshot: _snapshot, ...meta }) => meta);
+  const lean: DevReadyBundle = { ...bundle, history: history?.length ? history : undefined };
+  if (dropScreenshot) delete lean.screenshotDataUrl;
+  return packSvgTable(lean);
+}
+
 /** Encode bundle into compact clipboard / hash string: DEVREADY1:<gzip-b64url> */
 export async function encodeClipboardBundle(bundle: DevReadyBundle): Promise<string> {
-  const raw = new TextEncoder().encode(JSON.stringify(bundle));
+  // The code is meant to be pasted into a chat window, so it carries the inspectable screen —
+  // layers, tokens, vectors, code — and never the PNG backdrop or the diff snapshots.
+  const raw = new TextEncoder().encode(JSON.stringify(leanShareBundle(bundle, { dropScreenshot: true })));
   const compressed = await gzipCompress(raw);
   return CLIPBOARD_PREFIX + toBase64Url(compressed);
 }
 
-/** Decode DEVREADY1:<gzip-b64url>, a pasted DevReady share URL, OR plain JSON (1 or many artboards) */
+/**
+ * Whether ⌘V on this page should try to read the clipboard at all.
+ *
+ * This used to be a `startsWith('DEVREADY1:') || startsWith('{')` check written inline in App, which was
+ * stricter than the decoder underneath it — so pasting a DevReady *share link* (which `decodeClipboardOrJsonMany`
+ * happily fetches) or an exported array of screens did absolutely nothing, with no message, because the text
+ * never reached the code that could explain the failure. One predicate, shared by the paste handler and the
+ * decoder, so the two cannot drift apart again.
+ */
+export function isPasteable(text: string | null | undefined): boolean {
+  const trimmed = (text || '').trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith(CLIPBOARD_PREFIX) || trimmed.startsWith('{') || trimmed.startsWith('[')) return true;
+  return /^https?:\/\/\S+$/i.test(trimmed) && isDevReadyLink(trimmed);
+}
+
+/**
+ * A URL is only worth reading when something in it says it is ours — a `?s=`/`?p=` id, a `/s/<id>` path, or a
+ * fragment carrying a key or a portable bundle — plus the Figma links this app can import. Without that test,
+ * every ordinary link you happen to copy while the page has focus would answer with an error toast.
+ */
+export function isDevReadyLink(text: string): boolean {
+  const trimmed = (text || '').trim();
+  if (!/^https?:\/\//i.test(trimmed)) return false;
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  const host = url.hostname.toLowerCase();
+  if (/(^|\.)figma\.com$/.test(host)) return true;
+  if (url.searchParams.get('s') || url.searchParams.get('p')) return true;
+  if (/^\/s\/[A-Za-z0-9_-]{4,32}$/.test(url.pathname)) return true;
+  const hash = new URLSearchParams(url.hash.replace(/^#/, ''));
+  return Boolean(hash.get('b') || hash.get('k'));
+}
+
+/**
+ * The shared-workspace id inside a pasted link, if it has one. A URL is a join request, not a bundle, so
+ * the paste handler needs this to route it somewhere that can answer it instead of failing to decode it.
+ */
+export function workspaceJoinIdFromLink(text: string): string | null {
+  const trimmed = (text || '').trim();
+  if (!/^https?:\/\/\S+$/i.test(trimmed)) return null;
+  try {
+    return new URL(trimmed).searchParams.get('p');
+  } catch {
+    return null;
+  }
+}
+
+/** Decode DEVREADY1:<gzip-b64url>, a pasted DevReady share URL, or plain JSON (one screen or many). */
 export async function decodeClipboardOrJsonMany(text: string): Promise<DevReadyBundle[]> {
   const trimmed = text.trim();
   if (!trimmed) throw new Error('Clipboard is empty');
@@ -303,16 +583,48 @@ export async function decodeClipboardOrJson(text: string): Promise<DevReadyBundl
   return list[0];
 }
 
+/**
+ * How long a URL a chat client will carry on your behalf. The self-contained `#b=` link holds the whole
+ * design, so on a real screen it runs to several thousand characters. That is fine pasted into a browser
+ * address bar and quietly fatal in Slack or WhatsApp: Slack caps a message at 40,000 characters, its link
+ * preview gives up long before that, and nearly every client soft-wraps a long URL so that the link people
+ * click is a *truncated* one. So the portable link is offered only while it is still plausible to send, and
+ * past that the app tells you to send the file instead of handing you a monster — a file has no length
+ * limit, and it is the same bytes.
+ */
+export const CHAT_SAFE_URL_CHARS = 8_000;
+/** Was 56,000, which is a link nobody can share. Past this the app refuses to build a URL at all. */
+export const PORTABLE_URL_MAX_CHARS = 24_000;
+
+/** What to tell someone about the link they are about to paste into a chat window. Kept out of the modal so
+ *  the wording is a unit-tested rule rather than three ternaries in JSX. */
+export function shareLinkAdvice(
+  url: string,
+  meta: { durable: boolean; backend: string; strippedScreenshot?: boolean }
+): { chars: number; kB: number; tooLongForChat: boolean; note: string } {
+  const chars = (url || '').length;
+  const tooLongForChat = !meta.durable && chars > CHAT_SAFE_URL_CHARS;
+  const size = chars.toLocaleString('en-US');
+  let note: string;
+  if (meta.durable) {
+    note =
+      'Short link — the design itself stays in the store until they open it, so nothing here depends on a long URL surviving a chat window.';
+  } else if (tooLongForChat) {
+    note = `Self-contained, and ${size} characters long. Slack truncates a message at 40,000 characters and most clients break a URL this size into an unclickable piece — paste it into a browser address bar, or send the .devready.json file, which carries the same thing with no length limit.`;
+  } else {
+    note = `Self-contained: the screen travels inside the URL (${size} characters), so it never expires and needs no storage.${
+      meta.strippedScreenshot ? ' The 2× PNG backdrop stayed on your device — Interactive HTML below carries it.' : ''
+    } Pasting it into a browser address bar always works; a chat window is the risky one.`;
+  }
+  return { chars, kB: Math.max(1, Math.round(chars / 1024)), tooLongForChat, note };
+}
+
 /** Encode a portable self-contained URL #b=<b64url> bundle (works forever without server storage) */
 export async function encodeHashBundle(
   bundle: DevReadyBundle
 ): Promise<{ hash: string; strippedScreenshot: boolean }> {
-  // Always strip heavy historical rootSnapshots from share links so URLs stay compact
-  const leanHistory = bundle.history?.slice(0, 6).map(({ rootSnapshot: _snap, ...meta }) => meta);
-  const shareable: DevReadyBundle = {
-    ...bundle,
-    history: leanHistory
-  };
+  // Snapshots never travel: a URL has to stay short enough for Slack's link preview to survive it.
+  const shareable = leanShareBundle(bundle, { dropScreenshot: false });
   const raw = new TextEncoder().encode(JSON.stringify(shareable));
   let compressed = await gzipCompress(raw);
   let hash = toBase64Url(compressed);
@@ -431,14 +743,23 @@ export async function createEncryptedShareLink(
   revokeToken?: string;
   expiresAt?: string;
   backend: string;
+  /** The row outlives this request (Upstash Redis or Supabase/Postgres), so the short link is real. */
+  durable: boolean;
   ttlDays: number;
   encrypted: boolean;
   strippedScreenshot?: boolean;
 }> {
-  const raw = new TextEncoder().encode(JSON.stringify(bundle));
-  const compressed = await gzipCompress(raw);
-
   const canEncrypt = typeof crypto !== 'undefined' && Boolean(crypto.subtle);
+  // The handoff store caps one payload at 4 MB of base64 ciphertext, and a PNG backdrop alone can
+  // eat most of it, so the upload is attempted lean first and without the raster if that is still too
+  // big — a link that 413s shares nothing at all.
+  const CLOUD_GZIP_BUDGET = 2_900_000;
+  let droppedRaster = false;
+  let compressed = await gzipCompress(new TextEncoder().encode(JSON.stringify(leanShareBundle(bundle, { dropScreenshot: false }))));
+  if (compressed.length > CLOUD_GZIP_BUDGET && bundle.screenshotDataUrl) {
+    droppedRaster = true;
+    compressed = await gzipCompress(new TextEncoder().encode(JSON.stringify(leanShareBundle(bundle, { dropScreenshot: true }))));
+  }
   let envelope: Record<string, unknown>;
   let keyFragment = '';
 
@@ -479,6 +800,7 @@ export async function createEncryptedShareLink(
     revokeToken?: string;
     expiresAt?: string;
     backend: string;
+    durable?: boolean;
     ttlDays: number;
   } | null = null;
 
@@ -494,6 +816,7 @@ export async function createEncryptedShareLink(
         revokeToken?: string;
         expiresAt?: string;
         backend: string;
+        durable?: boolean;
         ttlDays: number;
       };
     }
@@ -501,8 +824,10 @@ export async function createEncryptedShareLink(
     cloudData = null;
   }
 
-  // If backed by durable Upstash Redis, return the short 7-day revocable E2E cloud link
-  if (cloudData && cloudData.backend === 'upstash') {
+  // If the store survives this request — Upstash Redis or Supabase/Postgres — return the short 7-day
+  // revocable E2E cloud link. `durable` is what the API now reports; the backend name is checked too so a
+  // link created against an older deployment keeps working.
+  if (cloudData && (cloudData.durable === true || cloudData.backend === 'upstash' || cloudData.backend === 'supabase')) {
     const url = `${window.location.origin}/?s=${encodeURIComponent(cloudData.id)}${keyFragment}`;
     saveShareLinkRecord({
       id: cloudData.id,
@@ -519,27 +844,33 @@ export async function createEncryptedShareLink(
       revokeToken: cloudData.revokeToken,
       expiresAt: cloudData.expiresAt,
       backend: cloudData.backend,
+      durable: cloudData.durable === true || cloudData.backend === 'upstash' || cloudData.backend === 'supabase',
       ttlDays: cloudData.ttlDays || 7,
-      encrypted: canEncrypt
+      encrypted: canEncrypt,
+      strippedScreenshot: droppedRaster
     };
   }
 
-  // Without durable Redis (e.g. Vercel Hobby serverless cold starts), generate a 100% reliable
-  // permanent self-contained portable URL (#b=...) that never 404s or expires!
+  // Without a durable store (no Supabase/Upstash configured, so e.g. every cold start on Hobby), the only
+  // link available is the self-contained #b= one: it never 404s and never expires, but the payload *is* the
+  // URL. PORTABLE_URL_MAX_CHARS is what keeps that from turning into a link that cannot be shared at all —
+  // the honest failure is "send the file", not "here is 40 kB of URL, good luck".
   const { hash, strippedScreenshot } = await encodeHashBundle(bundle);
-  if (hash.length <= 56000) {
+  if (hash.length <= PORTABLE_URL_MAX_CHARS) {
     const url = `${window.location.origin}/#b=${hash}`;
     return {
       url,
       id: 'portable',
       backend: 'hash',
+      durable: false,
       ttlDays: 0,
       encrypted: false,
       strippedScreenshot
     };
   }
 
-  // Fallback for ultra-massive vector bundles (>56KB compressed)
+  // Fallback for ultra-massive vector bundles (>56 kB compressed): the row exists, so the short link is
+  // still worth offering even though it only survives as long as that serverless instance does.
   if (cloudData) {
     const url = `${window.location.origin}/?s=${encodeURIComponent(cloudData.id)}${keyFragment}`;
     saveShareLinkRecord({
@@ -557,12 +888,16 @@ export async function createEncryptedShareLink(
       revokeToken: cloudData.revokeToken,
       expiresAt: cloudData.expiresAt,
       backend: cloudData.backend,
+      durable: false,
       ttlDays: cloudData.ttlDays || 7,
       encrypted: canEncrypt
     };
   }
 
-  throw new Error('This screen is too large for a link — export Interactive HTML or .devready.json below.');
+  throw new Error(
+    `This screen would need a ${(hash.length / 1024).toFixed(0)} kB URL, which no chat client will deliver intact. ` +
+      'Send the .devready.json file or Interactive HTML below instead — same bytes, no length limit.'
+  );
 }
 
 /** Fetch owner-only access audit summary for an active cloud share link */

@@ -297,15 +297,33 @@ window.onmessage = async (event) => {
         return;
       }
 
+      // A clipboard is a text channel, not a container. Every artboard used to travel with its own 2x
+      // PNG preview (~340 kB of base64 each) plus every SVG export, which made a Copy-for-Web code
+      // hundreds of kB long — long enough that some clipboards drop it and the paste looks like it did
+      // nothing. Structure travels here; pixels stay in Figma and in the .devready.json file. Mirrors
+      // the web app's own leanShareBundle, so a paste and a share link carry the same thing.
+      const leanScreen = (b, keepAssets) => {
+        const c = Object.assign({}, b);
+        c.screenshotDataUrl = undefined;
+        c.rootSnapshot = undefined;
+        if (!keepAssets) c.assets = [];
+        return c;
+      };
+      const packOf = (list) =>
+        list.length > 1 ? { version: 1, kind: 'devready-pack', screens: list } : list[0];
+      const leanOnlyShots = await gzip(new TextEncoder().encode(JSON.stringify(packOf(bundles.map(b => leanScreen(b, true))))));
+      const leanWire = await gzip(new TextEncoder().encode(JSON.stringify(packOf(bundles.map(b => leanScreen(b, false))))));
+
       const raw = new TextEncoder().encode(JSON.stringify(payload));
       const compressed = await gzip(raw);
 
       // 2. Copy for Web (100% offline clipboard transfer + fresh-click button fallback)
       if (msg.mode === 'clipboard') {
-        const encoded = 'DEVREADY1:' + toBase64Url(compressed);
+        const encoded = 'DEVREADY1:' + toBase64Url(leanWire);
+        const sizeLabel = encoded.length < 102400 ? Math.max(1, Math.round(encoded.length / 1024)) + ' kB' : (encoded.length / 1048576).toFixed(1) + ' MB';
         const copied = syncCopyText(encoded);
         if (copied) {
-          setStatus('ok', 'Copied ' + countLabel + '! Opening Web Studio — press Ctrl+V / Cmd+V.', {
+          setStatus('ok', 'Copied ' + countLabel + ' (' + sizeLabel + ' of text)! Opening Web Studio — press Ctrl+V / Cmd+V.', {
             openUrl: baseUrl + '/?from=figma',
             copyText: encoded,
             copyLabel: 'Copy Again'
@@ -327,27 +345,15 @@ window.onmessage = async (event) => {
       if (msg.mode === 'cloud') {
         // Build lean vector-only payload for portable URL hash (never embed heavy PNGs in URL hash so
         // Windows ShellExecute & macOS openExternal never truncate or silently drop the URL!)
-        const stripShots = (dropAssets) => {
-          const cleanList = bundles.map(b =>
-            Object.assign({}, b, {
-              screenshotDataUrl: undefined,
-              assets: dropAssets ? [] : b.assets
-            })
-          );
-          return cleanList.length > 1
-            ? { version: 1, kind: 'devready-pack', screens: cleanList }
-            : cleanList[0];
-        };
-
-        const leanCompressed = await gzip(new TextEncoder().encode(JSON.stringify(stripShots(false))));
-        let hashB64 = toBase64Url(leanCompressed);
-        if (hashB64.length > 22000) {
-          const ultraCompressed = await gzip(new TextEncoder().encode(JSON.stringify(stripShots(true))));
-          hashB64 = toBase64Url(ultraCompressed);
-        }
+        // The cloud body may keep the SVG exports (it has a 4 MB budget); the URL hash may not — a
+        // portable #b= link used to grow to 28 kB of base64, which browsers, Slack and Windows'
+        // shell-open all clip or refuse. Same lean rule as the clipboard, so the link stays in kB.
+        const leanCompressed = leanOnlyShots;
+        let hashB64 = toBase64Url(leanWire);
 
         let openedUrl = '';
         let memoryFallbackUrl = '';
+        let cloudDurable = false;
 
         // Try cloud endpoint first; use immediately if backed by durable Upstash Redis,
         // and keep short URL as fallback if the multi-artboard #b= hash exceeds OS URL length limits
@@ -382,8 +388,11 @@ window.onmessage = async (event) => {
             const data = await res.json();
             if (data && data.id) {
               const shortUrl = baseUrl + '/?s=' + encodeURIComponent(data.id) + keyFrag;
-              if (data.backend === 'upstash') {
+              // Any durable store (Upstash Redis, or Supabase/Postgres) can hold a short link. Older
+              // builds only ever said 'upstash', so keep accepting the name as well as the flag.
+              if (data.durable === true || data.backend === 'upstash' || data.backend === 'supabase') {
                 openedUrl = shortUrl;
+                cloudDurable = true;
               } else {
                 memoryFallbackUrl = shortUrl;
               }
@@ -393,25 +402,31 @@ window.onmessage = async (event) => {
           // Fall through seamlessly to self-contained portable URL!
         }
 
-        // Portable direct URL (#b=...) — zero cold-start 404s, safe cross-OS URL length!
-        if (!openedUrl && hashB64.length <= 28000) {
+        // A #b= link carries the whole design inside the URL, so its length grows with every artboard —
+        // a 15 kB link is what people call "too long", and messengers clip it. Past a few kB we hand over
+        // the short cloud link instead (it lives 7 days on a durable server, until the next deploy on a
+        // memory-only one); under that, the self-contained link, which never expires.
+        const PORTABLE_HASH_LIMIT = 8000;
+        if (!openedUrl && hashB64.length <= PORTABLE_HASH_LIMIT) {
           openedUrl = baseUrl + '/#b=' + hashB64;
         }
-        // Short cloud URL fallback for very large multi-artboard packs (>28KB compressed)
         if (!openedUrl && memoryFallbackUrl) {
           openedUrl = memoryFallbackUrl;
         }
 
         if (openedUrl) {
           parent.postMessage({ pluginMessage: { type: 'open-url', url: openedUrl } }, '*');
-          setStatus('ok', 'Opened ' + countLabel + ' in DevReady Studio!', {
+          const linkNote = openedUrl.indexOf('#b=') >= 0
+            ? ' — self-contained link (' + Math.max(1, Math.round(openedUrl.length / 1024)) + ' kB)'
+            : cloudDurable ? ' — short link, kept for 7 days' : ' — short link (this server is not holding handoffs durably; add Supabase or Upstash env vars to keep them)';
+          setStatus('ok', 'Opened ' + countLabel + ' in DevReady Studio!' + linkNote, {
             openUrl: openedUrl,
             copyText: openedUrl,
             copyLabel: 'Copy Link'
           });
         } else {
           // Ultra-large pack fallback: pack clipboard AND still open DevReady Studio so the user is never stranded!
-          const encoded = 'DEVREADY1:' + toBase64Url(leanCompressed);
+          const encoded = 'DEVREADY1:' + toBase64Url(leanWire);
           syncCopyText(encoded);
           parent.postMessage({ pluginMessage: { type: 'open-url', url: baseUrl + '/?from=figma' } }, '*');
           setStatus('info', 'Large pack (' + countLabel + ') copied! Press Cmd/Ctrl+V in DevReady Studio.', {

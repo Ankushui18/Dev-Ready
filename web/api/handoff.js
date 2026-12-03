@@ -2,7 +2,7 @@
  * Vercel Serverless Function: /api/handoff
  *
  * Production-hardened E2E encrypted DevReady Inspect Bundle transfer API:
- * - 5A: Upstash Redis durable TTL storage (1–30 days) with graceful fallback
+ * - 5A: durable TTL storage (1–30 days) in Upstash Redis or Supabase/Postgres, with graceful fallback
  * - 5B: Rate limiting, share-link permissions (view/comment, maxViews burn-after-N),
  *       owner-only access auditing (?audit=1&token=...), SHA-256 timingSafeEqual revocation
  * - 5C: Structured JSON logs, X-Request-Id tracing, and operational metrics
@@ -97,7 +97,7 @@ export default async function handler(req, res) {
     }
 
     try {
-      const { value: record, backend } = await kvGetJson(keyFor(id), '/api/handoff');
+      const { value: record, backend, durable } = await kvGetJson(keyFor(id), '/api/handoff');
       if (!record) {
         return res.status(404).json({ error: 'Handoff link expired or revoked', requestId });
       }
@@ -122,7 +122,8 @@ export default async function handler(req, res) {
           createdAt: record.createdAt,
           expiresAt: record.expiresAt,
           auditLog: record.auditLog || [],
-          backend
+          backend,
+          durable: durable === true
         });
       }
 
@@ -266,7 +267,7 @@ export default async function handler(req, res) {
       };
       appendAudit(record, 'created', req, requestId);
 
-      const { backend, degraded } = await kvSetJson(keyFor(id), record, ttlSeconds, '/api/handoff');
+      const { backend, durable, degraded } = await kvSetJson(keyFor(id), record, ttlSeconds, '/api/handoff');
       recordMetric('handoffs_created', 1).catch(() => {});
       logEvent('info', '/api/handoff', 'handoff_created', {
         requestId,
@@ -283,6 +284,8 @@ export default async function handler(req, res) {
         id,
         revokeToken,
         backend,
+        // The client offers a short ?s= link only when the answer says the row outlives this request.
+        durable: durable === true,
         degraded,
         permissions: record.permissions,
         expiresAt: record.expiresAt,
