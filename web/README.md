@@ -7,7 +7,7 @@ A standalone, **open design-to-code inspection workspace on the web** — isolat
 ## What You Get
 - **Full-Screen Interactive Inspect Canvas**: Zoom, pan (`Space+Drag`), click any layer to inspect, **Hover-to-Measure redline distances** between any two layers, Auto Layout padding overlays, and wireframe outlines (`Shift+O`).
 - **3 Canvas Modes**: `Inspect` · `HTML Preview` · `Diff Overlay` (difference blend mode to spot mismatches).
-- **12 Codegen Targets**: React + TS + Tailwind, React + Tailwind, React + CSS, HTML + CSS, Vue 3, Svelte, Tailwind, CSS, React Native, SwiftUI, Jetpack Compose, Flutter — plus 1-click **Project ZIP** download.
+- **13 Codegen Targets**: Next.js (App Router), React + TS + Tailwind, React + Tailwind, React + CSS, HTML + CSS, Vue 3, Svelte, Tailwind, CSS, React Native, SwiftUI, Jetpack Compose, Flutter — plus 1-click **Project ZIP** download. Next output lands at `app/<route>/page.tsx` inside the project ZIP, and carries no `"use client"`: nothing generated is interactive.
 - **Design Tokens + Variable Modes**: Export as CSS Variables, Tailwind v4 `@theme`, DTCG JSON, or SCSS.
 - **WCAG 2.2 Accessibility Audit & SVG Asset Export**: Real contrast checks + 44×44 touch-target checks + click-to-jump on canvas.
 - **Local Workspace (IndexedDB)**: Track screens (`Ready for Dev` / `In Progress` / `Shipped`) locally with zero login.

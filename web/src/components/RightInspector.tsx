@@ -58,6 +58,9 @@ import { loadCodegenResponsive, saveCodegenResponsive } from '../lib/storage';
 /** Native targets already lay out with their own system, so the fluid switch is a web-CSS one. */
 const MOBILE_CODE_TARGETS = new Set(['react-native', 'swiftui', 'compose', 'flutter']);
 import { runA11yAudit } from '../lib/a11y';
+import { runDesignLint } from '../lib/lint';
+import { runPreflight } from '../lib/preflight';
+import { PreflightPanel } from './PreflightPanel';
 import { fontFamilyStack, resolveFontFamily } from '../lib/googleFonts';
 import { SyntaxCode } from '../lib/syntax';
 import { PopoverSelect } from './PopoverSelect';
@@ -574,6 +577,15 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   const generatedCode = useMemo(
     () => generateCode(layer, codeTarget, unit, sizingMode),
     [layer, codeTarget, unit, sizingMode]
+  );
+  // Codegen emits one layer's subtree, so the structure rows score that subtree and not the whole screen. The
+  // lint half stays screen-wide and memoised on the bundle: re-rooting it on the selection would drop the parent
+  // background a text layer is contrasted against, and selecting a layer must not re-run a 1,200-node scan.
+  const preflightLint = useMemo(() => runDesignLint(bundle), [bundle]);
+  const preflightScope: 'selection' | 'screen' = layer ? 'selection' : 'screen';
+  const preflight = useMemo(
+    () => (tab === 'code' ? runPreflight(layer ?? bundle.root, preflightLint) : null),
+    [tab, layer, bundle.root, preflightLint]
   );
   const tokensOutput = useMemo(
     () =>
@@ -2101,6 +2113,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 )}
               </div>
             )}
+
+            {preflight && <PreflightPanel report={preflight} scope={preflightScope} />}
 
             <div className="code-top-controls">
               <PopoverSelect

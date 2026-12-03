@@ -5,6 +5,25 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 ## [Unreleased]
 
 ### Added
+- **A Next.js target, and a conversion check that says why the code will need editing.** `next-tailwind-ts` is the
+  React + TS + Tailwind emitter wrapped as a route file: `app/<kebab-name>/page.tsx`, a `metadata` export, a
+  default export, and no `"use client"` — nothing we generate holds state, and the absence is asserted by a test
+  rather than assumed. It deliberately does not rewrite image fills to `next/image` (a layer's `imageUrl` is a
+  snapshot the plugin captured, which would need the *user's* `remotePatterns` or the build fails) and ships no
+  `next.config.js` or `package.json` (the target's job is the shape; the versions belong to the repo being pasted
+  into). The project ZIP keeps that route path instead of forcing every target under `src/`, and "is this a
+  Tailwind target" moved into one `isTailwindTarget()` set, so a new target cannot silently print `var(--token)`
+  where its sibling prints `bg-token`. `web/src/lib/preflight.ts` scores the subtree the Copy button will
+  actually emit — stacks committed to Auto Layout vs held by x/y, text strings that never reached the bundle
+  (codegen prints `layer.text || layer.name`, so a dropped string ships its Figma layer name to real users),
+  vectors that inline vs those that ship as an Assets-tab stub, the 600-layer generation budget, and whether any
+  layer name says what it is. The panel sits above the target picker, opens with the actionable rows and folds the
+  passes away, and the score is exactly 100 minus the penalties printed beside the rows — no gauge to trust.
+  Contrast, colour binding and spacing stay the screen-wide `lint.ts` counts (re-rooting them on a selection
+  would drop the background a text layer is contrasted against), while structure and naming read through
+  codegen's own `planNodeBudget`, `hasAbsoluteChildren`, `inlineSvgMarkup` and a shared `TAG_BY_NAME`, so a check
+  cannot disagree with the emitter it describes. Docs that say "12 targets" about the Figma plugin still say 12:
+  the plugin is unchanged, and the plugin panel is where Figma's own Dev Mode dropdown comes from.
 - **`web/src/lib/boot.ts` + a reload check at the mount level.** `decideBoot()` answers the whole first-paint
   question (URL markers, then the saved session, then the sample) in one pure module, `mergeHydration()` folds a
   slow store read into live state instead of replacing it, and `web/scripts/reload-boot-check.mjs`

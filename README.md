@@ -3,7 +3,7 @@
 <h1 align="center">DevReady</h1>
 
 <p align="center"><b>Independent design-to-code inspection and handoff workspace.</b><br>
-Source-available web studio &amp; local plugin for inspecting layout specs, generating real code in 12 targets, exporting W3C design tokens, running accessibility checks, and tracking changes — for designs your team has marked <i>Ready for dev</i>.</p>
+Source-available web studio &amp; local plugin for inspecting layout specs, generating real code in 13 targets, exporting W3C design tokens, running accessibility checks, and tracking changes — for designs your team has marked <i>Ready for dev</i>.</p>
 
 <p align="center">
   <a href=".github/workflows/ci.yml"><img src="https://github.com/Ankushui18/Dev-Ready/actions/workflows/ci.yml/badge.svg" alt="Tests"></a>
@@ -52,7 +52,7 @@ DevReady is a **Figma plugin**, not a website. Pick the path that matches you:
 | Capability | DevReady Studio (Web / PWA) | DevReady Inspect (Local Plugin) |
 |---|---|---|
 | Inspect sizes, spacing, type, fills, assets | ✅ | ✅ |
-| Code generation (12 targets incl. React+TS, Vue, Svelte, SwiftUI, Compose, Flutter) | ✅ | ✅ |
+| Code generation (13 targets in the web studio, 12 in the plugin; incl. Next.js, React+TS, Vue, Svelte, SwiftUI, Compose, Flutter) | ✅ | ✅ |
 | "Ready for dev" handoff gate & checklists | ✅ | ✅ |
 | Change tracking with before → after diffs | ✅ | ✅ |
 | WCAG 2.2 contrast & touch-target checks | ✅ | ✅ |
@@ -66,7 +66,7 @@ DevReady is a **Figma plugin**, not a website. Pick the path that matches you:
 | | |
 |---|---|
 | **Inspect** | Box model, layout and Auto Layout, typography, fills/strokes/effects, variables with **every mode**, component properties and overrides, dev resources, interactions. |
-| **Code (12 targets)** | **React + TypeScript**, React + TypeScript + Tailwind, React + Tailwind, React + CSS, HTML + CSS, single-file HTML, Vue, Svelte, React Native, SwiftUI, Jetpack Compose, Flutter. Semantic tags, BEM classes, design tokens, real components for repeated instances — with **typed props** and ambient asset declarations in the TypeScript targets — and a project ZIP with `fonts/` + `assets/`. |
+| **Code (13 targets)** | **Next.js (App Router)**, **React + TypeScript**, React + TypeScript + Tailwind, React + Tailwind, React + CSS, HTML + CSS, single-file HTML, Vue, Svelte, React Native, SwiftUI, Jetpack Compose, Flutter. Semantic tags, BEM classes, design tokens, real components for repeated instances — with **typed props** and ambient asset declarations in the TypeScript targets — and a project ZIP with `fonts/` + `assets/`. |
 | **Fixed or fluid code** | The Code panel's sizing switch. **Fixed** reproduces the artboard's px boxes; **Responsive** emits intrinsic CSS — `width: 100%` with the design width kept as `max-width`, rows that wrap, `min-height` instead of `height`, `clamp()` type and a unitless `line-height`, with **no `@media` blocks to maintain**. Free-form frames whose children overlap in two dimensions keep their geometry, and the generated stylesheet says so. Honoured by the project ZIP, `HANDOFF.md`, the AI prompt and the MCP context. |
 | **Fonts that load** | Every family name Figma reports is resolved against Google Fonts' own catalog — the same 1,950-family table the plugin plans with — before a request is built: `Manrope SemiBold` at 850 becomes `family=Manrope:wght@800` with a CSS stack that matches the face being fetched, in the canvas, the live preview, the exported page and the AI prompt. A weight outside a family's published set is snapped to one inside it, because the endpoint answers such a request by simply leaving that face out. Licensed faces nobody can fetch are named out loud instead of falling back in silence. |
 | **Preview & compare** | Renders the generated HTML next to, or on top of, the Figma design. Difference blend mode makes mismatches visible. |

@@ -22,7 +22,7 @@ DevReady isn't published yet. This is the path from local plugin to Community li
 **Name:** DevReady: Inspect & Code
 
 **Tagline** (keep it short):
-> Design handoff, spec inspection, change tracking, W3C tokens, and clean code in 12 targets.
+> Design handoff, spec inspection, change tracking, W3C tokens, and clean code in 13 targets.
 
 **Category:** Software development (secondary: Design tools)
 
