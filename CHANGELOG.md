@@ -33,15 +33,24 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 - **`/api/handoff` can now be backed by Supabase (Postgres/PostgREST), not just Upstash Redis.** A share link is only as short as the store behind it: with no durable store the API answers `durable: false`, and the studio hands out a self-contained `#b=` link that carries the whole screen in the URL. `web/supabase/schema.sql` creates one table (`devready_kv`: key, jsonb value, `expires_at`) and one `security definer` function (`devready_incr`) — no client library, no runtime dependency, just `fetch()`. Setting `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` makes every handoff link ~120 characters, revocable, TTL'd 1–30 days, and queryable SQL. The same store now backs team sync, MCP tokens and the per-IP rate limiter: rate-limit and metric counters go through `devready_incr` because a read-then-write would let two concurrent requests both see the old count, and expired rows are treated as missing on read rather than waiting for a cron sweep. `GET /api/health` reports `backend: 'supabase'` and a 404 there names the schema file to run.
 
 ### Fixed
-- **The "Ready from Figma — press ⌘V" prompt vanished before the paste, which is what made pasting look
-  stuck.** The prompt is derived state: the handoff entry (`?from=figma`) arms it, and `upsertScreens` retires
-  it when a transfer lands — so it can never survive a paste that worked, which was the earlier fix. The
-  retirement was unconditional, and the boot path routes the **built-in sample design** through that same
-  function, so a browser whose store already held the sample armed the prompt and switched it off again in the
-  same tick. What the user got was the sample project where the paste instruction should have been: no card,
-  no pill, and a canvas the paste would then have had to overwrite. `upsertScreens` retires the prompt only for
-  a real source (`b.source !== 'demo'`), which is also what `transferLandedRef` always meant — a transfer
-  landed, not "the app finished loading".
+- **The "Ready from Figma — press ⌘V" pill outlived the paste it was asking for.** `upsertScreens` is the one
+  place that retires the prompt, so no caller can leave it standing after a transfer — that part was deliberate.
+  What made it wrong was *when*: the retirement sat at the end, after
+  `await Promise.all(toPersist.map(item => saveScreen(item)))`, while the waiting card goes away as soon as
+  `hasUserWork(screens)` turns true. So between a paste landing and the store write resolving there was a render
+  in which the card was gone and the pill was up — on a slow store, which is exactly a browser that has just
+  hydrated a workspace, that gap reads as a stuck "Paste" button sitting on top of a file that imported fine. The
+  retirement now happens before any await in the function.
+- **…and the prompt could also be silenced by the app finishing its own load.** A first fix for the same symptom
+  gated the retirement on `b.source !== 'demo'`, because the boot path routes the *saved sample design* through
+  that same function and that must not count as a handoff arriving. The hazard is real; the discriminator was
+  not: `source` describes the payload, not the caller, so it silenced real transfers as readily as hydrations.
+  `handleIncomingBundles` now says what it means — `{ retirePrompt: Boolean(incomingShareId) }` — so a link that
+  arrived retires the prompt and a store read does not, with no guessing about where the bytes came from. Two
+  commits on this branch (`31193f3`, `765f0a0`) shipped wrong versions of this diagnosis; what pinned it down was
+  the Playwright assertion's own message, `the pill must not outlive the transfer`, which failed on `5833971` and
+  `765f0a0` and passed on the runs either side of them. `web/tests/regression.mjs` pins both halves — the caller
+  decides, and the retirement precedes the write — and each was checked to fail (17/18) when reverted.
 - **`web/scripts/reload-boot-check.mjs` could not prove a reload, which is why the bug above survived it.**
   Every scenario mounted the same module instance, and `App` memoises its first-paint decision at module scope
   — so a "reload" reported the previous scenario's answer. It also deleted jsdom's globals without closing the
@@ -49,8 +58,15 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   before printing its verdict (measured: 443s). Mounts now take a process-wide import sequence, `close()` calls
   `dom.close()`, and the file exits on its own. Two new scenarios drive the real flows instead of seeded
   fixtures — ⌘V once from `?from=figma`, and a card click from the dashboard — and assert that the **app
-  itself** writes the boot mirror the next reload reads. The first fails on the unfixed app; the three
-  scenarios before it passed because they handed the app the hint it was supposed to have written. 4/4 → 6/6.
+  itself** writes the boot mirror the next reload reads. They pin the mirror write and the veil —
+  behaviour the three older scenarios only assumed, because they handed the app the hint it was supposed to
+  have written. They do not detect the stuck-pill bug above: with the assertion asking for the waiting card
+  rather than the pill, every scenario passes on the unfixed app too. 4/4 → 6/6.
+  A third scenario — a handoff into a store that already held the saved sample — was written, found to pass
+  identically with and without the fix (the jsdom hydration never reaches the upsert path it was meant to
+  exercise), and removed rather than left in as a test that only looks like one. The pill race is owned by the
+  Playwright E2E and by the source-order pin in `web/tests/regression.mjs`, which is deterministic and needs no
+  browser; that pin, not this mount check, is what keeps 31193f3's and 765f0a0's misdiagnoses from coming back.
 - **A share link you can actually send.** With no durable store configured the Studio fell back to the
   self-contained `#b=` link — the whole design inside the URL — and was allowed to build one up to **56,000
   characters**, longer than Slack's entire message limit, so pasting into Slack produced nothing. The cap is now
