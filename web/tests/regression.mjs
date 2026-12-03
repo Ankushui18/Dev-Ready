@@ -83,6 +83,7 @@ try {
       path.join(WEB_DIR, 'src/lib/figmaAuth.ts'),
       path.join(WEB_DIR, 'src/lib/mcpClient.ts'),
       path.join(WEB_DIR, 'src/lib/imageFill.ts'),
+      path.join(WEB_DIR, 'src/lib/projects.ts'),
       path.join(WEB_DIR, 'src/lib/livePreview.ts'),
       path.join(WEB_DIR, 'src/lib/googleFonts.ts'),
       path.join(WEB_DIR, 'src/lib/measure.ts'),
@@ -143,6 +144,7 @@ try {
   const tokenPackMod = await loadBuilt('lib/tokenPack.js');
   const pageLayoutMod = await loadBuilt('lib/pageLayout.js');
   const imageFillMod = await loadBuilt('lib/imageFill.js');
+  const projectsMod = await loadBuilt('lib/projects.js');
   const { InspectCanvas } = await loadBuilt('components/InspectCanvas.js');
   const { ComponentPlaygroundModal } = await loadBuilt('components/ComponentPlaygroundModal.js');
   const { TrustSecurityModal } = await loadBuilt('components/TrustSecurityModal.js');
@@ -1127,6 +1129,140 @@ try {
       wsWithSamplesOnly.includes('Sample files'),
       'a first run keeps the door to the sample deck open — the suppression rule is about a workspace with work in it'
     );
+
+    // --- One handoff, one row: a Figma file with six artboards is one entry on the shelf -------------
+    // Six artboards copied in one action used to arrive as six unrelated cards, which read as "the plugin
+    // made six files". The grouping is not new — the editor already scopes a project by `fileName` — so this
+    // is the same identity, applied to the row count, with the screens one click away inside it.
+    const oneFile = ['home', 'boost-active', 'home-photo-locked', 'likes', 'near-by', 'home-tutorial'].map(
+      (name, i) => ({
+        ...structuredClone(screen),
+        id: `hospay-${i}`,
+        name,
+        source: 'figma-plugin',
+        fileName: 'HOSPAY',
+        pageName: 'App',
+        status: i < 4 ? 'ready' : 'in-progress',
+        updatedAt: `2026-12-0${i + 1}T00:00:00.000Z`
+      })
+    );
+    const renderWorkspace = (screens, extra = {}) =>
+      renderToStaticMarkup(
+        React.createElement(WorkspaceHome, {
+          screens,
+          recentsMap: {},
+          pinnedIds: [],
+          lastActiveScreen: screens[0] || null,
+          hasVisitedEditor: true,
+          theme: 'dark',
+          onOpenScreen: noop,
+          onShareScreen: noop,
+          onTogglePin: noop,
+          onDuplicateScreen: noop,
+          onRenameScreen: noop,
+          onStatusChange: noop,
+          onDeleteScreen: noop,
+          onOpenImport: noop,
+          onQuickImportUrl: noop,
+          onNotify: noop,
+          onToggleTheme: noop,
+          onOpenCmdK: noop,
+          onOpenShortcuts: noop,
+          ...extra
+        })
+      );
+
+    const projects = projectsMod.groupIntoProjects(oneFile, {});
+    assert.equal(projects.length, 1, 'six screens from one file must be one project row');
+    assert.equal(projects[0].screens.length, 6);
+    assert.equal(projects[0].title, 'HOSPAY', 'the row is titled by the file, which is what the user selected in Figma');
+    assert.equal(projects[0].readyCount, 4, 'and it says how much of the six a developer has marked ready');
+    assert.equal(projects[0].updatedAt, oneFile[5].updatedAt, 'the stamp is the newest member, not the first card');
+    assert.equal(
+      projects[0].primaryId,
+      oneFile[5].id,
+      'with nothing opened yet, the newest edit is the screen to open'
+    );
+    assert.equal(
+      projectsMod.groupIntoProjects(oneFile, { 'hospay-0': Date.parse(oneFile[5].updatedAt) + 86400000 })[0]
+        .primaryId,
+      'hospay-0',
+      'and a screen this browser has been reading wins over a re-import'
+    );
+
+    const standalone = [{ ...structuredClone(screen), id: 'solo-1', name: 'Solo', source: 'figma-plugin' }];
+    const mixed = projectsMod.groupIntoProjects([...oneFile, ...standalone], {});
+    assert.equal(mixed.length, 2, 'a frame with no file of its own keeps its own row');
+    assert.equal(mixed[1].screens.length, 1);
+    assert.equal(mixed[1].title, 'Solo', 'a single screen is titled by the screen, not wrapped in file chrome');
+    assert.equal(
+      projectsMod.hasMultiScreenProject(mixed),
+      true,
+      'the shelf only changes its unit when there is a multi-screen file to fold'
+    );
+    assert.equal(projectsMod.hasMultiScreenProject(projectsMod.groupIntoProjects(standalone, {})), false);
+    assert.deepEqual(
+      projectsMod.groupIntoProjects(standalone, {})[0].screens[0].id,
+      'solo-1',
+      'so a workspace of single frames renders exactly as it always did'
+    );
+    const before = oneFile.map(sc => sc.id).join();
+    projectsMod.groupIntoProjects(oneFile, {});
+    assert.equal(oneFile.map(sc => sc.id).join(), before, 'grouping must not reorder or mutate the caller list');
+    assert.equal(
+      projectsMod.groupIntoProjects(
+        [
+          { ...structuredClone(screen), id: 'a1', name: 'A', source: 'demo', fileName: 'Same' },
+          { ...structuredClone(screen), id: 'a2', name: 'B', source: 'demo', fileName: 'Same' }
+        ],
+        {}
+      ).length,
+      2,
+      'the sample deck is three unrelated cards, never a project the user "owes"'
+    );
+
+    const foldedHtml = renderWorkspace(oneFile);
+    assert.ok(foldedHtml.includes('HOSPAY'), 'the project row names the file');
+    assert.ok(/6\s*screens/.test(foldedHtml), 'and says how many screens are inside it');
+    assert.ok(foldedHtml.includes('4 ready'), 'and how far the handoff has got');
+    const visibleNames = oneFile.filter(sc => foldedHtml.includes(`>${sc.name}<`)).map(sc => sc.name);
+    assert.equal(
+      visibleNames.length,
+      1,
+      `a six-artboard handoff still shows ${visibleNames.length} cards: ${visibleNames.join(', ')}`
+    );
+    assert.ok(foldedHtml.includes('aria-pressed="true"'), 'the pill reports that grouping is on');
+    assert.ok(
+      foldedHtml.includes('aria-expanded="false"'),
+      'the fold is a real disclosure, so the five screens inside the row stay reachable and are announced as hidden'
+    );
+    const prevLocalStorage = globalThis.localStorage;
+    globalThis.localStorage = { getItem: () => JSON.stringify({ grouping: 'screen' }), setItem: () => {}, removeItem: () => {} };
+    try {
+      const flatHtml = renderWorkspace(oneFile);
+      assert.equal(
+        oneFile.filter(sc => flatHtml.includes(`>${sc.name}<`)).length,
+        6,
+        'the other mode is still one row per screen, for anyone who wants the flat shelf back'
+      );
+      assert.ok(flatHtml.includes('aria-pressed="false"'), 'and the pill reports that honestly');
+      // A preference that resets on reload is a preference the user stops believing in.
+      const src = fs.readFileSync(path.join(WEB_DIR, 'src/components/WorkspaceHome.tsx'), 'utf8');
+      assert.ok(
+        /useState<DashboardPrefs>\(\(\) => loadDashboardPrefs\(\)\)/.test(src) &&
+          /saveDashboardPrefs\(patch\)/.test(src),
+        'the toolbar has to be read once and written on click — a shelf that rearranges itself on reload was the complaint'
+      );
+      const appSrc = fs.readFileSync(path.join(WEB_DIR, 'src/App.tsx'), 'utf8');
+      assert.ok(
+        /useState<'dark' \| 'light'>\(\(\) => loadTheme\(\)\)/.test(appSrc) && /saveTheme\(theme\)/.test(appSrc),
+        'and the theme has to be persisted in one place, not beside each of its three controls'
+      );
+
+    } finally {
+      if (prevLocalStorage === undefined) delete globalThis.localStorage;
+      else globalThis.localStorage = prevLocalStorage;
+    }
 
     // Visual Fidelity checks: SVG vector icons must NEVER get wrapper borders/fills; UPPERCASE & single-line nowrap work
     const fidelityBundle = {
@@ -3520,6 +3656,24 @@ try {
         assert.equal(st.loadBootHint(), null, 'a clean browser has no session to restore');
         assert.equal(st.loadSavedIds().length, 0);
         assert.equal(st.hasWorkspaceHistory(), false, 'a virgin browser has no history, so it gets the deck');
+
+        // The shelf's own preferences: one record, validated field by field, patched rather than replaced.
+        assert.deepEqual(
+          st.loadDashboardPrefs(),
+          { grouping: 'file', layout: 'grid', sort: 'recent' },
+          'an untouched browser folds a file into one row'
+        );
+        st.saveDashboardPrefs({ layout: 'list' });
+        assert.deepEqual(st.loadDashboardPrefs(), { grouping: 'file', layout: 'list', sort: 'recent' });
+        st.saveDashboardPrefs({ sort: 'nonsense', grouping: 'screen' });
+        assert.deepEqual(
+          st.loadDashboardPrefs(),
+          { grouping: 'screen', layout: 'list', sort: 'recent' },
+          'a value outside the union falls back to the default instead of hiding every screen'
+        );
+        assert.equal(st.loadTheme(), 'dark', 'the shell is dark until the user says otherwise');
+        st.saveTheme('light');
+        assert.equal(st.loadTheme(), 'light', 'and the choice survives the reload it used to reset on');
         await st.loadSavedScreens();
         assert.equal(
           st.hasWorkspaceHistory(),
