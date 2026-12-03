@@ -3225,11 +3225,25 @@ try {
           /if \(handoff && !transferLandedRef\.current\) \{[\s\S]{0,140}setHandoffPrompt\('waiting'\)/,
           'a link from the plugin has to ask for the paste, or the sample design is what greets the user'
         );
-        assert.match(
-          appSrc,
-          /if \(toPersist\.some\(b => b\.source !== 'demo'\)\) \{\s*\n\s*transferLandedRef\.current = true;\s*\n\s*setHandoffPrompt\('off'\);/,
-          "only a real transfer may retire the prompt: the boot path routes the sample design through the same " +
-          'function, and an ungated retirement is what made "Ready from Figma" disappear before the paste ever happened'
+        // Two halves, and the browser E2E is what proved they are different bugs. (1) The *decision* to
+        // retire must come from who called — a store read that happens to return the saved sample is not the
+        // user's handoff — not from the payload's `source`, because a real paste can carry any source and a
+        // hydration can carry a real one. (2) The retirement must land in the same render as the work itself:
+        // it used to sit after `await Promise.all(toPersist.map(saveScreen))`, so for one frame the card was
+        // gone (`hasUserWork`) and the pill was up (`handoffPrompt` still 'waiting') — which is the "paste
+        // button is stuck" the E2E names out loud: "the pill must not outlive the transfer".
+        const hydrateCall = appSrc.match(/upsertScreens\(\s*loadedList,\s*announceMsg,\s*\{\s*retirePrompt:\s*Boolean\(incomingShareId\)\s*\}\s*\)/);
+        assert.ok(
+          hydrateCall,
+          'the boot hydration has to opt out of retiring the prompt, or loading the saved sample silences the ask for a paste'
+        );
+        const retireAt = appSrc.indexOf('setHandoffPrompt(\'off\');');
+        const writeAt = appSrc.indexOf('await Promise.all(toPersist.map(item => saveScreen(item)))');
+        assert.ok(retireAt > -1 && writeAt > -1, 'both the retirement and the persistence write should still exist');
+        assert.ok(retireAt < writeAt, 'the prompt must be retired before the store write, not after it — the gap between them is a visible, stuck pill');
+        assert.ok(
+          /if \(opts\.retirePrompt !== false\) \{\s*\n\s*transferLandedRef\.current = true;\s*\n\s*setHandoffPrompt\('off'\);/.test(appSrc),
+          'the retirement must stay gated on the caller, in one place, ahead of every await in upsertScreens'
         );
         const hookSrc = fs.readFileSync(path.join(WEB_DIR, 'src/lib/useTeamWorkspace.ts'), 'utf8');
         assert.match(hookSrc, /mergeHydration\(screensRef\.current, mergeRemoteScreens\(/, 'a workspace join must not wipe a paste that landed mid-read either');

@@ -493,8 +493,19 @@ export const App: React.FC = () => {
     rightWidth
   ]);
 
-  const upsertScreens = useCallback(async (incoming: DevReadyBundle[], announce?: string) => {
+  const upsertScreens = useCallback(async (incoming: DevReadyBundle[], announce?: string, opts: { retirePrompt?: boolean } = {}) => {
     if (!incoming.length) return;
+    // The prompt is a promise about the *next* transfer, so a transfer is what retires it — here, at the top,
+    // ahead of every await below. Retiring it late is the bug the browser E2E kept catching: a landed paste puts
+    // real work into `screens`, which hides the waiting card (`hasUserWork` is what keeps the card and the pill
+    // from ever showing together), while `handoffPrompt` was still 'waiting' for one more render — so the pill
+    // repainted in that gap and looked stuck, "Ready from Figma" sitting over a transfer that had already
+    // worked. Retiring it in this one place instead of in each caller is what keeps the promise from surviving
+    // a paste that landed by any door: clipboard, pill button, link, file drop.
+    if (opts.retirePrompt !== false) {
+      transferLandedRef.current = true;
+      setHandoffPrompt('off');
+    }
     const savedList: DevReadyBundle[] = [];
     setScreens(prev => {
       let nextList = [...prev];
@@ -566,15 +577,6 @@ export const App: React.FC = () => {
     setHasVisitedEditor(true);
     setShowReadyFeed(false);
     if (toPersist.some(b => b.source !== 'demo')) setShowSamplePill(false);
-    // "Ready from Figma — press ⌘V" is a promise about the next transfer, so only a transfer may retire it.
-    // Retiring it here rather than in each caller is what keeps it from surviving a paste that worked
-    // (clipboard, pill button, link, file drop) — but the boot path also routes the *sample* design through
-    // this function, and a demo screen is not the user's handoff. Gating on a real source is the difference
-    // between "pasted" and "the app finished loading", and the pill used to be lost on the second one.
-    if (toPersist.some(b => b.source !== 'demo')) {
-      transferLandedRef.current = true;
-      setHandoffPrompt('off');
-    }
     if (announce) notify(announce);
   }, [notify, activeScreenId, activeView, fitPageToScreen]);
 
@@ -743,7 +745,11 @@ export const App: React.FC = () => {
             : first.source === 'figma-plugin' && !isLatestPlugin
               ? `Loaded "${first.name}" — re-download Bridge Plugin v2.3 (.zip) in Import for multi-artboard sync & UPPERCASE textCase`
               : `Loaded "${first.name}"`;
-        await upsertScreens(loadedList, announceMsg);
+        // A store read is not a transfer: only a payload that actually arrived (a `?s=`/`#b=` link) may retire
+        // the prompt, or the sample design that happens to be saved silences the ask for a paste.
+        await upsertScreens(loadedList, announceMsg, {
+          retirePrompt: Boolean(incomingShareId)
+        });
         // Clean the query/hash payload from the address bar so refreshes never duplicate or re-import
         if (window.location.search || window.location.hash) {
           window.history.replaceState(null, '', '/inspect');
