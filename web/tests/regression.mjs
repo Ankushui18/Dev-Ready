@@ -3220,6 +3220,17 @@ try {
         assert.ok(!/startsWith\('DEVREADY1:'\)/.test(appSrc), 'the paste handler must not re-invent which clipboard shapes it accepts');
         assert.match(appSrc, /hydrating \|\| team\.state\.attaching \? \(/, 'the veil has to cover both the store read and a workspace join');
         assert.match(appSrc, /saveBootHint\(activeView, activeScreenId\)/, 'the session mirror must be written from the view state, or the next reload guesses');
+        assert.match(
+          appSrc,
+          /if \(handoff && !transferLandedRef\.current\) \{[\s\S]{0,140}setHandoffPrompt\('waiting'\)/,
+          'a link from the plugin has to ask for the paste, or the sample design is what greets the user'
+        );
+        assert.match(
+          appSrc,
+          /if \(toPersist\.some\(b => b\.source !== 'demo'\)\) \{\s*\n\s*transferLandedRef\.current = true;\s*\n\s*setHandoffPrompt\('off'\);/,
+          "only a real transfer may retire the prompt: the boot path routes the sample design through the same " +
+          'function, and an ungated retirement is what made "Ready from Figma" disappear before the paste ever happened'
+        );
         const hookSrc = fs.readFileSync(path.join(WEB_DIR, 'src/lib/useTeamWorkspace.ts'), 'utf8');
         assert.match(hookSrc, /mergeHydration\(screensRef\.current, mergeRemoteScreens\(/, 'a workspace join must not wipe a paste that landed mid-read either');
         // --- 7. no storage key may contain anything but ASCII ---------------------------------------

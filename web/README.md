@@ -189,8 +189,11 @@ npm --prefix web test          # suite 18: "Reload lands where you left off…"
 ```
 
 The mount-level check boots the real `App` in jsdom and asks what the *first paint* actually contains — the one
-thing a unit test cannot answer, and the exact shape of both reported bugs. It needs `jsdom`, deliberately not a
-declared dependency (CI installs what the lockfile names), so it skips with instructions when absent:
+thing a unit test cannot answer, and the exact shape of every bug reported about this flow. Each scenario owns a
+jsdom window and can paste, click a card, and `reload()`; a reload re-imports `App.js` under a fresh query string
+because `App` memoises its first-paint decision at module scope, so mounting the same instance twice would report
+the previous scenario's answer rather than proving anything. It needs `jsdom`, deliberately not a declared
+dependency (CI installs `jsdom@31` for the job), so it skips with instructions when absent:
 
 ```bash
 npm --prefix web install --no-save jsdom

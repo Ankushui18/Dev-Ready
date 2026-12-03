@@ -566,10 +566,15 @@ export const App: React.FC = () => {
     setHasVisitedEditor(true);
     setShowReadyFeed(false);
     if (toPersist.some(b => b.source !== 'demo')) setShowSamplePill(false);
-    // "Ready from Figma — press ⌘V" is a promise about the next transfer. Retire it here rather than in
-    // each caller so it can never survive a paste that worked (clipboard, pill button, link, file drop).
-    transferLandedRef.current = true;
-    setHandoffPrompt('off');
+    // "Ready from Figma — press ⌘V" is a promise about the next transfer, so only a transfer may retire it.
+    // Retiring it here rather than in each caller is what keeps it from surviving a paste that worked
+    // (clipboard, pill button, link, file drop) — but the boot path also routes the *sample* design through
+    // this function, and a demo screen is not the user's handoff. Gating on a real source is the difference
+    // between "pasted" and "the app finished loading", and the pill used to be lost on the second one.
+    if (toPersist.some(b => b.source !== 'demo')) {
+      transferLandedRef.current = true;
+      setHandoffPrompt('off');
+    }
     if (announce) notify(announce);
   }, [notify, activeScreenId, activeView, fitPageToScreen]);
 
@@ -785,12 +790,6 @@ export const App: React.FC = () => {
               setSelectedLayerId(best.root.id);
               setShowSamplePill(false);
             }
-          } else if (landing.kind === 'waiting' && handoff) {
-            // This is the only place the prompt is armed, and it was missing — which is why the "Ready from
-            // Figma — press ⌘V" affordance never appeared on a fresh handoff and the sample design was what
-            // greeted the paste instead. The prompt is derived state: `upsertScreens` turns it off when a
-            // transfer lands, and nothing re-arms it, so arming it here cannot make a stuck pill.
-            setHandoffPrompt('waiting');
           }
         }
       }

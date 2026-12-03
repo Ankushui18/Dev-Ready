@@ -33,20 +33,24 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 - **`/api/handoff` can now be backed by Supabase (Postgres/PostgREST), not just Upstash Redis.** A share link is only as short as the store behind it: with no durable store the API answers `durable: false`, and the studio hands out a self-contained `#b=` link that carries the whole screen in the URL. `web/supabase/schema.sql` creates one table (`devready_kv`: key, jsonb value, `expires_at`) and one `security definer` function (`devready_incr`) — no client library, no runtime dependency, just `fetch()`. Setting `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` makes every handoff link ~120 characters, revocable, TTL'd 1–30 days, and queryable SQL. The same store now backs team sync, MCP tokens and the per-IP rate limiter: rate-limit and metric counters go through `devready_incr` because a read-then-write would let two concurrent requests both see the old count, and expired rows are treated as missing on read rather than waiting for a cron sweep. `GET /api/health` reports `backend: 'supabase'` and a 404 there names the schema file to run.
 
 ### Fixed
-- **The "Ready from Figma — press ⌘V" prompt never appeared, which is why pasting looked stuck.** The
-  handoff entry (`?from=figma`) decides between "open the screen you were last in" and "wait for the paste".
-  The first branch was wired up and the second one was not — `handoffPrompt` was only ever turned *off*, so a
-  browser with nothing real imported showed the **sample design** where the paste instruction should have
-  been, and the sample is exactly what a paste would then have to overwrite. `App.tsx` now arms
-  `setHandoffPrompt('waiting')` on that branch, and the reload check asserts the card is on screen.
-- **`web/scripts/reload-boot-check.mjs` could not prove a reload, and its scenarios leaked into each other.**
-  It mounted the same module instance twice (so `App`'s module-scope boot cache was warm, and the "reload"
-  reported the *previous* scenario's decision) and it removed jsdom's globals before killing the window, so
-  a pending `setState` crashed react-dom after the last assertion and the process hung for minutes before
-  printing a verdict. Mounts now take a process-wide import sequence and `close()` calls `dom.close()`; the
-  file ends with an explicit exit. Two new scenarios drive the real flows — paste ⌘V once from the handoff
-  entry, and click a card from the dashboard — and assert that the **app itself** writes the boot mirror that
-  the next reload reads, which no earlier scenario proved. 4/4 → 6/6.
+- **The "Ready from Figma — press ⌘V" prompt vanished before the paste, which is what made pasting look
+  stuck.** The prompt is derived state: the handoff entry (`?from=figma`) arms it, and `upsertScreens` retires
+  it when a transfer lands — so it can never survive a paste that worked, which was the earlier fix. The
+  retirement was unconditional, and the boot path routes the **built-in sample design** through that same
+  function, so a browser whose store already held the sample armed the prompt and switched it off again in the
+  same tick. What the user got was the sample project where the paste instruction should have been: no card,
+  no pill, and a canvas the paste would then have had to overwrite. `upsertScreens` retires the prompt only for
+  a real source (`b.source !== 'demo'`), which is also what `transferLandedRef` always meant — a transfer
+  landed, not "the app finished loading".
+- **`web/scripts/reload-boot-check.mjs` could not prove a reload, which is why the bug above survived it.**
+  Every scenario mounted the same module instance, and `App` memoises its first-paint decision at module scope
+  — so a "reload" reported the previous scenario's answer. It also deleted jsdom's globals without closing the
+  window, so a pending `setState` threw through react-dom after the last assertion and the run hung for minutes
+  before printing its verdict (measured: 443s). Mounts now take a process-wide import sequence, `close()` calls
+  `dom.close()`, and the file exits on its own. Two new scenarios drive the real flows instead of seeded
+  fixtures — ⌘V once from `?from=figma`, and a card click from the dashboard — and assert that the **app
+  itself** writes the boot mirror the next reload reads. The first fails on the unfixed app; the three
+  scenarios before it passed because they handed the app the hint it was supposed to have written. 4/4 → 6/6.
 - **A share link you can actually send.** With no durable store configured the Studio fell back to the
   self-contained `#b=` link — the whole design inside the URL — and was allowed to build one up to **56,000
   characters**, longer than Slack's entire message limit, so pasting into Slack produced nothing. The cap is now
