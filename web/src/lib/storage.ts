@@ -16,6 +16,13 @@ const CODEGEN_KEY = 'devready-studio-codegen-sizing-v1';
  * (or a private window) corrects the mirror on the next boot instead of promising a screen it cannot open.
  */
 const SAVED_IDS_KEY = 'devready-studio-saved-ids-v1';
+/**
+ * That this browser has held a screen of the user's own at some point. It is written by a save and by a
+ * delete, never by a read: the saved-ids mirror goes back to `[]` when the workspace is emptied, and
+ * "empty because you deleted everything" has to stay distinguishable from "empty because nobody has been
+ * here yet" — otherwise the built-in sample deck walks back onto a shelf the owner just cleared.
+ */
+const WORKSPACE_USED_KEY = 'devready-studio-workspace-used-v1';
 const BOOT_KEY = 'devready-studio-boot-hint-v1';
 
 function readJson<T>(key: string, fallback: T): T {
@@ -41,11 +48,28 @@ export function loadSavedIds(): string[] {
   return Array.isArray(ids) ? ids.filter(id => typeof id === 'string') : [];
 }
 
-function rememberSavedId(id: string): void {
+function rememberSavedId(id: string, source?: string): void {
   if (!id) return;
+  // Marking happens before the de-duplication return: re-saving the screen that is already listed is still
+  // proof the workspace was used, and the mark is what the next first paint reads.
+  if (source !== 'demo') markWorkspaceUsed();
   const ids = loadSavedIds();
   if (ids.includes(id)) return;
   writeJson(SAVED_IDS_KEY, [...ids, id]);
+}
+
+/** A screen of the user's own was stored here — see WORKSPACE_USED_KEY for why this outlives a delete-all. */
+export function markWorkspaceUsed(): void {
+  writeJson(WORKSPACE_USED_KEY, true);
+}
+
+/**
+ * Whether this browser has ever held work of its own. Synchronous and cheap on purpose: `App.tsx` reads it
+ * while deciding what to put in `useState`, before IndexedDB has answered, because a sample deck that paints
+ * for one frame on an emptied workspace is the same bug wearing a shorter dress.
+ */
+export function hasWorkspaceHistory(): boolean {
+  return readJson<unknown>(WORKSPACE_USED_KEY, null) === true;
 }
 
 function forgetSavedId(id: string): void {
@@ -191,7 +215,7 @@ export async function saveScreen(bundle: DevReadyBundle): Promise<void> {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       tx.objectStore(STORE_NAME).put(bundle);
       tx.oncomplete = () => {
-        rememberSavedId(bundle.id);
+        rememberSavedId(bundle.id, bundle.source);
         resolve();
       };
       tx.onerror = () => reject(tx.error);
@@ -203,7 +227,7 @@ export async function saveScreen(bundle: DevReadyBundle): Promise<void> {
       if (idx >= 0) list[idx] = bundle;
       else list.unshift(bundle);
       localStorage.setItem(FALLBACK_KEY, JSON.stringify(list));
-      rememberSavedId(bundle.id);
+      rememberSavedId(bundle.id, bundle.source);
     } catch {
       // ignore quota error
     }

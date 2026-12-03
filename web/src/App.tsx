@@ -26,6 +26,8 @@ import { findLayerById, findParentMap } from './lib/measure';
 import { computePageArtboardLayout } from './lib/pageLayout';
 import {
   deleteScreen,
+  hasWorkspaceHistory,
+  markWorkspaceUsed,
   loadPinnedIds,
   loadRecentsMap,
   loadBootHint,
@@ -128,6 +130,23 @@ function bootDecision(): BootDecision {
   return bootDecisionCache;
 }
 
+/**
+ * What the workspace holds on the very first paint, before IndexedDB has answered.
+ *
+ * The sample deck is a first-run affordance, so it is seeded only for a browser that has never held work of
+ * its own. "Never" has two proofs, and the second one exists for the upgrade: the mark below is new, so a
+ * reader who deleted their files on an earlier build has no mark — but opening a screen of their own wrote an
+ * entry into the recents mirror, and nothing prunes it. That map is therefore evidence of a workspace that
+ * existed, and the first boot on this build turns it into the mark so every later one is exact.
+ */
+function initialScreens(): DevReadyBundle[] {
+  if (!hasWorkspaceHistory()) {
+    const demoIds = new Set(DEMO_SCREENS.map(d => d.id));
+    if (Object.keys(loadRecentsMap()).some(id => typeof id === 'string' && !demoIds.has(id))) markWorkspaceUsed();
+  }
+  return hasWorkspaceHistory() ? [] : DEMO_SCREENS;
+}
+
 export const App: React.FC = () => {
   const [activeView, setActiveView] = useState<'home' | 'editor'>(() => bootDecision().view);
   const [hasVisitedEditor, setHasVisitedEditor] = useState<boolean>(() => bootDecision().view === 'editor');
@@ -135,14 +154,16 @@ export const App: React.FC = () => {
   const [hydrating, setHydrating] = useState<boolean>(() => bootDecision().veil);
   const [recentsMap, setRecentsMap] = useState<Record<string, number>>(() => loadRecentsMap());
   const [pinnedIds, setPinnedIds] = useState<string[]>(() => loadPinnedIds());
-  const [screens, setScreens] = useState<DevReadyBundle[]>(DEMO_SCREENS);
+  const [screens, setScreens] = useState<DevReadyBundle[]>(initialScreens);
   const pwa = usePwaState();
   const [offlineBannerDismissed, setOfflineBannerDismissed] = useState(false);
 
   useEffect(() => {
     if (pwa.isOnline) setOfflineBannerDismissed(false);
   }, [pwa.isOnline]);
-  const [activeScreenId, setActiveScreenId] = useState<string>(() => bootDecision().screenId || DEMO_SCREENS[0].id);
+  const [activeScreenId, setActiveScreenId] = useState<string>(
+    () => bootDecision().screenId || (hasWorkspaceHistory() ? '' : DEMO_SCREENS[0].id)
+  );
   const [selectedLayerId, setSelectedLayerId] = useState<string>(
     DEMO_SCREENS[0].root.children?.[2]?.children?.[0]?.id || DEMO_SCREENS[0].root.id
   );
@@ -208,10 +229,18 @@ export const App: React.FC = () => {
   // The id to open is a hint, not a promise: it comes from a localStorage mirror that can outlive the row
   // it named, and on a handoff entry it is the seed value — the sample deck. `pickActiveScreen` keeps that
   // from ever putting the sample on the canvas of someone who has their own work here.
+  // `workspaceHasHistory` is read per render rather than cached: it flips the moment this session stores its
+  // first real screen, and every rule below wants the current answer.
+  const workspaceHasHistory = hasWorkspaceHistory();
   const activeScreen = useMemo(
     () => pickActiveScreen(screens, activeScreenId) || DEMO_SCREENS[0],
     [screens, activeScreenId]
   );
+  // An emptied workspace still needs *a* bundle to satisfy the editor's props, and `DEMO_SCREENS[0]` above is
+  // that placeholder — never what the user is shown, because every surface that could render it is gated on
+  // `screens` holding it: the editor bounces to Home, `editorScreens` returns nothing, and Home's
+  // "return to" chip only names a screen that still exists.
+  const activeScreenExists = screens.some(s => s.id === activeScreen.id);
 
   // Scope the Inspect Editor sidebar & Ready-for-dev feed strictly to the active project:
   // Real imported files NEVER mix built-in sample files into their sidebar.
@@ -224,12 +253,30 @@ export const App: React.FC = () => {
       const sameFile = realScreens.filter(s => s.fileName === activeScreen.fileName);
       if (sameFile.length > 0) return sameFile;
     }
-    return realScreens.length > 0 ? realScreens : [activeScreen];
-  }, [screens, activeScreen]);
+    if (realScreens.length > 0) return realScreens;
+    // A first run shows the sample in the sidebar because it is the only thing there. An emptied workspace
+    // shows nothing — that hole is the honest answer, and the waiting card explains it.
+    return workspaceHasHistory ? [] : [activeScreen];
+  }, [screens, activeScreen, workspaceHasHistory]);
 
   useEffect(() => {
     setActiveTokenMode(activeScreen.tokenModes?.[0] || '');
   }, [activeScreen.id, activeScreen.tokenModes]);
+
+  // ...and never leave the user standing in an editor whose screen was just deleted out from under them. The
+  // two loading flags are in the condition because an import in flight has not put its screen in `screens`
+  // yet — bouncing to Home while a bundle is decrypting would land the user one click away from their own file.
+  useEffect(() => {
+    if (
+      activeView === 'editor' &&
+      !activeScreenExists &&
+      !hydrating &&
+      !loadingCloud &&
+      !screens.some(s => s.source === 'demo')
+    ) {
+      setActiveView('home');
+    }
+  }, [activeView, activeScreenExists, hydrating, loadingCloud, screens]);
 
   const selectedLayer = useMemo(
     () => findLayerById(activeScreen.root, selectedLayerId) || activeScreen.root,
@@ -762,10 +809,15 @@ export const App: React.FC = () => {
         // yours — and when the restored screen id still pointed at one of them, the sidebar filtered itself
         // down to the sample and your own files disappeared from it.
         mergedScreens = withoutSampleDeck(merged);
-        setScreens(prev => withoutSampleDeck(mergeHydration(withoutSampleDeck(prev), mergedScreens)));
+        setScreens(prev => withoutSampleDeck(mergeHydration(withoutSampleDeck(prev, true), mergedScreens), true));
         // The id has to follow the list, or the next reload reads a mirror that names a screen no longer
         // here and `pickActiveScreen` has to cover for it on every single paint.
         setActiveScreenId(cur => pickActiveScreen(mergedScreens, cur)?.id ?? cur);
+      } else if (hasWorkspaceHistory()) {
+        // Nothing came back because the owner deleted it all — not because this is a first run. The seed is
+        // the only thing in `screens` here, and dropping it is the whole fix; a ⌘V that landed mid-read is a
+        // real row, so `withoutSampleDeck` keeps it.
+        setScreens(prev => withoutSampleDeck(prev, true));
       }
       setHydrating(false);
 
@@ -1278,6 +1330,9 @@ export const App: React.FC = () => {
 
   const handleDeleteScreen = async (id: string) => {
     const removed = screens.find(s => s.id === id);
+    // Deleting your own work is still using the workspace: after the last row goes, the store reads as empty
+    // and only this mark tells the next boot "empty", not "unused".
+    if (removed && removed.source !== 'demo') markWorkspaceUsed();
     await deleteScreen(id);
     setScreens(prev => {
       const next = prev.filter(s => s.id !== id);
@@ -1384,7 +1439,7 @@ export const App: React.FC = () => {
           screens={screens}
           recentsMap={recentsMap}
           pinnedIds={pinnedIds}
-          lastActiveScreen={activeScreen}
+          lastActiveScreen={activeScreenExists ? activeScreen : null}
           hasVisitedEditor={hasVisitedEditor}
           theme={theme}
           onOpenScreen={handleSelectScreen}

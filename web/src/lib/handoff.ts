@@ -54,12 +54,17 @@ export function decideHandoffLanding(
  * the sidebar, and the whole sidebar whenever the restored screen id still pointed at it. If you have
  * added a file, the sample is not part of your workspace and is never shown as if it were.
  *
- * A first run — nothing of the user's own yet — keeps the deck: it is the only thing there to learn from,
- * and the waiting card that offers it is only rendered in exactly that state.
+ * A first run — nothing of the user's own yet, and none ever — keeps the deck: it is the only thing there to
+ * learn from, and the waiting card that offers it is only rendered in exactly that state.
+ *
+ * `emptiedWorkspace` is the other empty, and it used to be indistinguishable from a first run: the owner
+ * deleted every screen. Row count alone cannot tell those apart, so the caller says which one it is (the app
+ * asks storage, which remembers a save or a delete forever) and the deck stays out. Without that second
+ * argument, deleting all of your files put three sample cards back on the shelf you had just cleared.
  */
-export function withoutSampleDeck<T extends HandoffScreen>(screens: T[]): T[] {
+export function withoutSampleDeck<T extends HandoffScreen>(screens: T[], emptiedWorkspace = false): T[] {
   const real = screens.filter(s => s && !isDemo(s));
-  return real.length ? real : screens;
+  return real.length || emptiedWorkspace ? real : screens;
 }
 
 /**
