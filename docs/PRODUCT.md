@@ -141,6 +141,76 @@ Sequence, because each step breaks something if it goes first:
 3. Vercel: rename the project, then redeploy production from the branch that has step 1.
 4. Only then the Figma Community listing, which is where the name becomes permanent.
 
+## 3c. The nearest competitor, read from their own pages — Locofy (3 Dec 2026)
+
+**The decision this section exists to support: do not become Locofy. Become the half of the handoff they
+don't do, and say the pricing sentence they cannot say.** Locofy is a *conversion* business: it spends model
+tokens to produce code, so it must meter, seat and monetise that spend. We spend nothing per design — the
+codegen is a deterministic function of the layer tree — so "free, unlimited, nothing uploaded" is not a
+charity tier for us, it is the structural consequence of having no model in the loop. Every marketing line
+worth having comes out of that asymmetry, and every feature worth *refusing* comes in through the door that
+would close it.
+
+### What they are, from where they say it
+
+| | Locofy | Source |
+| --- | --- | --- |
+| Inputs | Figma **and Penpot**, a design link, a CLI, a VS Code extension, and MCP inside Cursor / Claude Code / Copilot / Windsurf | [pricing](https://www.locofy.ai/pricing), [review](https://toolquestor.com/tool/locofyai) |
+| Web outputs | React, Next.js, Vue, Angular, Gatsby, HTML/CSS | [review](https://agent-finder.co/reviews/locofy) |
+| Native outputs | React Native, Flutter, SwiftUI, Jetpack Compose | same |
+| How | "Large Design Models" + Auto-Tagging of interactive layers, then a Builder IDE (Auto-Components → props), then export | [locofy.ai/pricing](https://www.locofy.ai/pricing) |
+| Metering | **LDMtokens**: Free = all Hobby features for 7 days with 2,000 tokens, then *auto-converts* to Hobby. Hobby $40/mo = 2,000 tokens, 1 frame at a time, **10 frames per project**. Pro $80/mo = 4,000 tokens, **25 frames per project**. Multi-frame, unlimited frames, GitHub sync, custom components, private cloud/self-host = **Enterprise, quote-only** | pricing page, corroborated by [aitoolscoop](https://aitoolscoop.com/tool/locofy-ai/) and [the Sep 2026 comparison](https://omidsaffari.com/blog/v0-alternatives-for-design-to-code-2026) |
+| Privacy | Hobby: **"Your content may be used to improve the platform."** Pro and up: never used to train. SOC2 + ISO, on-prem at Enterprise | pricing page |
+| Responsive | Define breakpoints in Figma → generated media queries; **paid plans only**, and their own troubleshooting doc says output quality depends on Auto Layout, with poor structure surfacing as junk CSS and divs | [review](https://agent-finder.co/reviews/locofy), [comparison](https://omidsaffari.com/blog/v0-alternatives-for-design-to-code-2026) |
+| Round trip | Builder can push to GitHub, **but changes in GitHub do not sync back into Builder** — so the second export is the real test, and it can fork history against the engineers | [comparison](https://omidsaffari.com/blog/v0-alternatives-for-design-to-code-2026) |
+| Third-party quality claim | ~85% of elements tagged correctly on a first pass for a landing page; a dashboard needed 15–20 min of manual tag fixing; filter/sort logic not inferred | [review](https://agent-finder.co/reviews/locofy) — *their test, not ours; we have not run Locofy (it needs an account and a card)* |
+
+### The parts worth stealing, and the cheapest version of each
+
+1. **A framework the repo's engineers actually use: Next.js.** We emit 12 targets (`web/src/lib/codegen.ts`
+   `CODE_TARGETS`) — React+TS+Tailwind, React+Tailwind, React+CSS, HTML+CSS, Vue 3, Svelte, Tailwind
+   classes, CSS properties, RN, SwiftUI, Compose, Flutter. The two named first-party web frameworks Locofy
+   leads with are React and **Next.js**, and we have no Next target; Svelte is one we have and their lists
+   omit. The honest cheap version is not a new generator — it is our React+TS+Tailwind output written into
+   `app/router/[page]/page.tsx` shape with `<Image>` for image fills and `"use client"` only where state
+   actually appears. `docs/plugin-vs-web-codegen.md` already documents the target contract; extend it.
+2. **Name the pre-flight we already have.** Their weak spot is documented by them: conversion quality rides
+   on Auto Layout and grouping, and messy files come out as junk markup. `web/src/lib/lint.ts` already
+   computes `error`/`warn` issues in `a11y`, `token` and `grid` categories over the same tree. Packaging that
+   as a score shown *before* anyone asks for code — "this frame will convert cleanly / these 6 layers are why
+   it won't" — costs a panel section and answers the one question every design-to-code tool makes the user
+   guess. Belongs in §4 between rows 6 and 8.
+3. **"Design context for your AI" is a first-class button, not a by-product.** We already ship both ends:
+   `api/mcp.js` serves `get_design_context`, `list_layers`, `get_layer_spec`, `get_design_tokens` behind
+   128-bit per-design capability tokens, and `web/src/lib/aiContext.ts` builds the same pack for pasting into
+   a chat. Locofy sells MCP access on paid tiers. So the line writes itself — *free, and the token scopes to
+   one design, not one seat* — but the button has to be findable from the Inspector, not only in `/api/mcp`.
+4. **Their round-trip gap is our whole story.** Because their Builder push does not pull, the second export
+   competes with the engineers' repo. Ours has no repo to fight: the design is read, annotated and measured
+   in the browser, `?p=` workspaces are revision-arbitrated server-side (`web/api/project.js` refuses a stale
+   write and the client is not allowed to auto-retry it), and the code is copied out per frame. That is a
+   *review* product rather than a *conversion* product, and it is the sentence for the listing's first line.
+
+### What we refuse, and why it is a refusal rather than a backlog item
+
+- **AI tagging / agent-mode refinement / a Builder IDE.** Any of these puts a model between the design and
+  the answer, which means a meter, a seat count, and a server that reads the file. All three contradict the
+  product as decided in §3b and §6: free tier, zero-knowledge share links, no account. If a competitor's
+  feature only fits by breaking the pricing promise, it is positioning, not a gap.
+- **Training on user content at any tier** — not because it is unethical to sell it, but because our server
+  never sees plaintext: `?s=` payloads are AES-GCM with the key in the fragment. Keep that as the wall.
+- **Penpot import**, for now (they have it, we read Figma REST + the bridge plugin). Their file format is
+  documented and a converter is a weekend, but the audience overlap with a Figma-plugin distribution channel is
+  small; revisit when the §4 row 3 listing is live and the numbers say otherwise.
+
+### What is still unchecked here
+
+Locofy's Figma Community *plugin* install count — the search turned up only their old
+"Locofy FREE BETA" community **file** (898 users, updated ~4 years ago), not the plugin's numbers, so
+do not quote a distribution figure for them until someone reads the listing. And §4's ranking has not been
+reshuffled for these four items on purpose: rows 1–3 (name, repo About, the Figma listing) gate everything
+below them, including any Next.js target.
+
 ## 4. The gaps, ranked by (impact ÷ effort)
 
 | # | Gap | Why it is the bottleneck | Cost | Who |
@@ -157,6 +227,8 @@ Sequence, because each step breaks something if it goes first:
 | 10 | Docs site for the long tail | `docs/FAQ.md`, `plugin-vs-web-codegen.md`, `ARCHITECTURE.md` are written and unindexable | fold into §5 | `code` |
 | 11 | Reliability you can point at | `/api/health` already reports `backend`, `durableCloudStorage`, `configured`; give it a public status page and let the keepalive cron write an uptime trail | small | `code` |
 | 12 | Accounts | **Deliberately not a gap.** No sign-in is the differentiator; the workspace link + device-held edit token is the identity model. Revisit only if a paid team tier survives §6 | — | — |
+| 13 | Next.js code target (§3c.1) | Their headline web output and our only missing mainstream one; reuses the React+TS+Tailwind emitter instead of a new generator | 1 PR | `code` |
+| 14 | Surface `lint.ts` as a pre-flight score (§3c.2) | Converts their documented weakness (Auto Layout dependence) into our differentiator, from a module that already runs on every bundle | hours | `code` |
 
 ## 5. SEO, concretely
 
