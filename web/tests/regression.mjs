@@ -1065,6 +1065,66 @@ try {
       !wsWithRealHtml.includes('Revenue Overview — Desktop') && !wsWithRealHtml.includes('Mobile Checkout — iOS'),
       'Sample files must stay out of Recents once the user has real imported designs'
     );
+    // The rail's "Sample files" row is the section the app now empties once you have your own work, so it has
+    // to follow the list rather than outlive it: shown while sample screens are in it, gone when they are not.
+    // `wsWithRealHtml` deliberately still passes the deck in (that is what Recents is being checked against);
+    // the row is asserted off a real-screens-only render, which is what App.tsx hands this component now.
+    assert.ok(wsWithRealHtml.includes('Sample files'), 'while the deck is in the list the rail has to point at it');
+    const wsWithRealOnly = renderToStaticMarkup(
+      React.createElement(WorkspaceHome, {
+        screens: [realImported],
+        recentsMap: {},
+        pinnedIds: [],
+        lastActiveScreen: realImported,
+        hasVisitedEditor: true,
+        theme: 'dark',
+        onOpenScreen: noop,
+        onShareScreen: noop,
+        onTogglePin: noop,
+        onDuplicateScreen: noop,
+        onRenameScreen: noop,
+        onStatusChange: noop,
+        onDeleteScreen: noop,
+        onOpenImport: noop,
+        onQuickImportUrl: noop,
+        onNotify: noop,
+        onToggleTheme: noop,
+        onOpenCmdK: noop,
+        onOpenShortcuts: noop
+      })
+    );
+    assert.ok(wsWithRealOnly.includes('Approve New Device'), 'the one real screen still renders');
+    assert.ok(
+      !wsWithRealOnly.includes('Sample files'),
+      'a rail row for a section this workspace has nothing to put in is a second door to the sample, after the ask was for it to stop showing'
+    );
+    const wsWithSamplesOnly = renderToStaticMarkup(
+      React.createElement(WorkspaceHome, {
+        screens: demoMod.DEMO_SCREENS,
+        recentsMap: {},
+        pinnedIds: [],
+        lastActiveScreen: demoMod.DEMO_SCREENS[0],
+        hasVisitedEditor: true,
+        theme: 'dark',
+        onOpenScreen: noop,
+        onShareScreen: noop,
+        onTogglePin: noop,
+        onDuplicateScreen: noop,
+        onRenameScreen: noop,
+        onStatusChange: noop,
+        onDeleteScreen: noop,
+        onOpenImport: noop,
+        onQuickImportUrl: noop,
+        onNotify: noop,
+        onToggleTheme: noop,
+        onOpenCmdK: noop,
+        onOpenShortcuts: noop
+      })
+    );
+    assert.ok(
+      wsWithSamplesOnly.includes('Sample files'),
+      'a first run keeps the door to the sample deck open — the suppression rule is about a workspace with work in it'
+    );
 
     // Visual Fidelity checks: SVG vector icons must NEVER get wrapper borders/fills; UPPERCASE & single-line nowrap work
     const fidelityBundle = {
@@ -2616,6 +2676,61 @@ try {
       );
       assert.deepEqual(ho.decideHandoffLanding([], {}), { kind: 'waiting' });
 
+      // --- 2b. a design re-copied a second ago beats a screen the user last opened yesterday ----
+      // `recents` is when a screen was last *opened*, so chained ahead of `updatedAt` it keeps an old
+      // favourite in front of the file that has only just arrived from Figma — which is the complaint
+      // "Copy for Web opened my old file". Both stamps have to be read per screen and then compared.
+      const day = 86_400_000;
+      const week = 7 * day;
+      const iso = ms => new Date(Date.now() - ms).toISOString();
+      const justCopied = { id: 'figma-home', source: 'figma-plugin', name: 'Home', updatedAt: iso(60_000) };
+      const staleFavourite = { id: 'figma-old', source: 'figma-plugin', name: 'Old deck', updatedAt: iso(30 * week) };
+      const recents = { [justCopied.id]: Date.now() - week, [staleFavourite.id]: Date.now() - day };
+      assert.deepEqual(
+        ho.decideHandoffLanding([staleFavourite, justCopied], recents),
+        { kind: 'screen', id: 'figma-home' },
+        'the screen you just copied opens, not the one the browser happens to remember opening recently'
+      );
+      assert.deepEqual(
+        ho.decideHandoffLanding([justCopied, staleFavourite], { [justCopied.id]: Date.now() }),
+        { kind: 'screen', id: 'figma-home' },
+        'and a screen opened after it was copied keeps its place — a re-sync must not steal it'
+      );
+
+      // --- 2c. the built-in sample is a first-run affordance, not a row in someone else's workspace ---
+      // The repro, measured: `screens` is seeded with the deck so the first paint has something to show,
+      // the store read returns only the user's screens, and mergeHydration keeps whatever the read never
+      // saw — so the three sample screens came back on every reload, in front of their own work.
+      const mine = [
+        { id: 'figma-a', source: 'figma-plugin', updatedAt: '2026-12-01T00:00:00.000Z' },
+        { id: 'figma-b', source: 'figma-plugin', updatedAt: '2026-12-02T00:00:00.000Z' }
+      ];
+      const bo = await import(pathToFileURL(path.join(OUT_DIR, 'lib/boot.js')).href);
+      const rawMerge = bo.mergeHydration(demo, mine).map(s => s.id);
+      assert.ok(
+        rawMerge.length === demo.length + 2 && rawMerge[0] === demo[0].id,
+        'the merge on its own is the leak: it re-adds the seed it never saw, in front'
+      );
+      assert.deepEqual(
+        ho.withoutSampleDeck(bo.mergeHydration(demo, mine)).map(s => s.id),
+        ['figma-a', 'figma-b'],
+        'which is why withoutSampleDeck has to run through the hydration merge, not just beside it'
+      );
+      const realOnly = ho.withoutSampleDeck([...mine, ...demo]);
+      assert.deepEqual(realOnly.map(s => s.id), ['figma-a', 'figma-b']);
+      assert.deepEqual(ho.withoutSampleDeck(demo).map(s => s.id), demo.map(s => s.id), 'a first run keeps the sample: it is the only thing there to learn from');
+      const untouched = [...demo, ...mine];
+      ho.withoutSampleDeck(untouched);
+      assert.equal(untouched.length, demo.length + 2, 'and it must not mutate the list it is given');
+
+      // The id to open is a hint from a localStorage mirror that can outlive the row it named.
+      assert.equal(ho.pickActiveScreen(realOnly, 'figma-b').id, 'figma-b', 'a live id is honoured');
+      assert.equal(ho.pickActiveScreen(realOnly, demo[0].id).id, 'figma-a', 'a sample id must not open the sample once real work exists');
+      assert.equal(ho.pickActiveScreen(realOnly, 'deleted-screen').id, 'figma-a', 'a stale id opens the newest real screen, not nothing');
+      assert.equal(ho.pickActiveScreen(realOnly, null).id, 'figma-a', 'a handoff entry starts with no guess at all');
+      assert.equal(ho.pickActiveScreen(demo, demo[1].id).id, demo[1].id, 'while the sample is all there is, it is the workspace');
+      assert.equal(ho.pickActiveScreen([], null), undefined, 'an empty workspace has no screen, and the caller decides what that means');
+
       // --- 3. a failed paste says what actually happened ----------------------------------------
       assert.match(ho.pasteFailureNote(''), /Nothing on the clipboard/);
       assert.match(ho.pasteFailureNote('   \n'), /Nothing on the clipboard/);
@@ -3322,7 +3437,29 @@ try {
         // `setScreens(merged)` over folding the read into live state. A unit test of mergeHydration cannot
         // catch a boot effect that stops calling it, so the suite checks the call site directly.
         const appSrc = fs.readFileSync(path.join(WEB_DIR, 'src/App.tsx'), 'utf8');
-        assert.match(appSrc, /setScreens\(prev => mergeHydration\(prev, merged\)\)/, 'the IndexedDB restore must fold into live state, not replace it');
+        assert.match(
+          appSrc,
+          /setScreens\(prev => withoutSampleDeck\(mergeHydration\(withoutSampleDeck\(prev\), mergedScreens\)\)\)/,
+          'the IndexedDB restore must fold into live state, not replace it — and both sides go through withoutSampleDeck, or the seeded deck survives the merge as a "fresh" row'
+        );
+        assert.match(
+          appSrc,
+          /return withoutSampleDeck\(inserted\.length > 0 \? \[\.\.\.inserted, \.\.\.nextList\] : nextList\)/,
+          'the same rule on the paste path: a landed transfer retires the sample from the sidebar, not just from the next reload'
+        );
+        assert.ok(!/setScreens\(prev => mergeHydration\(prev, merged\)\)/.test(appSrc), 'a bare mergeHydration at the call site re-adds the seeded sample');
+        assert.match(appSrc, /setActiveScreenId\(cur => pickActiveScreen\(mergedScreens, cur\)\?\.id \?\? cur\)/, 'the restored screen id has to follow the list it is reading');
+        assert.match(appSrc, /pickActiveScreen\(screens, activeScreenId\)/, 'the canvas must not open a sample screen while real work exists');
+        assert.ok(
+          appSrc.indexOf('const primary = toPersist[0];') < appSrc.indexOf('await Promise.all(toPersist.map(item => saveScreen(item)));'),
+          'a landed transfer must open before it is persisted — an await ahead of the activation is how a pasted design leaves the old screen on the canvas'
+        );
+        assert.match(appSrc, /handoff && \(await adoptClipboardHandoff\(\)\)/, 'a handoff entry has to read the clipboard it was sent for, or the tab opens on whatever was last looked at');
+        assert.match(appSrc, /navigator\.clipboard\?\.readText/, 'and it reads through the clipboard API, with the pill still there for the browsers that refuse');
+        assert.ok(
+          !/await adoptClipboardHandoff\(\)[\s\S]{0,80}notify\(/.test(appSrc),
+          'a clipboard this app may not read is a normal Tuesday, not something to announce'
+        );
         assert.ok(!/setScreens\(merged\)/.test(appSrc), 'a wholesale setScreens(merged) in the boot path is the paste-eating bug coming back');
         assert.match(appSrc, /isPasteable\(text\)/, 'the paste gate must stay the shared predicate, not a local startsWith list');
         assert.ok(!/startsWith\('DEVREADY1:'\)/.test(appSrc), 'the paste handler must not re-invent which clipboard shapes it accepts');

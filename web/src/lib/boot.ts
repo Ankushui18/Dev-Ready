@@ -15,6 +15,13 @@
  *    lands in between is a ⌘V paste, which the on-screen pill invites you to do at exactly that moment.
  *    `mergeHydration` is the one place that decides who wins, and it is used by every late-arriving writer
  *    (IndexedDB restore, shared-workspace join, cloud link) so they cannot disagree.
+ *
+ * 3. **The sample deck is a first-run affordance, not a row in your workspace.** `screens` has to be seeded
+ *    synchronously (rule 1 explains why), and rule 2's `mergeHydration` keeps whatever the store read never
+ *    saw — correct for a paste that landed mid-read, wrong for the seed: the sample survived every reload,
+ *    sat at the front of the list, and took the whole sidebar over whenever the restored `screenId` still
+ *    pointed at one of its screens. `withoutSampleDeck` and `pickActiveScreen` in `lib/handoff.ts` are the
+ *    two places that own that rule: the list the workspace keeps, and the screen the canvas opens.
  */
 
 export type BootView = 'home' | 'editor';

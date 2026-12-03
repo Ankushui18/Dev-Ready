@@ -625,15 +625,20 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
             <span>Ready for dev</span>
             <span className="ws-nav-count mono ready">{counts.ready}</span>
           </button>
-          <button
-            type="button"
-            className={`ws-nav-item ${section === 'samples' ? 'active' : ''}`}
-            onClick={() => setSection('samples')}
-          >
-            <Sparkles size={14} />
-            <span>Sample files</span>
-            <span className="ws-nav-count mono">{counts.samples}</span>
-          </button>
+          {/* Rendered only when there is a sample deck to show. `App.tsx` keeps the built-in screens out of a
+              workspace that holds the user's own, and a rail row advertising an empty section would be a second
+              door to the sample right after the request was for it to stop showing. */}
+          {counts.samples > 0 && (
+            <button
+              type="button"
+              className={`ws-nav-item ${section === 'samples' ? 'active' : ''}`}
+              onClick={() => setSection('samples')}
+            >
+              <Sparkles size={14} />
+              <span>Sample files</span>
+              <span className="ws-nav-count mono">{counts.samples}</span>
+            </button>
+          )}
         </nav>
 
         <div className="ws-rail-section-label">Transfer methods</div>

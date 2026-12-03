@@ -57,7 +57,7 @@ import {
 } from './lib/teamSync';
 import { buildAiPrompt, buildMcpJson } from './lib/aiContext';
 import { fmtMod } from './lib/platform';
-import { decideHandoffLanding, hasUserWork, pasteFailureNote } from './lib/handoff';
+import { decideHandoffLanding, hasUserWork, pasteFailureNote, pickActiveScreen, withoutSampleDeck } from './lib/handoff';
 import { registerFileLaunchHandler, usePwaState } from './lib/pwa';
 import { bootInputFromUrl, decideBoot, mergeHydration, type BootDecision } from './lib/boot';
 import { InspectCanvas, type PadSide } from './components/InspectCanvas';
@@ -185,6 +185,8 @@ export const App: React.FC = () => {
   // "nothing happened" symptoms in one race. Now a landed transfer can never be overwritten by the boot.
   const [handoffPrompt, setHandoffPrompt] = useState<'waiting' | 'off'>('off');
   const transferLandedRef = useRef(false);
+  /** One clipboard read per page load, at most — see `adoptClipboardHandoff`. */
+  const handoffAutoPasteRef = useRef(false);
   const figmaBanner = handoffPrompt === 'waiting';
   // True while a handoff is in flight and the workspace still holds nothing of the user's own: the
   // sample design must not be presented as their project while we wait for the paste. Scoped to the
@@ -203,8 +205,11 @@ export const App: React.FC = () => {
   const tabIdRef = useRef<string>(`tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
   const isRelayingRef = useRef<boolean>(hasIncomingUrlBundle());
 
+  // The id to open is a hint, not a promise: it comes from a localStorage mirror that can outlive the row
+  // it named, and on a handoff entry it is the seed value — the sample deck. `pickActiveScreen` keeps that
+  // from ever putting the sample on the canvas of someone who has their own work here.
   const activeScreen = useMemo(
-    () => screens.find(s => s.id === activeScreenId) || screens[0],
+    () => pickActiveScreen(screens, activeScreenId) || DEMO_SCREENS[0],
     [screens, activeScreenId]
   );
 
@@ -554,11 +559,15 @@ export const App: React.FC = () => {
           savedList.push(bundle);
         }
       }
-      return inserted.length > 0 ? [...inserted, ...nextList] : nextList;
+      return withoutSampleDeck(inserted.length > 0 ? [...inserted, ...nextList] : nextList);
     });
     const toPersist = savedList.length > 0 ? savedList : incoming;
-    await Promise.all(toPersist.map(item => saveScreen(item)));
     const primary = toPersist[0];
+    // Open it first, save it after. The await used to sit in front of every line below, so a browser that
+    // stalls on IndexedDB — a second tab of this app holding the store, a private window, a full quota —
+    // left the transfer folded into the workspace but never moved the canvas to it, which is exactly
+    // "I pasted and it opened the old file". `saveScreen` already falls back to localStorage on failure,
+    // so persistence is an optimisation here and must not be a gate on what you can see.
     if (toPersist.length > 1) {
       // A transfer that landed while the workspace was still loading must not hide behind the veil.
       setHydrating(false);
@@ -578,6 +587,13 @@ export const App: React.FC = () => {
     setShowReadyFeed(false);
     if (toPersist.some(b => b.source !== 'demo')) setShowSamplePill(false);
     if (announce) notify(announce);
+    await Promise.all(toPersist.map(item => saveScreen(item)));
+    // The mirror the next first paint reads, written again on purpose. The effect that normally owns it
+    // (`saveBootHint` at the bottom of this component) fires from the state updates above — but `saveScreen`
+    // is what records the id list it refuses to write a hint against, and that has only now settled. Without
+    // this line a transfer that landed would be on screen and never promised to the next reload, which is
+    // how "I pasted it, then ⌘R lost it" gets reported.
+    saveBootHint('editor', primary.id);
   }, [notify, activeScreenId, activeView, fitPageToScreen]);
 
   const upsertScreen = useCallback(async (bundle: DevReadyBundle, announce?: string) => {
@@ -596,6 +612,47 @@ export const App: React.FC = () => {
   useEffect(() => {
     upsertScreensRef.current = upsertScreens;
   });
+
+  /**
+   * "Copy for Web" has exactly one channel into the browser: the clipboard. It can put the design there and
+   * open this tab, but it cannot hand it to a page that is already open — so the tab the plugin opens used
+   * to paint whatever screen you had last looked at while the design you just copied sat unread, and the
+   * whole handoff read as "it opened my old file". Reading the clipboard once on a handoff entry closes
+   * that: the new artboard opens by itself, with no keystroke.
+   *
+   * Every failure is silent on purpose. `readText` needs the tab to have focus and the browser to allow it
+   * (Chrome does both for the tab Figma just opened; Firefox and Safari ask), and a refusal is normal — the
+   * waiting card and the floating pill are still there asking for ⌘V. Only the paste path is improved; a
+   * link on the clipboard is deliberately not adopted, because a workspace link is a join request and a
+   * Figma link wants the Import modal, and neither belongs in a silent auto-import.
+   */
+  const adoptClipboardHandoff = useCallback(async (): Promise<boolean> => {
+    if (handoffAutoPasteRef.current) return false;
+    handoffAutoPasteRef.current = true;
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) return false;
+    let text = '';
+    try {
+      text = ((await navigator.clipboard.readText()) || '').trim();
+    } catch {
+      return false;
+    }
+    if (!text || /^https?:\/\//i.test(text) || !isPasteable(text)) return false;
+    let bundles: DevReadyBundle[] = [];
+    try {
+      bundles = await decodeClipboardOrJsonMany(text);
+    } catch {
+      // Whatever is on the clipboard is not a design. Say nothing — the pill is the ask.
+      return false;
+    }
+    if (!bundles.length) return false;
+    await upsertScreensRef.current(
+      bundles,
+      bundles.length > 1
+        ? `Opened the ${bundles.length} artboards you copied in Figma`
+        : `Opened "${bundles[0].name}" you copied in Figma`
+    );
+    return true;
+  }, []);
 
   // Listen for incoming plugin/link handoffs relayed from a newly opened duplicate browser tab
   useEffect(() => {
@@ -700,8 +757,15 @@ export const App: React.FC = () => {
         // design you deleted came back on the next reload — and it is what flashed on screen while this
         // read was in flight. mergeHydration keeps anything that arrived *during* the read (a ⌘V paste is
         // the usual one, and the pill on this very screen invites it), which a plain replace threw away.
-        mergedScreens = merged;
-        setScreens(prev => mergeHydration(prev, merged));
+        // `withoutSampleDeck` is the other half of that rule: the seed in `screens` is exactly a live item
+        // the store read will never return, so the deck survived as three extra rows in every sidebar after
+        // yours — and when the restored screen id still pointed at one of them, the sidebar filtered itself
+        // down to the sample and your own files disappeared from it.
+        mergedScreens = withoutSampleDeck(merged);
+        setScreens(prev => withoutSampleDeck(mergeHydration(withoutSampleDeck(prev), mergedScreens)));
+        // The id has to follow the list, or the next reload reads a mirror that names a screen no longer
+        // here and `pickActiveScreen` has to cover for it on every single paint.
+        setActiveScreenId(cur => pickActiveScreen(mergedScreens, cur)?.id ?? cur);
       }
       setHydrating(false);
 
@@ -806,6 +870,13 @@ export const App: React.FC = () => {
         // opened screen. Before this, only /inspect did — so a handoff link to `/` landed on the sample
         // project and looked like the paste had failed.
         if ((url.pathname === '/inspect' || handoff) && !transferLandedRef.current) {
+          // A handoff gets one attempt to fetch its own payload before we fall back to "open something".
+          if (handoff && (await adoptClipboardHandoff())) {
+            // The code is consumed; leaving `?from=figma` in the address bar would make a reload ask for
+            // the clipboard again — and by then it may hold something you copied for another app.
+            window.history.replaceState(null, '', url.pathname);
+            return;
+          }
           const landing = decideHandoffLanding(mergedScreens, loadRecentsMap());
           if (landing.kind === 'screen') {
             const best = mergedScreens.find(sc => sc.id === landing.id);

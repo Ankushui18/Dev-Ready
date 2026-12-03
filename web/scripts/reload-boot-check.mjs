@@ -9,6 +9,10 @@
  *      and that upgrade boot must veil rather than flash the sample.
  *   4. A ⌘V that lands while IndexedDB is still answering survives the answer. The paste shortcut is
  *      advertised on the very screen that waits for that read, so this is not a theoretical race.
+ *   5. Once the store has a screen of the user's own, the sample deck is nowhere in the workspace — not on
+ *      the canvas, not in the sidebar, not as a rail row — while a first run still gets all three.
+ *   6. A `?from=figma` tab opens the design that is on the clipboard, and says nothing at all when the
+ *      browser will not show it one.
  *
  * Not part of `npm test`: it needs jsdom, which is not a declared dependency of this project (CI installs
  * exactly what the lockfiles name, and a UI package list with a test-only DOM in it is a bad trade for a
@@ -127,7 +131,7 @@ function makeIdb(rows, readDelayMs) {
  * it is a second render. Importing the bundle again under a fresh query string gives a fresh module while the
  * window keeps its localStorage and IndexedDB, which is precisely what pressing ⌘R does.
  */
-async function openWorkspace({ url = 'https://studio.test/', seed = [], readDelayMs = 0, bootHint = null, savedIds = null, relayNeverAcks = false }) {
+async function openWorkspace({ url = 'https://studio.test/', seed = [], readDelayMs = 0, bootHint = null, savedIds = null, relayNeverAcks = false, clipboardText = null }) {
   const dom = new JSDOM(`<!doctype html><html><body><div id="root"></div></body></html>`, {
     url,
     pretendToBeVisual: true
@@ -156,13 +160,24 @@ async function openWorkspace({ url = 'https://studio.test/', seed = [], readDela
       removeEventListener() {}
     });
   }
-  setGlobal('ResizeObserver', w.ResizeObserver || class { observe() {} unobserve() {} disconnect() {} });
-  setGlobal('IntersectionObserver', w.IntersectionObserver || class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } });
+  setGlobal('ResizeObserver', w.ResizeObserver || class { observe() {} unobserve() {} disconnect() {} });  setGlobal('IntersectionObserver', w.IntersectionObserver || class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } });
   w.Element.prototype.scrollIntoView = w.Element.prototype.scrollIntoView || function () {};
   w.HTMLElement.prototype.animate = w.HTMLElement.prototype.animate || (() => ({ finished: Promise.resolve(), cancel() {} }));
   w.URL.createObjectURL = w.URL.createObjectURL || (() => 'blob:preview');
   w.HTMLCanvasElement.prototype.getContext = () => null;
-  Object.defineProperty(w, 'clipboard', { value: { writeText: async () => {}, write: async () => {} }, configurable: true });
+  // `readText` exists only when a scenario put something on the clipboard, so every other check still runs
+  // against a browser the app cannot read — which is the path the pill exists for. An `Error` here is the
+  // user (or Firefox) refusing the permission, not a fixture mistake. It goes on `navigator` as well, because
+  // that is the object the app reads (`window.clipboard` is not a thing any browser has).
+  const clipboard = {
+    writeText: async () => {},
+    write: async () => {},
+    ...(clipboardText === null
+      ? {}
+      : { readText: clipboardText instanceof Error ? async () => { throw clipboardText; } : async () => clipboardText })
+  };
+  Object.defineProperty(w, 'clipboard', { value: clipboard, configurable: true });
+  Object.defineProperty(w.navigator, 'clipboard', { value: clipboard, configurable: true });
 
   const idb = makeIdb(seed, readDelayMs);
   setGlobal('indexedDB', idb);
@@ -296,18 +311,25 @@ let IMPORT_SEQ = 0;
  * hand-write one: `#b=` is lean-projected, gzipped and base64url'd, and reimplementing that in a fixture would
  * test the fixture instead of the app.
  */
-await esbuild.build({
-  entryPoints: [path.join(WEB_DIR, 'src/lib/transfer.ts')],
-  bundle: true,
-  format: 'esm',
-  platform: 'node',
-  packages: 'external',
-  outfile: path.join(OUT_DIR, 'transfer.js'),
-  define: {
-    'process.env.NODE_ENV': '"development"',
-    'import.meta.env': JSON.stringify({ MODE: 'test', DEV: true, PROD: false, BASE_URL: '/' })
-  }
-});
+for (const [entry, outName] of [
+  ['src/lib/transfer.ts', 'transfer.js'],
+  // The sample deck too, because a scenario needs its *id*: typing the literal here is how a rename turns
+  // the check into a fixture that seeds a screen the app never had.
+  ['src/data/demoScreens.ts', 'demoScreens.js']
+]) {
+  await esbuild.build({
+    entryPoints: [path.join(WEB_DIR, entry)],
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    packages: 'external',
+    outfile: path.join(OUT_DIR, outName),
+    define: {
+      'process.env.NODE_ENV': '"development"',
+      'import.meta.env': JSON.stringify({ MODE: 'test', DEV: true, PROD: false, BASE_URL: '/' })
+    }
+  });
+}
 
 const results = [];
 const check = async (label, fn) => {
@@ -455,6 +477,97 @@ await check('opening a file from the dashboard is remembered across a reload', a
   assert.ok(!reloaded.includes(DEMO_NAME), `reload from inside a file showed the sample design: ${reloaded.slice(0, 160)}`);
   assert.ok(reloaded.includes('Opening your workspace'), 'and it should veil while the store is read, not paint the dashboard');
   ws.close();
+});
+
+await check('once a screen of your own is here, the sample deck is not part of the workspace', async () => {
+  const { DEMO_SCREENS } = await import(pathToFileHref(path.join(OUT_DIR, 'demoScreens.js')));
+  const demoId = DEMO_SCREENS[0].id;
+  // Two leaks, one symptom. `screens` starts as the sample deck so a first run has something to look at, and
+  // the store read that follows is folded *into* it — which kept three sample rows in front of the user's own
+  // work on every reload. And when the session mirror still named a sample screen, that id became the active
+  // one, the sidebar filtered itself to the active project, and the files you imported vanished from the
+  // list. Both are seeded here: a real workspace, and an id pointing at the deck.
+  const ws = await openWorkspace({
+    seed: [storedScreen('My Home', { id: 'scr-a' }), storedScreen('My Onboarding', { id: 'scr-b' })],
+    savedIds: ['scr-a', 'scr-b'],
+    bootHint: { [BOOT_KEY]: JSON.stringify({ view: 'editor', screenId: demoId, savedCount: 2 }) },
+    readDelayMs: 30
+  });
+  await ws.mount();
+  const settled = await ws.settle();
+  assert.ok(settled.includes('My Home') && settled.includes('My Onboarding'), `your own screens must be listed: ${settled.slice(0, 200)}`);
+  assert.ok(!settled.includes(DEMO_NAME), `the sample deck is shown as part of this workspace: ${settled.slice(0, 220)}`);
+  assert.ok(!settled.includes('Sample design file'), 'the sample banner is a first-run affordance, not a status line on someone else’s file');
+  const hint = JSON.parse(ws.storage.get(BOOT_KEY) || 'null');
+  assert.ok(hint && hint.screenId !== demoId, `the mirror still names a screen the workspace no longer holds (${JSON.stringify(hint)})`);
+  ws.close();
+
+  // The dashboard is the half that the editor's own scoping hides: `editorScreens` filters the sidebar to the
+  // active project, so a sample row that survives the store read is invisible there and plainly visible here.
+  const dash = await openWorkspace({
+    url: 'https://studio.test/',
+    seed: [storedScreen('My Home', { id: 'scr-a' }), storedScreen('My Onboarding', { id: 'scr-b' })],
+    savedIds: ['scr-a', 'scr-b'],
+    bootHint: { [BOOT_KEY]: JSON.stringify({ view: 'home', screenId: demoId, savedCount: 2 }) },
+    readDelayMs: 30
+  });
+  await dash.mount();
+  const home = await dash.settle();
+  assert.ok(home.includes('My Home'), `the dashboard lost the user's own screens: ${home.slice(0, 200)}`);
+  assert.ok(!home.includes(DEMO_NAME), `the sample deck is on the dashboard next to their work: ${home.slice(0, 220)}`);
+  assert.ok(
+    !home.includes('Sample files'),
+    'the rail still offers the deck the store read was supposed to have left behind — the seed survived the hydration merge'
+  );
+  dash.close();
+
+  // The other half of the rule: with nothing of your own the deck IS the workspace, and offering it is the
+  // point — a suppression rule that takes that away is a second bug with better manners.
+  const fresh = await openWorkspace({ url: 'https://studio.test/?from=figma' });
+  await fresh.mount();
+  const waiting = await fresh.settle();
+  assert.ok(waiting.includes('Waiting for your Figma handoff'), 'a handoff with no workspace of its own must ask, not fill in');
+  assert.ok(
+    waiting.includes('Use the sample design'),
+    'and it has to keep offering the sample, because that is the one door to it from here'
+  );
+  fresh.close();
+});
+
+await check('a handoff opens the design that is on the clipboard, without being asked to', async () => {
+  const { encodeClipboardBundle } = await import(pathToFileHref(path.join(OUT_DIR, 'transfer.js')));
+  const copied = storedScreen('Copied In Figma', { id: 'scr-clip' });
+  const code = await encodeClipboardBundle(copied);
+  assert.ok(code.startsWith('DEVREADY1:'), 'the fixture has to be the real clipboard format the plugin writes');
+
+  const ws = await openWorkspace({ url: 'https://studio.test/?from=figma', clipboardText: code });
+  await ws.mount();
+  const settled = await ws.settle();
+  assert.ok(
+    settled.includes('Copied In Figma'),
+    `"Copy for Web" can only leave a code on the clipboard, so the tab it opened used to paint the screen you had last looked at, and stay there: ${settled.slice(0, 220)}`
+  );
+  assert.ok(
+    !settled.includes('Waiting for your Figma handoff') && !settled.includes('Ready from Figma'),
+    'the prompt outlived a transfer that landed by itself'
+  );
+  assert.ok(!ws.w.location.search.includes('from=figma'), 'a consumed code has to leave the address bar, or every reload asks for the clipboard again');
+  ws.close();
+
+  // And the three ways the read does not work, each of which must fall back to exactly the old flow rather
+  // than to a message nobody can act on.
+  for (const [label, clip] of [
+    ['refused by the browser', new Error('Document is not focused.')],
+    ['holding a Figma link', 'https://www.figma.com/design/abc123/Sparked?node-id=1-2'],
+    ['holding nothing readable', 'notes from standup']
+  ]) {
+    const denied = await openWorkspace({ url: 'https://studio.test/?from=figma', clipboardText: clip });
+    await denied.mount();
+    const after = await denied.settle();
+    assert.ok(after.includes('Waiting for your Figma handoff'), `${label}: the waiting stage is the fallback, and it went missing`);
+    assert.ok(!/clipboard/i.test(after), `${label}: a clipboard this app may not read is a normal Tuesday, not a message`);
+    denied.close();
+  }
 });
 
 fs.rmSync(OUT_DIR, { recursive: true, force: true });

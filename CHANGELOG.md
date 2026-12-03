@@ -63,6 +63,26 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 - **`/api/handoff` can now be backed by Supabase (Postgres/PostgREST), not just Upstash Redis.** A share link is only as short as the store behind it: with no durable store the API answers `durable: false`, and the studio hands out a self-contained `#b=` link that carries the whole screen in the URL. `web/supabase/schema.sql` creates one table (`devready_kv`: key, jsonb value, `expires_at`) and one `security definer` function (`devready_incr`) — no client library, no runtime dependency, just `fetch()`. Setting `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` makes every handoff link ~120 characters, revocable, TTL'd 1–30 days, and queryable SQL. The same store now backs team sync, MCP tokens and the per-IP rate limiter: rate-limit and metric counters go through `devready_incr` because a read-then-write would let two concurrent requests both see the old count, and expired rows are treated as missing on read rather than waiting for a cron sweep. `GET /api/health` reports `backend: 'supabase'` and a 404 there names the schema file to run.
 
 ### Fixed
+- **Your own file wins over the built-in sample, on every paint.** `screens` is seeded with the sample deck
+  synchronously (IndexedDB answers later), and the boot merge deliberately keeps whatever the store read never
+  saw — right for a ⌘V that lands mid-read, wrong for the seed: measured on the shipped rule,
+  `mergeHydration(DEMO_SCREENS, yourScreens)` came back with `demo-pulsepay-dashboard` in front. So the sample
+  survived every reload as extra rows ahead of yours, and because the sidebar filters itself to the active
+  project, a restored screen id still pointing at a sample screen left you on the sample *with your own files
+  gone from the list*. `withoutSampleDeck` is what both the restore and the paste path now fold through
+  (`web/src/lib/handoff.ts`), `pickActiveScreen` refuses to *open* a sample screen while real work exists, and
+  the id follows the list, so the session mirror stops naming a screen that is no longer there. A first run
+  keeps the deck: it is the only thing there to learn from, and the card that offers it renders in exactly that
+  state.
+- **"Copy for Web" opens what you copied.** The plugin's only channel into the browser is the clipboard, so the
+  tab it opened painted whatever you had last looked at while the design you had just copied sat unread — the
+  handoff looked like it had loaded the wrong project. On `?from=figma` the studio now reads the clipboard once
+  and imports it (`adoptClipboardHandoff`), which in Chrome means no keystroke at all; where the browser asks
+  first (Firefox, Safari) nothing is announced and the waiting card and its pill still do the old job. Two
+  supporting rules: `decideHandoffLanding` compares last-opened with last-imported per screen instead of
+  chaining them, so a design re-copied a minute ago beats a screen remembered from yesterday, and `upsertScreens`
+  activates a landed transfer *before* awaiting `saveScreen` — persistence is an optimisation, and an `await`
+  in front of the activation is how a paste that worked left the old screen on the canvas.
 - **A share link that never finished opening.** Opening a `?s=`/`#b=` link on another machine left the recipient
   on "Decrypting shared design…" indefinitely — and a reload then *did* open it, because the file had already
   been imported underneath the overlay. The boot effect read the URL, the workspace store and the handoff API in
