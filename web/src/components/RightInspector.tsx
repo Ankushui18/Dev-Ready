@@ -19,6 +19,7 @@ import {
   GitCompareArrows,
   History,
   Image as ImageIcon,
+  Info,
   Link2,
   Loader2,
   MessageSquare,
@@ -1603,6 +1604,16 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
               {secOpen.annotations && (
                 <>
+                  {bundle.source === 'cloud-link' && (
+                    <div className="insp-local-note" role="note">
+                      <Info size={11} />
+                      <span>
+                        This is a shared copy, so your annotations stay on this device — only status and comments
+                        travel. Send the <b>.devready.json</b> export back to the designer, or ask for a team
+                        workspace link to edit one file together.
+                      </span>
+                    </div>
+                  )}
                   {layerAnnotations.length > 0 && (
                     <div className="ann-list">
                       {layerAnnotations.map(ann => (

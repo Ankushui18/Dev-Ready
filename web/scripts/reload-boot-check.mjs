@@ -127,7 +127,7 @@ function makeIdb(rows, readDelayMs) {
  * it is a second render. Importing the bundle again under a fresh query string gives a fresh module while the
  * window keeps its localStorage and IndexedDB, which is precisely what pressing ⌘R does.
  */
-async function openWorkspace({ url = 'https://studio.test/', seed = [], readDelayMs = 0, bootHint = null, savedIds = null }) {
+async function openWorkspace({ url = 'https://studio.test/', seed = [], readDelayMs = 0, bootHint = null, savedIds = null, relayNeverAcks = false }) {
   const dom = new JSDOM(`<!doctype html><html><body><div id="root"></div></body></html>`, {
     url,
     pretendToBeVisual: true
@@ -144,6 +144,18 @@ async function openWorkspace({ url = 'https://studio.test/', seed = [], readDela
     if (w[key] !== undefined) setGlobal(key, w[key]);
   }
   setGlobal('matchMedia', w.matchMedia || (q => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} })));
+  // `tryRelayToExistingTab` posts to a BroadcastChannel and waits 320 ms for another tab to ack. Without the
+  // class at all it short-circuits synchronously, and the window the bug needs — an await that outlives a
+  // re-render — never opens. This stub is the browser's behaviour, not a fake: nobody is listening.
+  if (relayNeverAcks) {
+    setGlobal('BroadcastChannel', class {
+      constructor() {}
+      postMessage() {}
+      close() {}
+      addEventListener() {}
+      removeEventListener() {}
+    });
+  }
   setGlobal('ResizeObserver', w.ResizeObserver || class { observe() {} unobserve() {} disconnect() {} });
   setGlobal('IntersectionObserver', w.IntersectionObserver || class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } });
   w.Element.prototype.scrollIntoView = w.Element.prototype.scrollIntoView || function () {};
@@ -279,6 +291,24 @@ await esbuild.build({
  * product one.
  */
 let IMPORT_SEQ = 0;
+/**
+ * A second bundle for `transfer.ts`, because a scenario below has to *encode* a real portable link rather than
+ * hand-write one: `#b=` is lean-projected, gzipped and base64url'd, and reimplementing that in a fixture would
+ * test the fixture instead of the app.
+ */
+await esbuild.build({
+  entryPoints: [path.join(WEB_DIR, 'src/lib/transfer.ts')],
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  packages: 'external',
+  outfile: path.join(OUT_DIR, 'transfer.js'),
+  define: {
+    'process.env.NODE_ENV': '"development"',
+    'import.meta.env': JSON.stringify({ MODE: 'test', DEV: true, PROD: false, BASE_URL: '/' })
+  }
+});
+
 const results = [];
 const check = async (label, fn) => {
   const t0 = Date.now();
@@ -384,6 +414,26 @@ await check('a ⌘V transfer lands, retires the Figma pill, and is where the nex
   assert.ok(!reloaded.includes(DEMO_NAME), `the reload flashed the sample again: ${reloaded.slice(0, 160)}`);
   const reloadedSettled = await ws.settle();
   assert.ok(reloadedSettled.includes('Imported From Figma'), 'a reload from inside the file must come back to the file');
+  ws.close();
+});
+
+await check('a portable link opens on its own — the decrypt overlay cannot outlive the load', async () => {
+  // What "link dusre system pe decrypt me stuck ho jaati hai" actually was: the run that decoded the link was
+  // unmounted by its own success, and the one line that released the full-screen overlay sat behind an
+  // `if (alive)` guard. Nothing else ever came back for it, because the sibling run took the `#b=` path,
+  // cleaned the URL, and rendered `null` on top of a design that had already been saved.
+  const { encodeHashBundle } = await import(pathToFileHref(path.join(OUT_DIR, 'transfer.js')));
+  const linked = storedScreen('Linked Design', { id: 'scr-link', source: 'figma-plugin' });
+  const { hash } = await encodeHashBundle(linked);
+  assert.ok(hash.length > 200, 'the fixture has to be a real portable payload or this proves nothing');
+
+  const ws = await openWorkspace({ url: `https://studio.test/#b=${hash}`, readDelayMs: 150, relayNeverAcks: true });
+  const first = await ws.mount();
+  assert.ok(first.includes('Decrypting shared design'), 'the link should say what it is doing while it reads, not show a dashboard first');
+  // One extra settle: the relay timeout (320 ms) is what the aborted run used to lose the race against.
+  const settled = await ws.settle(1400);
+  assert.ok(settled.includes('Linked Design'), `the design never arrived — the recipient stayed on the loader: ${settled.slice(0, 200)}`);
+  assert.ok(!settled.includes('Decrypting shared design'), 'and the overlay has to be gone even if the boot effect was re-run mid-flight');
   ws.close();
 });
 

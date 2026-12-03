@@ -33,7 +33,29 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 - **`/api/handoff` can now be backed by Supabase (Postgres/PostgREST), not just Upstash Redis.** A share link is only as short as the store behind it: with no durable store the API answers `durable: false`, and the studio hands out a self-contained `#b=` link that carries the whole screen in the URL. `web/supabase/schema.sql` creates one table (`devready_kv`: key, jsonb value, `expires_at`) and one `security definer` function (`devready_incr`) — no client library, no runtime dependency, just `fetch()`. Setting `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` makes every handoff link ~120 characters, revocable, TTL'd 1–30 days, and queryable SQL. The same store now backs team sync, MCP tokens and the per-IP rate limiter: rate-limit and metric counters go through `devready_incr` because a read-then-write would let two concurrent requests both see the old count, and expired rows are treated as missing on read rather than waiting for a cron sweep. `GET /api/health` reports `backend: 'supabase'` and a 404 there names the schema file to run.
 
 ### Fixed
-- **The "Ready from Figma — press ⌘V" pill outlived the paste it was asking for.** `upsertScreens` is the one
+- **A share link that never finished opening.** Opening a `?s=`/`#b=` link on another machine left the recipient
+  on "Decrypting shared design…" indefinitely — and a reload then *did* open it, because the file had already
+  been imported underneath the overlay. The boot effect read the URL, the workspace store and the handoff API in
+  one pass, and listed `upsertScreen` among its dependencies; `upsertScreens` is recreated whenever
+  `activeScreenId` or `activeView` changes, which is exactly what a successful import sets. So landing the design
+  re-ran the effect, unmounting the run that had just fetched it — and the only line that released the overlay
+  sat behind `if (alive)`. The run that did the work is the run that gets aborted, so nothing released it; its
+  sibling had already cleaned `?s=` out of the address bar, so there was nothing left to retry. The boot effect
+  now runs once per mount and reaches the current `upsertScreens` through `upsertScreensRef`, and the release is
+  unconditional. As a side effect a shared link is no longer fetched twice, which matters because every GET
+  counts against the link's view limit. `npm --prefix web run check:reload` gained a scenario that encodes a real
+  portable link and asserts the design arrives and the overlay goes: it fails (`6/7`, "the overlay has to be gone
+  even if the boot effect was re-run mid-flight") on the previous code and passes on this one.
+- **Annotations added by someone you shared with do not come back — and now say so at the box where you type
+  them.** A `?s=` share link is a frozen snapshot by design: the live room attached to it carries *status* and
+  *comments*, nothing else, so redlines, measurements and annotations written on the recipient's machine stay on
+  their machine. That is the design, but the panel did not mention it, which is how "maine dusre system pe
+  annotation add kiye, meri file me kyu nahi dikhe" reads like a lost write. `RightInspector` now shows the
+  distinction where the edit happens (send the `.devready.json` back, or use a team workspace link — `?p=`, which
+  *does* sync annotations and every other edit through `/api/project`). Note that the team-workspace store only
+  became durable on this deployment: while `GET /api/health` reported `backend: "memory"`, cross-system sync
+  could not work either, and both paths needed the deploy.
+ `upsertScreens` is the one
   place that retires the prompt, so no caller can leave it standing after a transfer — that part was deliberate.
   What made it wrong was *when*: the retirement sat at the end, after
   `await Promise.all(toPersist.map(item => saveScreen(item)))`, while the waiting card goes away as soon as
