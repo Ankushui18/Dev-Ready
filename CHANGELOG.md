@@ -58,10 +58,10 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   before printing its verdict (measured: 443s). Mounts now take a process-wide import sequence, `close()` calls
   `dom.close()`, and the file exits on its own. Two new scenarios drive the real flows instead of seeded
   fixtures — ⌘V once from `?from=figma`, and a card click from the dashboard — and assert that the **app
-  itself** writes the boot mirror the next reload reads. They pin the mirror write and the veil —
-  behaviour the three older scenarios only assumed, because they handed the app the hint it was supposed to
-  have written. They do not detect the stuck-pill bug above: with the assertion asking for the waiting card
-  rather than the pill, every scenario passes on the unfixed app too. 4/4 → 6/6.
+  itself** writes the boot mirror the next reload reads, which the three older scenarios only assumed because
+  they handed the app the hint it was supposed to have written. 4/4 → 6/6. They do not detect the stuck-pill
+  bug above: once the assertion asks for the waiting card rather than the pill, every scenario passes on the
+  unfixed app too, and it was wrong to say otherwise.
   A third scenario — a handoff into a store that already held the saved sample — was written, found to pass
   identically with and without the fix (the jsdom hydration never reaches the upsert path it was meant to
   exercise), and removed rather than left in as a test that only looks like one. The pill race is owned by the
