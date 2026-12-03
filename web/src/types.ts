@@ -36,6 +36,13 @@ export interface FillSpec {
   opacity?: number; // 0..1
   gradient?: string; // CSS linear-gradient(...)
   token?: string; // e.g. --color-accent-primary
+  /**
+   * Only meaningful on an `IMAGE` fill, and only worth carrying: it is the one fact about a photo that costs
+   * nothing in a transfer, and it decides `background-size` (Figma's FILL is `cover`, FIT is `contain`,
+   * STRETCH is `100% 100%`, TILE repeats). The bridge plugin used to drop `IMAGE` fills outright, so the
+   * web could not tell a missing photo from a layer that never had one.
+   */
+  scaleMode?: 'FILL' | 'FIT' | 'TILE' | 'STRETCH' | 'CROP';
 }
 
 export interface StrokeSpec {

@@ -1,6 +1,7 @@
 import type { AutoLayoutSpec, CodeTarget, DevReadyBundle, InspectLayer, TokenEntry, UnitMode } from '../types';
 import { formatRadius, formatUnit } from './measure';
 import { sanitizeSvg } from './transfer';
+import { imageFillOf, imageSizing, tailwindSizing, usableImageUrl } from './imageFill';
 import { resolveSvgRenderBox } from './livePreview';
 import { buildGoogleFontsHrefs, fontFamilyStack, missingFontFamilies } from './googleFonts';
 import { canonicalColor, twArbitrary } from './color';
@@ -221,14 +222,13 @@ function needsBorderBox(layer: InspectLayer, al: AutoLayoutSpec | null | undefin
   );
 }
 
-/** Inlineable image/pattern fill (kept small so the code panel never drowns in base64). */
+/**
+ * Inlineable image/pattern fill (kept small so the code panel never drowns in base64). Which URL is usable is
+ * `lib/imageFill.ts`'s answer — the same one the canvas gives, so a layer cannot paint in the design view and
+ * ship an empty box in the code, or the other way round.
+ */
 function imageLayerUrl(layer: InspectLayer, limit = 40000): string | null {
-  const url = layer.imageUrl;
-  if (!url || typeof url !== 'string') return null;
-  if (!/^(https?:\/\/|data:image\/)/i.test(url)) return null;
-  if (url.includes('"') || url.includes("'") || url.includes(')')) return null;
-  if (url.length > limit) return null;
-  return url;
+  return usableImageUrl(layer.imageUrl, limit);
 }
 
 /**
@@ -432,7 +432,10 @@ export function layerToCssMap(
   const layerImageUrl = imageLayerUrl(layer);
   if (layerImageUrl && layer.type !== 'TEXT') {
     props.push(['background-image', `url("${layerImageUrl}")`]);
-    props.push(['background-size', 'cover']);
+    // `cover` used to be the answer for every image, which silently turned a Figma `FIT` into a crop.
+    const sizing = imageSizing(imageFillOf(layer)?.scaleMode);
+    props.push(['background-size', sizing.size]);
+    if (sizing.repeat !== 'no-repeat') props.push(['background-repeat', sizing.repeat]);
     props.push(['background-position', 'center']);
   }
 
@@ -655,7 +658,7 @@ export function layerToTailwind(
 
   const layerImageUrl = imageLayerUrl(layer, 300);
   if (layerImageUrl && layer.type !== 'TEXT' && /^https:\/\//i.test(layerImageUrl)) {
-    cls.push(`bg-[url('${layerImageUrl}')]`, 'bg-cover', 'bg-center');
+    cls.push(`bg-[url('${layerImageUrl}')]`, ...tailwindSizing(imageFillOf(layer)?.scaleMode), 'bg-center');
   }
 
   const fill = layer.fills?.[0];

@@ -63,6 +63,19 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 - **`/api/handoff` can now be backed by Supabase (Postgres/PostgREST), not just Upstash Redis.** A share link is only as short as the store behind it: with no durable store the API answers `durable: false`, and the studio hands out a self-contained `#b=` link that carries the whole screen in the URL. `web/supabase/schema.sql` creates one table (`devready_kv`: key, jsonb value, `expires_at`) and one `security definer` function (`devready_incr`) — no client library, no runtime dependency, just `fetch()`. Setting `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` makes every handoff link ~120 characters, revocable, TTL'd 1–30 days, and queryable SQL. The same store now backs team sync, MCP tokens and the per-IP rate limiter: rate-limit and metric counters go through `devready_incr` because a read-then-write would let two concurrent requests both see the old count, and expired rows are treated as missing on read rather than waiting for a cron sweep. `GET /api/health` reports `backend: 'supabase'` and a 404 there names the schema file to run.
 
 ### Fixed
+- **Photos are no longer a silent absence.** An `IMAGE` fill used to be invisible twice over: the bridge plugin's
+  `extractFills` serialised `SOLID` and `GRADIENT_LINEAR` and dropped everything else, so a pasted screen carried
+  no record that a photo was there; and the canvas read `layer.fills` only, never `layer.imageUrl`, so even a
+  screen that *did* arrive with a URL painted grey voids while the Code tab happily emitted `background-image` for
+  the same layer. One module (`web/src/lib/imageFill.ts`) now owns the answer for all four consumers — canvas,
+  CSS, Tailwind, live preview — and they cannot disagree because they ask the same function. A `scaleMode`
+  travels with the fill, so `FIT` generates `background-size: contain` instead of silently re-cropping every
+  contained photo with a hardcoded `cover`. The bridge marks the fill (`{ type: 'IMAGE', scaleMode }`) without
+  carrying a byte of it — the lean clipboard rule stays intact — and the canvas draws those boxes hatched with a
+  hover note, the pre-flight panel counts them ("Photos did not travel", with the export step in the row), and
+  the live preview says so in a CSS comment rather than shipping a placeholder that looks finished. Over the
+  REST import, Figma is now asked for the image URLs once per screen (one batched `/images/` call, capped at 24
+  layers, failure-tolerant), so an imported screen paints its actual photos.
 - **Your own file wins over the built-in sample, on every paint.** `screens` is seeded with the sample deck
   synchronously (IndexedDB answers later), and the boot merge deliberately keeps whatever the store read never
   saw — right for a ⌘V that lands mid-read, wrong for the seed: measured on the shipped rule,

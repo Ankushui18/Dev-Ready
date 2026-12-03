@@ -1,6 +1,7 @@
 import type { InspectLayer } from '../types';
 import type { DesignLintReport } from './lint';
 import { hasAbsoluteChildren, hasInlineSvgFor, hasSemanticName, planNodeBudget } from './codegen';
+import { imageFillOf, usableImageUrl } from './imageFill';
 
 /**
  * Pre-flight: what the generated code will not be able to know.
@@ -80,6 +81,8 @@ export function runPreflight(root: InspectLayer, lint: DesignLintReport): Prefli
   let textMissing = 0;
   let svgNodes = 0;
   let svgStubs = 0;
+  let photoFills = 0;
+  let photoHeld = 0;
 
   walkDown(root, node => {
     if (node.visible === false) return;
@@ -94,6 +97,12 @@ export function runPreflight(root: InspectLayer, lint: DesignLintReport): Prefli
     if (node.svg) {
       svgNodes++;
       if (!hasInlineSvgFor(node)) svgStubs++;
+    }
+    // Same question the canvas asks, from the same function: an image fill is a photo, and `imageUrl` is
+    // whether the pixels came along.
+    if (imageFillOf(node)) {
+      photoFills++;
+      if (usableImageUrl(node.imageUrl)) photoHeld++;
     }
     const kids = (node.children || []).filter(k => k.visible !== false);
     if (kids.length > 1) {
@@ -164,6 +173,41 @@ export function runPreflight(root: InspectLayer, lint: DesignLintReport): Prefli
       // Weighted by share, not by count: one lost string in twenty is a chore, every string lost is the screen
       // shipping its own layer names, and both would be "6 points" under a flat per-node penalty.
       penalty: Math.min(PENALTY_FIX, Math.max(6, Math.round((PENALTY_FIX * textMissing) / textNodes)))
+    });
+  }
+
+  // A photo is the one fill a clipboard transfer cannot carry — the bytes stay in Figma and only the marker
+  // arrives. Saying so is the difference between an incomplete handoff and a broken design, which is how the
+  // same screen reads to whoever was not sitting in Figma a minute earlier.
+  if (!photoFills) {
+    findings.push({
+      id: 'photos',
+      level: 'pass',
+      label: 'No photos to lose',
+      detail: 'Nothing in this subtree paints an image fill.',
+      how: '',
+      penalty: 0
+    });
+  } else if (photoHeld === photoFills) {
+    findings.push({
+      id: 'photos',
+      level: 'pass',
+      label: 'Every photo came with it',
+      detail: `${count(photoFills, 'image fill carries its pixels.', 'image fills carry their pixels.')}`,
+      how: '',
+      penalty: 0
+    });
+  } else {
+    const missing = photoFills - photoHeld;
+    findings.push({
+      id: 'photos',
+      level: 'fix',
+      label: 'Photos did not travel',
+      detail: `${missing} of the ${photoFills} image fills arrived without the bitmap, so those boxes are empty on the canvas and bare in the code.`,
+      how: 'Export those layers from Figma (select → Export → PNG or JPG) and put the file where the box is — the layer name is the filename to use.',
+      agent:
+        'Those layers are asset slots, not decoration to recreate: keep the box, its radius and its clip, and give it a real asset path or a labelled placeholder. Never invent an image URL and never replace a photo with a coloured rectangle.',
+      penalty: Math.min(PENALTY_FIX, Math.max(6, Math.round((PENALTY_FIX * missing) / photoFills)))
     });
   }
 

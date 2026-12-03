@@ -3,6 +3,7 @@ import type { DevReadyBundle, InspectLayer } from '../types';
 import { ensureGoogleFontsLoaded, fontFamilyStack } from '../lib/googleFonts';
 import { AlertTriangle } from 'lucide-react';
 import { sanitizeSvg } from '../lib/transfer';
+import { MISSING_IMAGE_FILL, MISSING_IMAGE_NOTE, imageFillOf, imageSizing, usableImageUrl } from '../lib/imageFill';
 
 interface ArtboardVectorViewProps {
   bundle: DevReadyBundle;
@@ -263,8 +264,29 @@ const ArtboardVectorViewInner: React.FC<ArtboardVectorViewProps> = ({ bundle, sc
         }
       }
 
+      // An `IMAGE` fill paints from `layer.imageUrl`, and nothing else. Both halves of that sentence have
+      // been the bug: the canvas used to read `fills` only, so a screen imported from the Figma API — where
+      // the URLs are real — showed grey voids where every photo should be, while the Code tab and the
+      // Preview iframe happily emitted `background-image` for the same layer. Same geometry, same radius,
+      // same clip: the image belongs to the box, so it goes on the box.
+      const imageFill = imageFillOf(node);
+      const imageUrl = usableImageUrl(node.imageUrl);
+      if (imageUrl) {
+        const sizing = imageSizing(imageFill?.scaleMode);
+        style.backgroundImage = `url("${imageUrl}")`;
+        style.backgroundSize = sizing.size;
+        style.backgroundRepeat = sizing.repeat;
+        style.backgroundPosition = 'center';
+      } else if (imageFill) {
+        style.backgroundImage = MISSING_IMAGE_FILL;
+      }
+
       return (
-        <div key={node.id} style={style}>
+        <div
+          key={node.id}
+          style={style}
+          title={imageUrl || !imageFill ? undefined : MISSING_IMAGE_NOTE}
+        >
           {node.children?.map(child => renderNode(child, node.x, node.y))}
         </div>
       );
