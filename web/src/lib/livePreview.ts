@@ -1,6 +1,7 @@
 import type { DevReadyBundle, InspectLayer, UnitMode } from '../types';
 import { sanitizeSvg } from './transfer';
 import { imageFillOf, imageSizing, usableImageUrl } from './imageFill';
+import { strokeBorderStyle, strokeIsOutside, strokeSideWidths, strokeWidth } from './strokes';
 import { fontFamilyStack } from './googleFonts';
 
 export type PreviewInteractiveState = 'default' | 'hover' | 'focus' | 'active' | 'disabled';
@@ -297,6 +298,24 @@ export function buildLiveLayerHtmlCss(
       decls.push(fill.startsWith('linear-gradient') ? `background: ${fill};` : `background-color: ${fill};`);
     } else if (!parent && !node.svg && bundle.backgroundColor && bundle.backgroundColor !== 'transparent') {
       decls.push(`background-color: ${bundle.backgroundColor};`);
+    }
+    // Figma's stroke section had no representation here at all: the preview iframe showed a bordered card as a
+    // borderless one, so the code a developer copied out did not match what they had just been looking at.
+    if (node.type !== 'TEXT' && !node.svg && node.strokes?.[0]) {
+      const stroke = node.strokes[0];
+      const color = stroke.token
+        ? `var(${stroke.token.startsWith('--') ? stroke.token : '--' + stroke.token}, ${stroke.color})`
+        : stroke.color;
+      const sides = strokeSideWidths(stroke);
+      if (strokeIsOutside(stroke)) {
+        decls.push(`outline: ${fmtSize(strokeWidth(stroke), unit)} ${strokeBorderStyle(stroke)} ${color};`);
+      } else if (sides) {
+        decls.push(`border-style: ${strokeBorderStyle(stroke)};`);
+        decls.push(`border-color: ${color};`);
+        decls.push(`border-width: ${sides.map(w => fmtSize(w, unit)).join(' ')};`);
+      } else {
+        decls.push(`border: ${fmtSize(strokeWidth(stroke), unit)} ${strokeBorderStyle(stroke)} ${color};`);
+      }
     }
     // An image fill is an extra declaration, not an alternative one: Figma paints a photo *over* the box's
     // own colour, and CSS layers work the same way. The scale mode decides `cover` vs `contain`, so a

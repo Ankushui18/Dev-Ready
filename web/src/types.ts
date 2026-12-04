@@ -51,6 +51,15 @@ export interface StrokeSpec {
   align?: 'INSIDE' | 'CENTER' | 'OUTSIDE';
   dash?: number[];
   token?: string;
+  /**
+   * Figma's individual stroke weights (the "four lines" toggle). Written as four or not at all: a frame with a
+   * header rule and no other edge is `top: 0, right: 0, bottom: 1, left: 0`, and `width` alone turned that into
+   * a box outlined on every side. When all four equal `width`, renderers treat the stroke as uniform.
+   */
+  top?: number;
+  right?: number;
+  bottom?: number;
+  left?: number;
 }
 
 export interface EffectSpec {

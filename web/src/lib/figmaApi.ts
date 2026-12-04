@@ -69,6 +69,10 @@ interface FigmaNode {
   strokes?: FigmaPaint[];
   strokeWeight?: number;
   strokeAlign?: 'INSIDE' | 'CENTER' | 'OUTSIDE';
+  strokeTopWeight?: number;
+  strokeRightWeight?: number;
+  strokeBottomWeight?: number;
+  strokeLeftWeight?: number;
   strokeDashes?: number[];
   effects?: FigmaEffect[];
   layoutMode?: 'HORIZONTAL' | 'VERTICAL' | 'NONE';
@@ -230,14 +234,33 @@ function convertFills(fills?: FigmaPaint[]): FillSpec[] | undefined {
 }
 
 function convertStrokes(node: FigmaNode): StrokeSpec[] | undefined {
-  if (!Array.isArray(node.strokes) || node.strokes.length === 0 || !node.strokeWeight) return undefined;
+  if (!Array.isArray(node.strokes) || node.strokes.length === 0) return undefined;
+  // Figma's individual weights can leave `strokeWeight` at 0 while one edge still has a rule, so the bail
+  // condition is "nothing on any side", not "`strokeWeight` is falsy".
+  const sides: number[] = [node.strokeTopWeight, node.strokeRightWeight, node.strokeBottomWeight, node.strokeLeftWeight].map(
+    v => (typeof v === 'number' && v > 0 ? v : 0)
+  );
+  const hasSides = [node.strokeTopWeight, node.strokeRightWeight, node.strokeBottomWeight, node.strokeLeftWeight].every(
+    v => typeof v === 'number'
+  );
+  const maxSide = sides.reduce((a, b) => Math.max(a, b), 0);
+  const weight = Math.max(typeof node.strokeWeight === 'number' ? node.strokeWeight : 0, maxSide);
+  if (!(weight > 0)) return undefined;
   const out: StrokeSpec[] = [];
   for (const s of node.strokes) {
     if (s.visible === false || s.type !== 'SOLID' || !s.color) continue;
     out.push({
       color: rgbaToHex(s.color),
-      width: Math.round(node.strokeWeight * 100) / 100,
+      width: Math.round(weight * 100) / 100,
       align: node.strokeAlign || 'INSIDE',
+      ...(hasSides
+        ? {
+            top: Math.round(sides[0] * 100) / 100,
+            right: Math.round(sides[1] * 100) / 100,
+            bottom: Math.round(sides[2] * 100) / 100,
+            left: Math.round(sides[3] * 100) / 100
+          }
+        : {}),
       dash: Array.isArray(node.strokeDashes) && node.strokeDashes.length > 0 ? node.strokeDashes : undefined
     });
   }

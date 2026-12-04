@@ -4,6 +4,7 @@ import { ensureGoogleFontsLoaded, fontFamilyStack } from '../lib/googleFonts';
 import { AlertTriangle } from 'lucide-react';
 import { sanitizeSvg } from '../lib/transfer';
 import { MISSING_IMAGE_FILL, MISSING_IMAGE_NOTE, imageFillOf, imageSizing, usableImageUrl } from '../lib/imageFill';
+import { strokeBorderStyle, strokeIsOutside, strokeSideWidths, strokeWidth } from '../lib/strokes';
 
 interface ArtboardVectorViewProps {
   bundle: DevReadyBundle;
@@ -154,7 +155,19 @@ const ArtboardVectorViewInner: React.FC<ArtboardVectorViewProps> = ({ bundle, sc
 
       // Never draw CSS box borders around exported vector SVGs — the SVG geometry already contains its exact strokes
       if (!hasSvg && stroke && strokeColor) {
-        style.border = `${Math.max(1, stroke.width * s)}px ${stroke.dash ? 'dashed' : 'solid'} ${strokeColor}`;
+        const borderStyle = strokeBorderStyle(stroke);
+        const sides = strokeSideWidths(stroke);
+        if (strokeIsOutside(stroke)) {
+          // Outside the box, like Figma draws it — a CSS border would sit inside and shrink the content.
+          style.outline = `${Math.max(1, strokeWidth(stroke) * s)}px ${borderStyle} ${strokeColor}`;
+          style.outlineOffset = '0px';
+        } else if (sides) {
+          style.borderStyle = borderStyle;
+          style.borderColor = strokeColor;
+          style.borderWidth = sides.map(w => `${Math.max(0, w * s)}px`).join(' ');
+        } else {
+          style.border = `${Math.max(1, strokeWidth(stroke) * s)}px ${borderStyle} ${strokeColor}`;
+        }
       }
 
       if (node.rotation && Math.abs(node.rotation) > 0.01) {
