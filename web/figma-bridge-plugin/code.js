@@ -107,12 +107,30 @@ function extractStrokes(node, varMap) {
       ? node.boundVariables.strokes
       : [];
   var out = [];
+  var hasSides =
+    typeof node.strokeTopWeight === 'number' &&
+    typeof node.strokeRightWeight === 'number' &&
+    typeof node.strokeBottomWeight === 'number' &&
+    typeof node.strokeLeftWeight === 'number';
+  // A one-sided border (Figma's "four lines" toggle) leaves the uniform weight at 0 while one edge still has a
+  // rule, so the width of record is the widest side — and the four weights travel with it, because
+  // `border: 1px solid` on a header rule outlines the whole box.
   var w = typeof node.strokeWeight === 'number' ? round(node.strokeWeight) : 1;
+  if (hasSides) {
+    w = Math.max(w, round(node.strokeTopWeight), round(node.strokeRightWeight), round(node.strokeBottomWeight), round(node.strokeLeftWeight));
+  }
+  if (!(w > 0)) return undefined;
   for (var i = 0; i < node.strokes.length; i++) {
     var s = node.strokes[i];
     if (!s || s.visible === false || s.type !== 'SOLID' || !s.color) continue;
     var bv = boundStrokes[i] && boundStrokes[i].id ? varMap.get(boundStrokes[i].id) : null;
-    var entry = { color: rgbToHex(s.color), width: w };
+    var entry = { color: rgbToHex(s.color), width: w, align: node.strokeAlign || 'INSIDE' };
+    if (hasSides) {
+      entry.top = round(node.strokeTopWeight);
+      entry.right = round(node.strokeRightWeight);
+      entry.bottom = round(node.strokeBottomWeight);
+      entry.left = round(node.strokeLeftWeight);
+    }
     if (bv) entry.token = '--' + bv.tokenName;
     out.push(entry);
   }
@@ -826,7 +844,7 @@ figma.ui.onmessage = async function (msg) {
           status: 'ready',
           updatedAt: nowIso,
           source: 'figma-plugin',
-          pluginVersion: '2.4.1',
+          pluginVersion: '2.4.2',
           canvasX: round(rootBox.x),
           canvasY: round(rootBox.y),
           width: Math.max(1, round(rootBox.width)),

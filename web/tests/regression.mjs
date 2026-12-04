@@ -84,6 +84,7 @@ try {
       path.join(WEB_DIR, 'src/lib/mcpClient.ts'),
       path.join(WEB_DIR, 'src/lib/imageFill.ts'),
       path.join(WEB_DIR, 'src/lib/projects.ts'),
+      path.join(WEB_DIR, 'src/lib/strokes.ts'),
       path.join(WEB_DIR, 'src/lib/livePreview.ts'),
       path.join(WEB_DIR, 'src/lib/googleFonts.ts'),
       path.join(WEB_DIR, 'src/lib/measure.ts'),
@@ -145,6 +146,7 @@ try {
   const pageLayoutMod = await loadBuilt('lib/pageLayout.js');
   const imageFillMod = await loadBuilt('lib/imageFill.js');
   const projectsMod = await loadBuilt('lib/projects.js');
+  const strokesMod = await loadBuilt('lib/strokes.js');
   const { InspectCanvas } = await loadBuilt('components/InspectCanvas.js');
   const { ComponentPlaygroundModal } = await loadBuilt('components/ComponentPlaygroundModal.js');
   const { TrustSecurityModal } = await loadBuilt('components/TrustSecurityModal.js');
@@ -1344,7 +1346,7 @@ try {
         bridgeCode.includes('isPureIconContainer') &&
         bridgeCode.includes('collectPageArtboards') &&
         bridgeCode.includes('resolveExtractionTargets') &&
-        bridgeCode.includes("pluginVersion: '2.4.1'")
+        bridgeCode.includes("pluginVersion: '2.4.2'")
     );
 
     // An `IMAGE` fill is marked, never carried: `{ type: 'IMAGE', scaleMode }` is what lets the canvas say
@@ -1783,6 +1785,89 @@ try {
       const liveMarked = lpMod.buildLiveLayerHtmlCss(photoLayer(), { backgroundColor: '#FFF', root: photoPage(photoLayer()) }, 'px');
       assert.ok(liveMarked.css.includes('image fill — export it from Figma'), 'and name the missing asset where a comment is safe');
       assert.ok(!liveMarked.css.includes('repeating-linear-gradient'), 'the canvas hatch must never ship in generated CSS');
+
+      // 2c. Strokes: Figma's individual weights and alignment, which `border: 1px solid` cannot express.
+      const oneSided = stroke => ({
+        id: 'rule-1',
+        name: 'Header Rule',
+        type: 'RECTANGLE',
+        x: 0,
+        y: 0,
+        width: 320,
+        height: 60,
+        visible: true,
+        strokes: [stroke]
+      });
+      const bottomRule = { color: '#E5E7EB', width: 1, align: 'INSIDE', top: 0, right: 0, bottom: 1, left: 0 };
+
+      assert.deepEqual(strokesMod.strokeSideWidths(bottomRule), [0, 0, 1, 0], 'the four weights in CSS order');
+      assert.equal(strokesMod.strokeSideWidths({ color: '#000', width: 2 }), null, 'a bundle with no per-side info is uniform, not three zero-width sides');
+      assert.equal(strokesMod.strokeSideWidths({ color: '#000', width: 2, top: 2, bottom: 2 }), null, 'partial info is unknown info — never guess 0');
+      assert.equal(strokesMod.strokeSideWidths({ color: '#000', width: 2, top: 2, right: 2, bottom: 2, left: 2 }), null, 'four equal weights collapse to the shorthand');
+      assert.equal(strokesMod.strokeIsOutside({ align: 'OUTSIDE' }), true);
+      assert.equal(strokesMod.strokeIsOutside({ align: 'INSIDE' }), false, 'INSIDE and CENTER are both the border box');
+
+      const oneSidedCss = codegenMod.generateCode(oneSided(bottomRule), 'html-css', 'px');
+      assert.ok(oneSidedCss.includes('border-width: 0px 0px 1px 0px;'), 'the CSS target must keep the rule on one side only');
+      assert.ok(!/border:\s*1px solid/.test(oneSidedCss), 'and must not outline the box on all four sides');
+      // `react-css` styles come from the same CSS map, so the one-sided rule has to show there too — and in the
+      // React Native target, where the four widths are the only way to say it at all.
+      assert.ok(
+        codegenMod.generateCode(oneSided(bottomRule), 'react-css', 'px').includes('border-width: 0px 0px 1px 0px;'),
+        'the React + CSS target lost the side information'
+      );
+      const oneSidedRn = codegenMod.generateCode(oneSided(bottomRule), 'react-native', 'px');
+      assert.ok(/borderBottomWidth: 1/.test(oneSidedRn), 'the React Native target keeps the sides');
+      assert.ok(!/borderWidth: 1/.test(oneSidedRn), 'and does not paint all four');
+      const oneSidedTw = codegenMod.generateCode(oneSided(bottomRule), 'tailwind', 'px');
+      assert.ok(oneSidedTw.includes('border-0') && oneSidedTw.includes('border-b'), 'Tailwind: base off, bottom on');
+
+      const outside = { color: '#0D99FF', width: 2, align: 'OUTSIDE' };
+      const outsideCss = codegenMod.generateCode(oneSided(outside), 'html-css', 'px');
+      assert.ok(/outline: 2px solid/.test(outsideCss), 'an outside stroke is drawn beyond the box, like Figma');
+      assert.ok(!/border: 2px solid/.test(outsideCss), 'as a border it would eat 2px of a fixed-size frame');
+      const outsideCanvas = renderToStaticMarkup(
+        React.createElement(ArtboardVectorView, {
+          bundle: { backgroundColor: '#FFF', root: oneSided(outside) },
+          scale: 1,
+          tokenByName: new Map(),
+          tokenByDefaultVal: new Map()
+        })
+      );
+      assert.ok(outsideCanvas.includes('outline:2px solid'), 'and the canvas agrees with the code about it');
+      const oneSidedCanvas = renderToStaticMarkup(
+        React.createElement(ArtboardVectorView, {
+          bundle: { backgroundColor: '#FFF', root: oneSided(bottomRule) },
+          scale: 1,
+          tokenByName: new Map(),
+          tokenByDefaultVal: new Map()
+        })
+      );
+      assert.ok(/border-width:0px 0px 1px 0px/.test(oneSidedCanvas), 'the canvas keeps the one-sided rule too');
+
+      const lpRule = await loadBuilt('lib/livePreview.js');
+      const lpCss = lpRule.buildLiveLayerHtmlCss(
+        oneSided(bottomRule),
+        { backgroundColor: '#FFF', root: oneSided(bottomRule) },
+        'px'
+      );
+      assert.ok(
+        /border-width: 0 0 1px 0;/.test(lpCss.css),
+        'the preview iframe used to paint no stroke at all, so a bordered card looked borderless there'
+      );
+
+      // Where the weights come from: both importers have to read the four sides and the alignment.
+      const bridgeSrc = fs.readFileSync(path.join(WEB_DIR, 'figma-bridge-plugin/code.js'), 'utf8');
+      const bridgeStrokes = bridgeSrc.slice(bridgeSrc.indexOf('function extractStrokes'), bridgeSrc.indexOf('function extractEffects'));
+      assert.ok(
+        /strokeBottomWeight/.test(bridgeStrokes) && /align: node\.strokeAlign/.test(bridgeStrokes),
+        'the bridge must carry Figma individual stroke weights and the alignment'
+      );
+      const restSrc = fs.readFileSync(path.join(WEB_DIR, 'src/lib/figmaApi.ts'), 'utf8');
+      assert.ok(
+        /strokeTopWeight/.test(restSrc) && /hasSides/.test(restSrc),
+        'and so must the REST import, which is the other half of the same card'
+      );
 
       // 3. buildPreviewHtml: real fonts, sanitized SVG, no box border around icons, multi-line text
       const preview = codegenMod.buildPreviewHtml(pageBundle);

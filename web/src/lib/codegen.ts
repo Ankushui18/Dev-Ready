@@ -2,6 +2,7 @@ import type { AutoLayoutSpec, CodeTarget, DevReadyBundle, InspectLayer, TokenEnt
 import { formatRadius, formatUnit } from './measure';
 import { sanitizeSvg } from './transfer';
 import { imageFillOf, imageSizing, tailwindSizing, usableImageUrl } from './imageFill';
+import { strokeBorderStyle, strokeIsOutside, strokeSideWidths, strokeWidth } from './strokes';
 import { resolveSvgRenderBox } from './livePreview';
 import { buildGoogleFontsHrefs, fontFamilyStack, missingFontFamilies } from './googleFonts';
 import { canonicalColor, twArbitrary } from './color';
@@ -443,10 +444,20 @@ export function layerToCssMap(
     // A vector layer's strokes live inside its exported SVG — painting a CSS box border around it
     // draws a rectangle hugging the icon (the Design pane never shows that).
     const s = layer.strokes[0];
-    props.push([
-      'border',
-      `${formatUnit(s.width, unit)} ${s.dash ? 'dashed' : 'solid'} ${withToken(s.color, s.token)}`
-    ]);
+    const style = strokeBorderStyle(s);
+    const color = withToken(s.color, s.token);
+    const sides = strokeSideWidths(s);
+    if (strokeIsOutside(s)) {
+      // Figma draws it beyond the box; a CSS border would eat into the content of a fixed-size frame.
+      props.push(['outline', `${formatUnit(strokeWidth(s), unit)} ${style} ${color}`]);
+      props.push(['outline-offset', '0px']);
+    } else if (sides) {
+      props.push(['border-style', style]);
+      props.push(['border-color', color]);
+      props.push(['border-width', sides.map(w => formatUnit(w, unit)).join(' ')]);
+    } else {
+      props.push(['border', `${formatUnit(strokeWidth(s), unit)} ${style} ${color}`]);
+    }
   }
 
   if (layer.type === 'ELLIPSE' && layer.radius === undefined) {
@@ -675,9 +686,22 @@ export function layerToTailwind(
   if (layer.strokes?.[0] && !layer.svg) {
     // Vector layers export their strokes inside the SVG itself — a CSS border would paint a box around the icon.
     const s = layer.strokes[0];
-    cls.push(s.width === 1 ? 'border' : `border-[${s.width}px]`);
-    if (s.dash) cls.push('border-dashed');
-    cls.push(s.token ? twVarUtility(s.token, s.color, 'border') : twColorToken(s.color, 'border'));
+    const color = s.token ? twVarUtility(s.token, s.color, 'border') : twColorToken(s.color, 'border');
+    const sides = strokeSideWidths(s);
+    if (strokeIsOutside(s)) {
+      cls.push(s.width === 1 ? 'outline' : `outline-[${strokeWidth(s)}px]`, 'outline-solid', color.replace('border-', 'outline-'));
+    } else if (sides) {
+      // Tailwind has per-side widths but no per-side colour, and that is fine: a 0px side shows no ink.
+      cls.push('border-0', color);
+      if (sides[0]) cls.push(sides[0] === 1 ? 'border-t' : `border-t-[${sides[0]}px]`);
+      if (sides[1]) cls.push(sides[1] === 1 ? 'border-r' : `border-r-[${sides[1]}px]`);
+      if (sides[2]) cls.push(sides[2] === 1 ? 'border-b' : `border-b-[${sides[2]}px]`);
+      if (sides[3]) cls.push(sides[3] === 1 ? 'border-l' : `border-l-[${sides[3]}px]`);
+    } else {
+      cls.push(s.width === 1 ? 'border' : `border-[${strokeWidth(s)}px]`);
+      cls.push(color);
+    }
+    if (s.dash) cls.push(strokeIsOutside(s) ? 'outline-dashed' : 'border-dashed');
   }
 
   if (layer.type === 'ELLIPSE' && layer.radius === undefined) {
@@ -1146,8 +1170,23 @@ function layerToReactNativeStyle(layer: InspectLayer, parent: InspectLayer | nul
   }
   const stroke = layer.strokes?.[0];
   if (!layer.svg && stroke) {
-    p.push(['borderWidth', num(stroke.width || 1)]);
-    if (stroke.color) p.push(['borderColor', `'${canonicalColor(stroke.color)?.hex || stroke.color}'`]);
+    const sides = strokeSideWidths(stroke);
+    if (strokeIsOutside(stroke)) {
+      p.push(['outlineStyle', `'${strokeBorderStyle(stroke)}'`]);
+      p.push(['outlineWidth', num(strokeWidth(stroke))]);
+      if (stroke.color) p.push(['outlineColor', `'${canonicalColor(stroke.color)?.hex || stroke.color}'`]);
+    } else {
+      p.push(['borderStyle', `'${strokeBorderStyle(stroke)}'`]);
+      if (sides) {
+        p.push(['borderTopWidth', num(sides[0])]);
+        p.push(['borderRightWidth', num(sides[1])]);
+        p.push(['borderBottomWidth', num(sides[2])]);
+        p.push(['borderLeftWidth', num(sides[3])]);
+      } else {
+        p.push(['borderWidth', num(strokeWidth(stroke))]);
+      }
+      if (stroke.color) p.push(['borderColor', `'${canonicalColor(stroke.color)?.hex || stroke.color}'`]);
+    }
   }
   if (layer.type === 'ELLIPSE' && layer.radius === undefined) {
     p.push(['borderRadius', num(Math.min(layer.width, layer.height) / 2)]);

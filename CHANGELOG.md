@@ -63,6 +63,17 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 - **`/api/handoff` can now be backed by Supabase (Postgres/PostgREST), not just Upstash Redis.** A share link is only as short as the store behind it: with no durable store the API answers `durable: false`, and the studio hands out a self-contained `#b=` link that carries the whole screen in the URL. `web/supabase/schema.sql` creates one table (`devready_kv`: key, jsonb value, `expires_at`) and one `security definer` function (`devready_incr`) — no client library, no runtime dependency, just `fetch()`. Setting `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` makes every handoff link ~120 characters, revocable, TTL'd 1–30 days, and queryable SQL. The same store now backs team sync, MCP tokens and the per-IP rate limiter: rate-limit and metric counters go through `devready_incr` because a read-then-write would let two concurrent requests both see the old count, and expired rows are treated as missing on read rather than waiting for a cron sweep. `GET /api/health` reports `backend: 'supabase'` and a 404 there names the schema file to run.
 
 ### Fixed
+- **Figma's one-sided borders stayed one-sided.** `strokeWeight` was the only stroke fact either importer read,
+  so a frame with a header rule — Figma's individual stroke weights, `strokeBottomWeight: 1` with the other
+  three at 0 — arrived as `border: 1px solid …` and grew a box around all four edges. And `align` was carried
+  in the bundle, then ignored by every renderer, so an OUTSIDE stroke was painted inside the frame's bounds:
+  the layer came out narrower than the design with nothing to explain it. `web/src/lib/strokes.ts` is now the
+  one rule the canvas, `html-css`, `react-css`, the React Native style object, Tailwind and the live preview all
+  ask: four weights in CSS order (a bundle without them is uniform — partial information never becomes three
+  guessed zeros), OUTSIDE mapped to `outline` because it is the only CSS box drawn beyond the border box without
+  eating into a fixed-size frame, and CENTER left as a border rather than approximated. The live preview gained
+  strokes entirely: it emitted no border at all, so a bordered card looked borderless in the iframe a developer
+  copied from. Both importers carry the four weights and the alignment (bridge `2.4.2`, still accepting `2.4.0`+).
 - **One handoff is one row on the shelf, and the toolbar remembers being told.** Selecting six artboards in
   Figma and copying for web is one action, and the dashboard answered it with six unrelated cards — which read
   as "the plugin made six files". `web/src/lib/projects.ts` now groups screens by the `fileName` the bridge
