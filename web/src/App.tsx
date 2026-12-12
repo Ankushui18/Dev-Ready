@@ -50,7 +50,7 @@ import {
   loadCloudShareLinks,
   workspaceJoinIdFromLink
 } from './lib/transfer';
-import { fetchFigmaBundle, parseFigmaUrl } from './lib/figmaApi';
+import { bundleImageKey, fetchFigmaBundle, hydrateImageFills, parseFigmaUrl } from './lib/figmaApi';
 import { consumeFigmaOAuthCallbackFromUrl, getFigmaSession } from './lib/figmaAuth';
 import {
   addTeamComment,
@@ -115,7 +115,7 @@ function hasIncomingUrlBundle(): boolean {
 }
 
 /** Plugin builds whose payload the app understands without the "re-download" nag. */
-const LATEST_PLUGIN_VERSIONS = ['2.2.0', '2.3.0', '2.4.0', '2.4.1', '2.4.2'];
+const LATEST_PLUGIN_VERSIONS = ['2.2.0', '2.3.0', '2.4.0', '2.4.1', '2.4.2', '2.4.3'];
 
 /**
  * The first-paint decision, computed once and shared by every useState initializer below. It is memoised
@@ -585,6 +585,41 @@ export const App: React.FC = () => {
     rightWidth
   ]);
 
+  /**
+   * Bring the photos that the clipboard was not allowed to carry.
+   *
+   * Copy-for-Web marks an image fill (`{type:'IMAGE'}`) and leaves the bytes in Figma — base64 per photo is what
+   * made handoff codes too heavy to paste. The mark plus the deck's file key is enough to resolve them here, in
+   * this browser, with the Figma credential the user already connected for a file-link import. So a deck arrives
+   * lean and then fills in: each chunk that lands re-saves the screen, because the user should see the photo
+   * rather than wait for all thirty, and the URLs belong to the *local* deck only — a share link still carries
+   * the marker, never a pixel, and the clipboard stays exactly as lean as it was.
+   *
+   * Silent when there is no credential: a placeholder that says "the photo stayed in Figma" is a better answer
+   * than a toast on every paste telling someone to sign in for an image they may not care about.
+   */
+  const pullDeckImages = useCallback(
+    async (bundles: DevReadyBundle[]) => {
+      const session = getFigmaSession();
+      if (!session?.token) return 0;
+      let total = 0;
+      for (const bundle of bundles) {
+        if (bundle.source === 'demo') continue;
+        const fileKey = bundleImageKey(bundle);
+        if (!fileKey) continue;
+        const done = await hydrateImageFills(bundle.root, { fileKey, token: session.token, authType: session.authType }, count => {
+          if (!count) return;
+          void saveScreen(bundle);
+          // A new identity for the row, not a mutation: the canvas memo compares references.
+          setScreens(prev => prev.map(item => (item.id === bundle.id ? { ...item } : item)));
+        });
+        total += done;
+      }
+      return total;
+    },
+    [notify]
+  );
+
   const upsertScreens = useCallback(async (incoming: DevReadyBundle[], announce?: string, opts: { retirePrompt?: boolean } = {}) => {
     if (!incoming.length) return;
     // The prompt is a promise about the *next* transfer, so a transfer is what retires it — here, at the top,
@@ -675,6 +710,9 @@ export const App: React.FC = () => {
     if (toPersist.some(b => b.source !== 'demo')) setShowSamplePill(false);
     if (announce) notify(announce);
     await Promise.all(toPersist.map(item => saveScreen(item)));
+    // After the save, never before: the deck has to be on the user's screen first, so a slow Figma round trip
+    // cannot delay the paste they can already see.
+    void pullDeckImages(toPersist);
     // The mirror the next first paint reads, written again on purpose. The effect that normally owns it
     // (`saveBootHint` at the bottom of this component) fires from the state updates above — but `saveScreen`
     // is what records the id list it refuses to write a hint against, and that has only now settled. Without

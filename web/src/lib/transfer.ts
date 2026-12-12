@@ -398,6 +398,8 @@ export function validateBundle(raw: unknown): DevReadyBundle {
     id: typeof obj.id === 'string' ? obj.id : `bundle-${Date.now()}`,
     name: typeof obj.name === 'string' ? obj.name : 'Imported Frame',
     fileName: typeof obj.fileName === 'string' ? obj.fileName : undefined,
+    // Figma's file keys are alphanumeric; anything else is a paste that was edited in a text editor.
+    fileKey: typeof obj.fileKey === 'string' && /^[A-Za-z0-9]{10,64}$/.test(obj.fileKey) ? obj.fileKey : undefined,
     pageName: typeof obj.pageName === 'string' ? obj.pageName : undefined,
     figmaUrl: typeof obj.figmaUrl === 'string' && SAFE_HTTP_URL_RE.test(obj.figmaUrl.trim()) ? obj.figmaUrl.trim() : undefined,
     status: obj.status === 'in-progress' || obj.status === 'done' ? obj.status : 'ready',

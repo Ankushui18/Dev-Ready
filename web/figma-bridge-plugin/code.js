@@ -782,7 +782,11 @@ figma.ui.onmessage = async function (msg) {
       var vars = await extractLocalVariables();
       var fileKeySafe = '';
       try {
-        fileKeySafe = figma.fileKey || '';
+        // Some API revisions expose the key as a string, some as a promise. String() on a promise yields
+        // "[object Promise]", which would poison the id slug below and every link built from it, so a
+        // thenable is treated as "unknown" rather than coerced — and it is why the key is optional here.
+        var fileKeyRaw = figma.fileKey;
+        if (typeof fileKeyRaw === 'string') fileKeySafe = fileKeyRaw.replace(/[^A-Za-z0-9]/g, '').slice(0, 64);
       } catch (_) {}
       var fileSlug = slugToken(fileKeySafe || (figma.root && figma.root.name) || 'file').slice(0, 24);
       var fileName = (figma.root && figma.root.name) || 'Figma File';
@@ -841,10 +845,13 @@ figma.ui.onmessage = async function (msg) {
           name: sel.name || 'Figma Frame',
           fileName: fileName,
           pageName: pageName,
+          // The address of the pixels, not the pixels: ~22 characters so the clipboard stays lean, and enough
+          // for the web app to fetch each photo from Figma when a Figma credential is connected.
+          fileKey: fileKeySafe || undefined,
           status: 'ready',
           updatedAt: nowIso,
           source: 'figma-plugin',
-          pluginVersion: '2.4.2',
+          pluginVersion: '2.4.3',
           canvasX: round(rootBox.x),
           canvasY: round(rootBox.y),
           width: Math.max(1, round(rootBox.width)),
