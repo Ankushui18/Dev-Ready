@@ -63,6 +63,26 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 - **`/api/handoff` can now be backed by Supabase (Postgres/PostgREST), not just Upstash Redis.** A share link is only as short as the store behind it: with no durable store the API answers `durable: false`, and the studio hands out a self-contained `#b=` link that carries the whole screen in the URL. `web/supabase/schema.sql` creates one table (`devready_kv`: key, jsonb value, `expires_at`) and one `security definer` function (`devready_incr`) — no client library, no runtime dependency, just `fetch()`. Setting `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` makes every handoff link ~120 characters, revocable, TTL'd 1–30 days, and queryable SQL. The same store now backs team sync, MCP tokens and the per-IP rate limiter: rate-limit and metric counters go through `devready_incr` because a read-then-write would let two concurrent requests both see the old count, and expired rows are treated as missing on read rather than waiting for a cron sweep. `GET /api/health` reports `backend: 'supabase'` and a 404 there names the schema file to run.
 
 ### Fixed
+- **Going back to the dashboard now survives a reload.** Open a file, press *Back to Recents / Projects*, press
+  ⌘R — the file reopened, because the address bar still said `/inspect` and a bare `/inspect` is an explicit
+  request to open the studio (`lib/boot.ts` treats it as incoming work, correctly). The view was never in the
+  URL: opening a card from the shelf left `/` behind, going home left `/inspect`. `viewLocationHref` now derives
+  the route from the view and `App.tsx` writes it in the same effect as the session mirror, so the bar and the
+  hint cannot disagree; it is `replaceState`, not `pushState`, because these are views and Back must keep
+  leaving the app rather than replaying every card clicked. Team boards (`/s/<id>`) are a place the user joined,
+  not a view, and are left alone — as are query/hash payloads hydration has not consumed, so a `#k=` edit token
+  is never dropped by a navigation.
+- **The studio keeps how you arranged it.** Unit (px/rem), canvas mode, page-vs-focus layout, the four
+  measurement overlays and both dragged panel widths were bare `useState`, so every reload answered "px,
+  inspect, page, no rulers, 240/292" — while the Code panel's sibling preference (sizing mode) *was* stored,
+  which is how the omission read as a bug rather than a choice. One validated record
+  (`devready-studio-view-prefs-v1`), read once by nine lazy initialisers, written by one debounced effect:
+  debounced because a panel drag fires per mouse-move frame and localStorage is synchronous. Values outside a
+  union, or a width outside 160–720, fall back to the default instead of blanking a panel. And the inspector
+  stops seeding from a constant of the sample deck: which layer you had selected per screen is remembered
+  (`devready-studio-inspected-layer-v1`, bounded to 60 screens), so a reload keeps the layer you were measuring.
+  Deliberately *not* remembered: zoom/pan (auto-fit owns those on boot), open modals, and the active token mode,
+  which is per-file vocabulary rather than a preference.
 - **Figma's one-sided borders stayed one-sided.** `strokeWeight` was the only stroke fact either importer read,
   so a frame with a header rule — Figma's individual stroke weights, `strokeBottomWeight: 1` with the other
   three at 0 — arrived as `border: 1px solid …` and grew a box around all four edges. And `align` was carried
