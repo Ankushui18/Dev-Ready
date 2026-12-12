@@ -3657,6 +3657,54 @@ try {
       }
       assert.equal(boot.decideBoot({ pathname: '/', search: { utm_source: 'x' }, hash: { ref: 'y' }, hint: null }).view, 'home', 'unrelated query params are not an incoming transfer');
 
+      // The address bar has to say where the user is, because a bare `/inspect` is an instruction to open the
+      // studio (asserted above) and a stale one was dropping people back into the file they had just left.
+      assert.equal(boot.viewLocationHref('home', 'https://studio.test/inspect'), '/', 'going home clears the studio route');
+      assert.equal(boot.viewLocationHref('editor', 'https://studio.test/'), '/inspect', 'opening a file puts the studio route back');
+      assert.equal(boot.viewLocationHref('home', 'https://studio.test/'), null, 'already correct means nothing to write');
+      assert.equal(boot.viewLocationHref('editor', 'https://studio.test/dashboard'), '/inspect', 'the shelf alias counts as home');
+      assert.equal(
+        boot.viewLocationHref('home', 'https://studio.test/inspect?s=abc123'),
+        '/?s=abc123',
+        'a payload hydration has not consumed rides along rather than being silently dropped'
+      );
+      assert.equal(
+        boot.viewLocationHref('home', 'https://studio.test/inspect#k=tok-abcdef'),
+        '/#k=tok-abcdef',
+        'and so does an edit token — losing it on navigation would lock someone out of their own link'
+      );
+      assert.equal(boot.viewLocationHref('home', 'https://studio.test/s/Ab3-9xQz'), null, 'a team board is a place, not a view');
+      assert.equal(boot.viewLocationHref('editor', 'https://studio.test/api/health'), null, 'routes that are not ours are never rewritten');
+
+      const appBootSrc = fs.readFileSync(path.join(WEB_DIR, 'src/App.tsx'), 'utf8');
+      assert.ok(
+        /saveBootHint\(activeView, activeScreenId\);[\s\S]{0,900}viewLocationHref\(activeView, window\.location\.href\)/.test(
+          appBootSrc
+        ),
+        'the mirror and the address bar are written in one breath, so they cannot disagree about where the user is'
+      );
+      assert.ok(
+        /useState<UnitMode>\(\(\) => loadViewPrefs\(\)\.unit\)/.test(appBootSrc) &&
+          /saveViewPrefs\(\{[\s\S]{0,400}unit,[\s\S]{0,400}\}\)/.test(appBootSrc),
+        'the nine arrangement controls have to be read once and written by one debounced effect'
+      );
+      assert.ok(
+        /if \(activeScreenId && activeScreen\.source !== 'demo' && selectedLayer\.id === selectedLayerId\)/.test(
+          appBootSrc
+        ),
+        'and a selection is only remembered when it resolves inside the screen it is stored for'
+      );
+      assert.ok(
+        /const \[selectedLayerId, setSelectedLayerId\] = useState<string>\(\(\) => \{\s*const screen = bootDecision\(\)\.screenId;\s*return \(screen && loadInspectedLayer\(screen\)\)/.test(
+          appBootSrc
+        ),
+        'the inspector has to seed from what this screen remembered, not from a constant of the sample deck'
+      );
+      assert.ok(
+        !/pushState\([^)]*['"]\/inspect['"]/.test(appBootSrc),
+        'views replace the route rather than pushing it: Back has to keep leaving the app, not replay every card clicked'
+      );
+
       const parsed = boot.bootInputFromUrl('https://studio.test/?p=Ab3-9xQz_1K#k=tok-1', null);
       assert.deepEqual({ p: parsed.search.p, k: parsed.hash.k, path: parsed.pathname }, { p: 'Ab3-9xQz_1K', k: 'tok-1', path: '/' }, 'the fragment half has to be parsed for the boot decision too');
 
@@ -3756,6 +3804,25 @@ try {
           { grouping: 'screen', layout: 'list', sort: 'recent' },
           'a value outside the union falls back to the default instead of hiding every screen'
         );
+        st.saveViewPrefs({ unit: 'rem', showRulers: true, leftWidth: 380 });
+        const prefs = st.loadViewPrefs();
+        assert.equal(prefs.unit, 'rem', 'the inspector unit survives the reload it used to reset on');
+        assert.equal(prefs.showRulers, true, 'so do the measurement overlays');
+        assert.equal(prefs.leftWidth, 380, 'and the panel the user dragged wider');
+        assert.equal(prefs.viewMode, 'inspect', 'untouched fields keep their defaults');
+        st.saveViewPrefs({ viewMode: 'zoomed-in', leftWidth: 4000, unit: 'chains' });
+        const junk = st.loadViewPrefs();
+        assert.equal(junk.viewMode, 'inspect', 'a view mode the canvas cannot render falls back instead of blanking it');
+        assert.equal(junk.unit, 'px', 'a unit that is not px or rem falls back to the default, not to a memory');
+        assert.equal(junk.leftWidth, 240, 'and a width outside the resizable range falls back rather than eating the canvas');
+        assert.equal(st.loadInspectedLayer('scr-1'), null, 'nothing remembered yet');
+        st.saveInspectedLayer('scr-1', 'L:99');
+        st.saveInspectedLayer('scr-2', 'L:7');
+        assert.equal(st.loadInspectedLayer('scr-1'), 'L:99', 'a selection is per screen, so two files keep two');
+        assert.equal(st.loadInspectedLayer(''), null, 'and an unknown screen asks for nothing');
+        for (let i = 0; i < 80; i++) st.saveInspectedLayer('scr-' + i, 'L:' + i);
+        assert.equal(st.loadInspectedLayer('scr-1'), null, 'it is bounded, so a month of imports cannot leave dead ids forever');
+        assert.equal(st.loadInspectedLayer('scr-79'), 'L:79', 'the newest screens are the ones kept');
         assert.equal(st.loadTheme(), 'dark', 'the shell is dark until the user says otherwise');
         st.saveTheme('light');
         assert.equal(st.loadTheme(), 'light', 'and the choice survives the reload it used to reset on');

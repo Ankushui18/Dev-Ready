@@ -89,6 +89,35 @@ export function decideBoot(input: BootInput): BootDecision {
   return { view: 'home', screenId: null, veil: false, why: 'empty' };
 }
 
+/**
+ * The route each view owns. `/` and `/dashboard` are the shelf, `/inspect` the studio; `/s/<id>` is a team
+ * board the user *joined*, which is a place rather than a view, so nothing here rewrites it.
+ */
+export const VIEW_PATHS: Record<BootView, string> = { home: '/', editor: '/inspect' };
+
+/**
+ * The pathname the address bar should hold for this view, or `null` when it already does.
+ *
+ * The address bar used to lag one navigation behind the truth, in both directions: entering a file from the
+ * shelf left `/` in the bar (that one survived a reload only because the session mirror was written), while
+ * going home from a file left `/inspect` — and `/inspect` is an explicit instruction to open the studio, so
+ * the next reload dropped the user back into the file they had just left. Same family as a preference that
+ * resets: the app telling you, by its own address bar, that your last navigation did not happen.
+ */
+export function viewLocationHref(view: BootView, href: string): string | null {
+  const url = new URL(href, 'http://localhost');
+  if (url.pathname === '/s' || url.pathname.startsWith('/s/')) return null;
+  const wanted = VIEW_PATHS[view];
+  const current = url.pathname === '/dashboard' ? '/' : url.pathname;
+  // Only ever move between the routes this app owns. Anything else (`/api`, a path a proxy added, a route
+  // introduced later) is not ours to rewrite — a wrong pathname beats navigating out of a page.
+  if (current !== '/' && current !== '/inspect' && current !== '/dashboard') return null;
+  if (current === wanted) return null;
+  // Search and hash ride along: a handoff payload hydration has not finished consuming is not this function's
+  // to discard, and dropping `#k=` would cost someone their edit token.
+  return `${wanted}${url.search}${url.hash}`;
+}
+
 /** Read a URL into the shape `decideBoot` wants (kept separate so tests need no `window`). */
 export function bootInputFromUrl(href: string, hint: BootHint | null): BootInput {
   const url = new URL(href, 'http://localhost');
