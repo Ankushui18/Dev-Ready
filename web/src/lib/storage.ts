@@ -1,4 +1,4 @@
-import type { DevReadyBundle } from '../types';
+import type { CanvasViewMode, DevReadyBundle, UnitMode } from '../types';
 import type { BootHint, BootView } from './boot';
 
 const DB_NAME = 'devready-studio-db';
@@ -163,6 +163,96 @@ export function loadDashboardPrefs(): DashboardPrefs {
 
 export function saveDashboardPrefs(patch: Partial<DashboardPrefs>): void {
   writeJson(DASHBOARD_VIEW_KEY, { ...loadDashboardPrefs(), ...patch });
+}
+
+/**
+ * How the studio itself is arranged. Every field used to be a bare `useState`, so a reload answered "px,
+ * inspect view, page layout, no rulers, panels 240/292 wide" no matter what the inspector had set up — while
+ * the Code panel's sibling preference (sizing mode) *was* stored. Same record, same reason as the shelf's.
+ */
+export interface StudioViewPrefs {
+  unit: UnitMode;
+  viewMode: CanvasViewMode;
+  canvasLayout: 'page' | 'focus';
+  showRulers: boolean;
+  showOutlines: boolean;
+  showPadding: boolean;
+  showAnnotations: boolean;
+  leftWidth: number;
+  rightWidth: number;
+}
+
+const VIEW_DEFAULTS: StudioViewPrefs = {
+  unit: 'px',
+  viewMode: 'inspect',
+  canvasLayout: 'page',
+  showRulers: false,
+  showOutlines: false,
+  showPadding: false,
+  showAnnotations: true,
+  leftWidth: 240,
+  rightWidth: 292
+};
+
+const VIEW_PREFS_KEY = 'devready-studio-view-prefs-v1';
+
+/** Widths come back from JSON as `number`, which includes `NaN`-adjacent junk; clamp instead of trusting. */
+function clampWidth(value: unknown, fallback: number): number {
+  const n = typeof value === 'number' ? Math.round(value) : NaN;
+  return Number.isFinite(n) && n >= 160 && n <= 720 ? n : fallback;
+}
+
+export function loadViewPrefs(): StudioViewPrefs {
+  const raw = readJson<Partial<StudioViewPrefs> | null>(VIEW_PREFS_KEY, null);
+  const oneOf = <T extends string>(value: unknown, allowed: readonly T[], fallback: T): T =>
+    typeof value === 'string' && (allowed as readonly string[]).includes(value) ? (value as T) : fallback;
+  const flag = (value: unknown, fallback: boolean) => (typeof value === 'boolean' ? value : fallback);
+  return {
+    unit: oneOf<UnitMode>(raw?.unit, ['px', 'rem'], VIEW_DEFAULTS.unit),
+    viewMode: oneOf<CanvasViewMode>(raw?.viewMode, ['inspect', 'preview', 'diff'], VIEW_DEFAULTS.viewMode),
+    canvasLayout: oneOf(raw?.canvasLayout, ['page', 'focus'] as const, VIEW_DEFAULTS.canvasLayout),
+    showRulers: flag(raw?.showRulers, VIEW_DEFAULTS.showRulers),
+    showOutlines: flag(raw?.showOutlines, VIEW_DEFAULTS.showOutlines),
+    showPadding: flag(raw?.showPadding, VIEW_DEFAULTS.showPadding),
+    showAnnotations: flag(raw?.showAnnotations, VIEW_DEFAULTS.showAnnotations),
+    leftWidth: clampWidth(raw?.leftWidth, VIEW_DEFAULTS.leftWidth),
+    rightWidth: clampWidth(raw?.rightWidth, VIEW_DEFAULTS.rightWidth)
+  };
+}
+
+export function saveViewPrefs(patch: Partial<StudioViewPrefs>): void {
+  writeJson(VIEW_PREFS_KEY, { ...loadViewPrefs(), ...patch });
+}
+
+/** Which layer was last inspected inside each screen — see `loadInspectedLayer`. */
+const INSPECTED_KEY = 'devready-studio-inspected-layer-v1';
+
+/**
+ * The layer the inspector was pointed at, remembered per screen.
+ *
+ * Per screen and not one global id, because a selection is only meaningful inside the design it was made in: a
+ * single stored id would resolve to a layer of the wrong file, and the canvas would highlight something the
+ * user never picked. `handleSelectScreen` already restores a per-screen selection for the *session*; this is
+ * what survives the reload, which it never did — the seed was a constant from the sample deck, so every
+ * reload dropped the inspector back to the frame root.
+ */
+export function loadInspectedLayer(screenId: string): string | null {
+  if (!screenId) return null;
+  const map = readJson<Record<string, string>>(INSPECTED_KEY, {});
+  const value = map[screenId];
+  return typeof value === 'string' && value ? value : null;
+}
+
+export function saveInspectedLayer(screenId: string, layerId: string): void {
+  if (!screenId || !layerId) return;
+  const map = { ...readJson<Record<string, string>>(INSPECTED_KEY, {}) };
+  delete map[screenId];
+  map[screenId] = layerId;
+  // Bounded: a month of imports would otherwise leave a dead id for every layer ever clicked. Oldest first out,
+  // which is the order the object keys already keep because each write re-inserts the screen.
+  const ids = Object.keys(map);
+  for (const id of ids.slice(0, Math.max(0, ids.length - 60))) delete map[id];
+  writeJson(INSPECTED_KEY, map);
 }
 
 /** The shell's light/dark choice. Read synchronously so the first paint is already the right theme. */

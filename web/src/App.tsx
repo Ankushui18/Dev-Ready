@@ -33,8 +33,12 @@ import {
   loadPinnedIds,
   loadRecentsMap,
   loadBootHint,
+  loadInspectedLayer,
+  loadViewPrefs,
   loadSavedScreens,
   saveBootHint,
+  saveInspectedLayer,
+  saveViewPrefs,
   saveScreen,
   togglePinScreen,
   touchRecentScreen
@@ -63,7 +67,7 @@ import { buildAiPrompt, buildMcpJson } from './lib/aiContext';
 import { fmtMod } from './lib/platform';
 import { decideHandoffLanding, hasUserWork, pasteFailureNote, pickActiveScreen, withoutSampleDeck } from './lib/handoff';
 import { registerFileLaunchHandler, usePwaState } from './lib/pwa';
-import { bootInputFromUrl, decideBoot, mergeHydration, type BootDecision } from './lib/boot';
+import { bootInputFromUrl, decideBoot, mergeHydration, viewLocationHref, type BootDecision } from './lib/boot';
 import { InspectCanvas, type PadSide } from './components/InspectCanvas';
 import { LeftSidebar } from './components/LeftSidebar';
 import { RightInspector } from './components/RightInspector';
@@ -167,14 +171,17 @@ export const App: React.FC = () => {
   const [activeScreenId, setActiveScreenId] = useState<string>(
     () => bootDecision().screenId || (hasWorkspaceHistory() ? '' : DEMO_SCREENS[0].id)
   );
-  const [selectedLayerId, setSelectedLayerId] = useState<string>(
-    DEMO_SCREENS[0].root.children?.[2]?.children?.[0]?.id || DEMO_SCREENS[0].root.id
-  );
+  // The sample deck's third child, which is only ever right on a first run: a reload used to drop the inspector
+  // back to that constant, so the layer you were measuring was gone and the frame root was selected instead.
+  const [selectedLayerId, setSelectedLayerId] = useState<string>(() => {
+    const screen = bootDecision().screenId;
+    return (screen && loadInspectedLayer(screen)) || DEMO_SCREENS[0].root.id;
+  });
   const [hoveredLayerId, setHoveredLayerId] = useState<string | null>(null);
   const [highlightPadSide, setHighlightPadSide] = useState<PadSide>(null);
-  const [unit, setUnit] = useState<UnitMode>('px');
-  const [viewMode, setViewMode] = useState<CanvasViewMode>('inspect');
-  const [canvasLayout, setCanvasLayout] = useState<'page' | 'focus'>('page');
+  const [unit, setUnit] = useState<UnitMode>(() => loadViewPrefs().unit);
+  const [viewMode, setViewMode] = useState<CanvasViewMode>(() => loadViewPrefs().viewMode);
+  const [canvasLayout, setCanvasLayout] = useState<'page' | 'focus'>(() => loadViewPrefs().canvasLayout);
   // Read from storage, not hardcoded: three controls can change the theme, and a user who picked light mode
   // and reloaded into a dark shell had effectively been told their choice was temporary.
   const [theme, setTheme] = useState<'dark' | 'light'>(() => loadTheme());
@@ -185,12 +192,12 @@ export const App: React.FC = () => {
   const [zoom, setZoom] = useState(0.82);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [animateTransform, setAnimateTransform] = useState(false);
-  const [leftWidth, setLeftWidth] = useState(240);
-  const [rightWidth, setRightWidth] = useState(292);
-  const [showRulers, setShowRulers] = useState(false);
-  const [showOutlines, setShowOutlines] = useState(false);
-  const [showPadding, setShowPadding] = useState(false);
-  const [showAnnotations, setShowAnnotations] = useState(true);
+  const [leftWidth, setLeftWidth] = useState(() => loadViewPrefs().leftWidth);
+  const [rightWidth, setRightWidth] = useState(() => loadViewPrefs().rightWidth);
+  const [showRulers, setShowRulers] = useState(() => loadViewPrefs().showRulers);
+  const [showOutlines, setShowOutlines] = useState(() => loadViewPrefs().showOutlines);
+  const [showPadding, setShowPadding] = useState(() => loadViewPrefs().showPadding);
+  const [showAnnotations, setShowAnnotations] = useState(() => loadViewPrefs().showAnnotations);
   const [activeTokenMode, setActiveTokenMode] = useState<string>(DEMO_SCREENS[0].tokenModes?.[0] || '');
   const [hidePanels, setHidePanels] = useState(false);
   const [showImport, setShowImport] = useState(false);
@@ -286,10 +293,35 @@ export const App: React.FC = () => {
     }
   }, [activeView, activeScreenExists, hydrating, loadingCloud, screens]);
 
+  // One debounced writer for the nine arrangement controls. Debounced because two of them (the panel widths)
+  // change on every mouse-move frame of a drag, and localStorage is synchronous.
+  useEffect(() => {
+    const timer = setTimeout(() => saveViewPrefs({
+      unit,
+      viewMode,
+      canvasLayout,
+      showRulers,
+      showOutlines,
+      showPadding,
+      showAnnotations,
+      leftWidth,
+      rightWidth
+    }), 200);
+    return () => clearTimeout(timer);
+  }, [unit, viewMode, canvasLayout, showRulers, showOutlines, showPadding, showAnnotations, leftWidth, rightWidth]);
+
   const selectedLayer = useMemo(
     () => findLayerById(activeScreen.root, selectedLayerId) || activeScreen.root,
     [activeScreen.root, selectedLayerId]
   );
+
+  // Only a selection that resolves inside this screen is worth remembering — the fallback above lands on the
+  // frame root, and storing that would make a real selection unrecoverable after one accidental reload.
+  useEffect(() => {
+    if (activeScreenId && activeScreen.source !== 'demo' && selectedLayer.id === selectedLayerId) {
+      saveInspectedLayer(activeScreenId, selectedLayerId);
+    }
+  }, [activeScreenId, activeScreen.source, selectedLayerId, selectedLayer.id]);
 
   const parentMap = useMemo(() => findParentMap(activeScreen.root), [activeScreen.root]);
 
@@ -1003,6 +1035,12 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (hydrating) return;
     saveBootHint(activeView, activeScreenId);
+    // Written in the same breath as the session mirror, because both answer one question — where is the user?
+    // An address bar that disagrees with the screen is what made a reload open the file someone had just
+    // left. `replaceState`, not `pushState`: these are views, not pages, and Back must keep leaving the app
+    // rather than walking through every card they clicked.
+    const nextHref = viewLocationHref(activeView, window.location.href);
+    if (nextHref) window.history.replaceState(null, '', nextHref);
   }, [activeView, activeScreenId, screens.length, hydrating]);
 
   const handleSelectScreen = (id: string) => {

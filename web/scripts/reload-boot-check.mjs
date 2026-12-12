@@ -564,6 +564,24 @@ await check('opening a file from the dashboard is remembered across a reload', a
   ws.close();
 });
 
+await check('going back to the dashboard survives a reload — the address bar has to follow', async () => {
+  // The report: open a file, press Back to Recents, reload, and the file was open again. Cause was not the
+  // session mirror (that said `home` correctly) — entering a file rewrote the URL to `/inspect`, going home
+  // did not rewrite it back, and a bare `/inspect` is an explicit request to open the studio.
+  const ws = await openWorkspace({ seed: [storedScreen('My Checkout', { id: 'scr-shop' })], savedIds: ['scr-shop'] });
+  await ws.mount();
+  await ws.settle();
+  await ws.click('My Checkout');
+  assert.equal(ws.w.location.pathname, '/inspect', 'opening a file should put the studio route in the address bar');
+  await ws.clickTitle('Back to Recents / Projects');
+  assert.equal(ws.w.location.pathname, '/', 'and leaving it should take the route away again');
+  const hint = JSON.parse(ws.storage.get(BOOT_KEY) || 'null');
+  assert.equal(hint?.view, 'home', 'the mirror agrees with the bar about where the user is');
+  const reloaded = await ws.reload();
+  assert.ok(!reloaded.includes('Layers'), `a reload after going home re-opened the editor: ${reloaded.slice(0, 160)}`);
+  ws.close();
+});
+
 await check('once a screen of your own is here, the sample deck is not part of the workspace', async () => {
   const { DEMO_SCREENS } = await import(pathToFileHref(path.join(OUT_DIR, 'demoScreens.js')));
   const demoId = DEMO_SCREENS[0].id;
