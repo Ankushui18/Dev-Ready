@@ -225,6 +225,15 @@ export interface DevReadyBundle {
   id: string;
   name: string;
   fileName?: string;
+  /**
+   * Figma's file key, ~22 characters, carried so the *app* can fetch the photos the clipboard refuses to.
+   *
+   * An image fill arrives as a marker (`type: 'IMAGE'`) and no pixels: a downsampled JPEG is ~11–20 kB of
+   * base64 each, which is precisely what a lean handoff code is not. The marker plus this key is enough to
+   * resolve them later, in the browser, against Figma's own `/v1/images` endpoint — same credential the
+   * file-link import already uses.
+   */
+  fileKey?: string;
   pageName?: string;
   figmaUrl?: string;
   status: ScreenStatus;

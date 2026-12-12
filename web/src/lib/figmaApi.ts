@@ -11,6 +11,7 @@ import type {
 } from '../types';
 import { validateBundle } from './transfer';
 import { buildFigmaAuthHeader } from './figmaAuth';
+import { usableImageUrl } from './imageFill';
 
 export interface ParsedFigmaUrl {
   fileKey: string;
@@ -755,4 +756,83 @@ function applyFillImageUrls(layer: InspectLayer, urls: Record<string, string>): 
   };
 
   return validateBundle(rawBundle);
+}
+
+/**
+ * Layers that were told to hold a photo and still do not have one — the exact set the plugin's lean handoff
+ * marks with `{type:'IMAGE'}` and no pixels. `usableImageUrl` is the same gate the canvas applies, so a layer
+ * whose URL is already there (too long, unsafe, expired shape) is not "missing" twice over.
+ */
+export function imageLayersNeedingUrl(root: InspectLayer): string[] {
+  const ids: string[] = [];
+  const walk = (layer: InspectLayer) => {
+    if (layer.fills?.some(f => f && f.type === 'IMAGE') && !usableImageUrl(layer.imageUrl)) ids.push(layer.id);
+    for (const child of layer.children || []) walk(child);
+  };
+  walk(root);
+  return ids;
+}
+
+/** The key the photos live under: the bridge's `fileKey`, or one derived from a pasted Figma link — which is how
+ *  a deck copied before the key was carried can still be completed. */
+export function bundleImageKey(bundle: Pick<DevReadyBundle, 'fileKey' | 'figmaUrl'>): string | null {
+  if (bundle.fileKey) return bundle.fileKey;
+  if (!bundle.figmaUrl) return null;
+  return parseFigmaUrl(bundle.figmaUrl)?.fileKey || null;
+}
+
+/**
+ * Fetch the photos a lean handoff left behind.
+ *
+ * Copy-for-Web carries an image fill as a *marker* and never its bytes, because ~15 kB of base64 per photo is
+ * exactly what made handoff codes unpasteable. The marker plus the file key is enough to resolve them here, in
+ * the user's browser, against Figma's own images endpoint with the credential their file-link import already
+ * uses. Nothing is uploaded and nothing is hosted by us: URLs come back from Figma into the local deck, which is
+ * then saved to IndexedDB like any other edit — so an offline reload keeps showing them until the URL expires.
+ *
+ * Chunked, because one oversized `ids=` list turns into a single 400 that would cost every photo in the deck;
+ * `onSettled` exists so a 30-photo board paints as they arrive instead of all at the end.
+ */
+export async function hydrateImageFills(
+  root: InspectLayer,
+  opts: { fileKey: string; token: string; authType?: 'oauth' | 'pat' },
+  onSettled?: (count: number) => void
+): Promise<number> {
+  const ids = imageLayersNeedingUrl(root);
+  if (!ids.length || !opts.fileKey || !opts.token) return 0;
+  let touched = 0;
+  for (let i = 0; i < ids.length; i += 12) {
+    const chunk = ids.slice(i, i + 12);
+    let urls: Record<string, string> = {};
+    try {
+      const res = await figmaFetch(
+        `/images/${encodeURIComponent(opts.fileKey)}?ids=${encodeURIComponent(chunk.join(','))}&format=jpg&scale=1`,
+        opts.token,
+        opts.authType
+      );
+      const data = (await res.json()) as { images?: Record<string, string | null> };
+      urls = Object.fromEntries(
+        Object.entries(data.images || {}).filter(
+          ([, url]) => typeof url === 'string' && (url as string).startsWith('https://')
+        ) as [string, string][]
+      );
+    } catch {
+      // A photo is never worth failing a handoff over: the marker stays, so the canvas keeps showing a labelled
+      // gap rather than an empty box, and the remaining chunks still resolve.
+      continue;
+    }
+    const apply = (layer: InspectLayer): number => {
+      let hit = 0;
+      const url = urls[layer.id];
+      if (url && layer.fills?.some(f => f && f.type === 'IMAGE')) {
+        layer.imageUrl = url;
+        hit++;
+      }
+      for (const child of layer.children || []) hit += apply(child);
+      return hit;
+    };
+    touched += apply(root);
+    onSettled?.(touched);
+  }
+  return touched;
 }

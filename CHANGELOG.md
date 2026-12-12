@@ -63,6 +63,18 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 - **`/api/handoff` can now be backed by Supabase (Postgres/PostgREST), not just Upstash Redis.** A share link is only as short as the store behind it: with no durable store the API answers `durable: false`, and the studio hands out a self-contained `#b=` link that carries the whole screen in the URL. `web/supabase/schema.sql` creates one table (`devready_kv`: key, jsonb value, `expires_at`) and one `security definer` function (`devready_incr`) — no client library, no runtime dependency, just `fetch()`. Setting `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` makes every handoff link ~120 characters, revocable, TTL'd 1–30 days, and queryable SQL. The same store now backs team sync, MCP tokens and the per-IP rate limiter: rate-limit and metric counters go through `devready_incr` because a read-then-write would let two concurrent requests both see the old count, and expired rows are treated as missing on read rather than waiting for a cron sweep. `GET /api/health` reports `backend: 'supabase'` and a 404 there names the schema file to run.
 
 ### Fixed
+- **Photos now arrive from Figma — as a key, not as pixels.** Copy-for-Web has always marked an image fill
+  (`{type:'IMAGE'}`) and deliberately left the bitmap behind, because ~15 kB of base64 per photo is what made
+  handoff codes too heavy to paste; the canvas drew a labelled gap and there was no way to close it. The bridge
+  (`2.4.3`) now sends `figma.fileKey` alongside the deck — ~22 characters, so the clipboard stays as lean as the
+  75× test measures it — and `hydrateImageFills()` in `lib/figmaApi.ts` resolves the marked layers after the
+  deck lands, in the user's own browser, against Figma's images endpoint with the credential their file-link
+  import already uses. Chunked at 12 ids because one oversized `ids=` list is one 400 away from no photos at
+  all, re-saved as each chunk arrives, and silent when no credential is connected: a placeholder that says
+  "the photo stayed in Figma" beats a toast telling someone to sign in for an image they may not care about.
+  `validateBundle` carries the key through (and drops anything that is not alphanumeric, rather than
+  interpolating it into an API path); decks copied before 2.4.3 are completed from their `figmaUrl` instead.
+  Share links still carry the marker and never a pixel.
 - **Going back to the dashboard now survives a reload.** Open a file, press *Back to Recents / Projects*, press
   ⌘R — the file reopened, because the address bar still said `/inspect` and a bare `/inspect` is an explicit
   request to open the studio (`lib/boot.ts` treats it as incoming work, correctly). The view was never in the

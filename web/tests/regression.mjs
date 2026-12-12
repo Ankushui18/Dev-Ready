@@ -84,6 +84,7 @@ try {
       path.join(WEB_DIR, 'src/lib/mcpClient.ts'),
       path.join(WEB_DIR, 'src/lib/imageFill.ts'),
       path.join(WEB_DIR, 'src/lib/projects.ts'),
+      path.join(WEB_DIR, 'src/lib/figmaApi.ts'),
       path.join(WEB_DIR, 'src/lib/strokes.ts'),
       path.join(WEB_DIR, 'src/lib/livePreview.ts'),
       path.join(WEB_DIR, 'src/lib/googleFonts.ts'),
@@ -146,6 +147,7 @@ try {
   const pageLayoutMod = await loadBuilt('lib/pageLayout.js');
   const imageFillMod = await loadBuilt('lib/imageFill.js');
   const projectsMod = await loadBuilt('lib/projects.js');
+  const figmaApiMod = await loadBuilt('lib/figmaApi.js');
   const strokesMod = await loadBuilt('lib/strokes.js');
   const { InspectCanvas } = await loadBuilt('components/InspectCanvas.js');
   const { ComponentPlaygroundModal } = await loadBuilt('components/ComponentPlaygroundModal.js');
@@ -1346,7 +1348,7 @@ try {
         bridgeCode.includes('isPureIconContainer') &&
         bridgeCode.includes('collectPageArtboards') &&
         bridgeCode.includes('resolveExtractionTargets') &&
-        bridgeCode.includes("pluginVersion: '2.4.2'")
+        bridgeCode.includes("pluginVersion: '2.4.3'")
     );
 
     // An `IMAGE` fill is marked, never carried: `{ type: 'IMAGE', scaleMode }` is what lets the canvas say
@@ -1867,6 +1869,178 @@ try {
       assert.ok(
         /strokeTopWeight/.test(restSrc) && /hasSides/.test(restSrc),
         'and so must the REST import, which is the other half of the same card'
+      );
+
+      // 2d. Photos: the clipboard carries the marker, the app fetches the pixels from Figma.
+      const photoDeck = {
+        id: 'root',
+        name: 'Card',
+        type: 'FRAME',
+        x: 0,
+        y: 0,
+        width: 320,
+        height: 200,
+        visible: true,
+        children: [
+          {
+            id: 'photo-1',
+            name: 'Avatar',
+            type: 'RECTANGLE',
+            x: 0,
+            y: 0,
+            width: 40,
+            height: 40,
+            fills: [{ type: 'IMAGE', scaleMode: 'FILL' }]
+          },
+          {
+            id: 'already-1',
+            name: 'Hero',
+            type: 'RECTANGLE',
+            x: 0,
+            y: 0,
+            width: 40,
+            height: 40,
+            fills: [{ type: 'IMAGE', scaleMode: 'FILL' }],
+            imageUrl: 'https://figma-alpha-api.s3.amazonaws.com/images/already'
+          },
+          { id: 'plain-1', name: 'Title', type: 'TEXT', x: 0, y: 0, width: 40, height: 20, fills: [{ type: 'SOLID' }] }
+        ]
+      };
+
+      assert.deepEqual(
+        figmaApiMod.imageLayersNeedingUrl(photoDeck),
+        ['photo-1'],
+        'only a marked layer without a usable url is missing — a text layer is never a photo'
+      );
+      assert.deepEqual(
+        figmaApiMod.imageLayersNeedingUrl({ ...photoDeck, children: [photoDeck.children[2]] }),
+        [],
+        'a deck with no image fills asks Figma for nothing at all'
+      );
+      assert.equal(
+        figmaApiMod.bundleImageKey({ fileKey: 'AbC123xyzDEF456ghiJKL' }),
+        'AbC123xyzDEF456ghiJKL',
+        'the bridge now carries the address of the pixels'
+      );
+      assert.equal(
+        figmaApiMod.bundleImageKey({ figmaUrl: 'https://www.figma.com/design/KeyFromUrl1234567890/HOSPAY' }),
+        'KeyFromUrl1234567890',
+        'and a deck copied before that can still be completed from its Figma link'
+      );
+      assert.equal(figmaApiMod.bundleImageKey({}), null, 'no key, no fetch');
+      assert.equal(
+        figmaApiMod.bundleImageKey({ figmaUrl: 'https://example.com/design/NotAFigmaLink' }),
+        null,
+        'a url that is not a Figma design link is not a key'
+      );
+
+      const calls = [];
+      const realFetch = globalThis.fetch;
+      globalThis.fetch = async (url, init) => {
+        calls.push({ url: String(url), headers: init?.headers });
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ images: { 'photo-1': 'https://figma-alpha-api.s3.amazonaws.com/images/one' } })
+        };
+      };
+      try {
+        const deck = structuredClone(photoDeck);
+        const count = await figmaApiMod.hydrateImageFills(deck, {
+          fileKey: 'FileKey1234567890abc',
+          token: 'pat-secret',
+          authType: 'pat'
+        });
+        assert.equal(count, 1, 'the marked layer got its photo');
+        assert.equal(deck.children[0].imageUrl, 'https://figma-alpha-api.s3.amazonaws.com/images/one');
+        assert.equal(deck.children[1].imageUrl, 'https://figma-alpha-api.s3.amazonaws.com/images/already', 'an existing url is not overwritten');
+        assert.equal(deck.children[2].imageUrl, undefined, 'and a text layer is left alone');
+        assert.ok(calls[0].url.includes('format=jpg') && calls[0].url.includes('photo-1'), 'the batch asks Figma for the missing ids only');
+        assert.ok(!calls[0].url.includes('already-1'), 'already-resolved layers are not re-fetched');
+
+        calls.length = 0;
+        assert.equal(await figmaApiMod.hydrateImageFills(deck, { fileKey: '', token: 'pat-secret' }), 0, 'no key, no request');
+        assert.equal(calls.length, 0, 'and nothing leaves the browser');
+        assert.equal(
+          await figmaApiMod.hydrateImageFills(structuredClone(photoDeck), { fileKey: 'K', token: '' }),
+          0,
+          'a signed-out reader is not sent into a request that would 403'
+        );
+
+        globalThis.fetch = async () => ({ ok: false, status: 403, json: async () => ({}) });
+        const stubborn = structuredClone(photoDeck);
+        assert.equal(
+          await figmaApiMod.hydrateImageFills(stubborn, { fileKey: 'K1234567890abc', token: 'pat-secret' }),
+          0,
+          'a rejected credential costs the photos and nothing else — the deck still lands'
+        );
+        assert.equal(stubborn.children[0].imageUrl, undefined, 'and the marker stays, so the canvas keeps its labelled gap');
+
+        calls.length = 0;
+        globalThis.fetch = async url => {
+          calls.push(String(url));
+          return { ok: true, status: 200, json: async () => ({ images: {} }) };
+        };
+        const many = {
+          ...structuredClone(photoDeck),
+          children: Array.from({ length: 20 }, (_, i) => ({
+            id: `p-${i}`,
+            name: `Photo ${i}`,
+            type: 'RECTANGLE',
+            x: 0,
+            y: 0,
+            width: 40,
+            height: 40,
+            fills: [{ type: 'IMAGE' }]
+          }))
+        };
+        await figmaApiMod.hydrateImageFills(many, { fileKey: 'K1234567890abc', token: 'pat-secret' });
+        assert.equal(calls.length, 2, '20 ids go out in chunks, because one oversized list is one 400 away from no photos at all');
+      } finally {
+        globalThis.fetch = realFetch;
+      }
+
+      const bridgeCarries = /fileKey: fileKeySafe \|\| undefined,/.test(bridgeSrc);
+      assert.ok(bridgeCarries, 'the bridge has to send the file key, or the web has nowhere to ask for the pixels');
+      assert.ok(
+        /typeof fileKeyRaw === 'string'/.test(bridgeSrc),
+        "and must not coerce a promise: String(figma.fileKey) would be '[object Promise]' in the id slug"
+      );
+      const appPluginSrc = fs.readFileSync(path.join(WEB_DIR, 'src/App.tsx'), 'utf8');
+      const sentVersion = /pluginVersion: '([\d.]+)'/.exec(bridgeSrc)?.[1];
+      const acceptedVersions = /const LATEST_PLUGIN_VERSIONS = \[([^\]]+)\]/.exec(appPluginSrc)?.[1] || '';
+      assert.ok(
+        acceptedVersions.includes(`'${sentVersion}'`),
+        `the app must accept the plugin build it ships with (bridge ${sentVersion}), or every copy shows the re-download nag`
+      );
+      const appImageSrc = appPluginSrc;
+      assert.ok(
+        /void pullDeckImages\(toPersist\);/.test(appImageSrc),
+        'a pasted deck has to be filled in after it lands, never before'
+      );
+      assert.ok(
+        /if \(!session\?\.token\) return 0;/.test(appImageSrc),
+        'and the fetch stays silent with no credential — the placeholder is the honest answer'
+      );
+
+      const keep = transferMod.validateBundle({
+        version: 1,
+        id: 'deck-1',
+        name: 'Card',
+        fileKey: 'AbC123xyzDEF456ghiJKL',
+        root: { id: 'r', width: 10, height: 10, type: 'FRAME', children: [] }
+      });
+      assert.equal(keep.fileKey, 'AbC123xyzDEF456ghiJKL', 'the validator has to let the key through, or it is stripped on paste');
+      assert.equal(
+        transferMod.validateBundle({
+          version: 1,
+          id: 'deck-2',
+          name: 'Card',
+          fileKey: '../../etc/passwd',
+          root: { id: 'r', width: 10, height: 10, type: 'FRAME', children: [] }
+        }).fileKey,
+        undefined,
+        'and a key that is not an id is dropped rather than interpolated into an API path'
       );
 
       // 3. buildPreviewHtml: real fonts, sanitized SVG, no box border around icons, multi-line text
