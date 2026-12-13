@@ -281,6 +281,14 @@ function extractTypography(node) {
   } else if (rawTextCase === 'TITLE') {
     textTransform = 'CAPITALIZE';
   }
+  // A struck price and an underlined link are the two typographic facts a listing screen cannot lose, and both
+  // live in `textDecoration`, which nothing used to read. Read per run like the rest, so mixed text is honest.
+  var rawDecoration =
+    typeof node.textDecoration === 'string' ? node.textDecoration : safeRange('getRangeTextDecoration');
+  var decoration;
+  if (rawDecoration === 'UNDERLINE') decoration = ['UNDERLINE'];
+  else if (rawDecoration === 'STRIKETHROUGH' || rawDecoration === 'LINE_THROUGH') decoration = ['LINE_THROUGH'];
+
   // `fontName.style` is the only place the slant lives: Figma reports a static instance as
   // "Manrope SemiBold Italic" in family+style, and dropping "Italic" here means the web has no way
   // to ask Google for the italic face and renders an upright one.
@@ -293,6 +301,7 @@ function extractTypography(node) {
     lineHeight: lineHeight,
     letterSpacing: letterSpacing,
     textTransform: textTransform,
+    decoration: decoration,
     textAlign:
       node.textAlignHorizontal === 'CENTER'
         ? 'CENTER'
@@ -851,7 +860,7 @@ figma.ui.onmessage = async function (msg) {
           status: 'ready',
           updatedAt: nowIso,
           source: 'figma-plugin',
-          pluginVersion: '2.4.3',
+          pluginVersion: '2.4.4',
           canvasX: round(rootBox.x),
           canvasY: round(rootBox.y),
           width: Math.max(1, round(rootBox.width)),

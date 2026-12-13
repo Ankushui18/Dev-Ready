@@ -115,7 +115,7 @@ function hasIncomingUrlBundle(): boolean {
 }
 
 /** Plugin builds whose payload the app understands without the "re-download" nag. */
-const LATEST_PLUGIN_VERSIONS = ['2.2.0', '2.3.0', '2.4.0', '2.4.1', '2.4.2', '2.4.3'];
+const LATEST_PLUGIN_VERSIONS = ['2.2.0', '2.3.0', '2.4.0', '2.4.1', '2.4.2', '2.4.3', '2.4.4'];
 
 /**
  * The first-paint decision, computed once and shared by every useState initializer below. It is memoised

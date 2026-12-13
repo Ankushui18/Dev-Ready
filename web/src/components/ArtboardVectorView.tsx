@@ -5,6 +5,7 @@ import { AlertTriangle } from 'lucide-react';
 import { sanitizeSvg } from '../lib/transfer';
 import { MISSING_IMAGE_FILL, MISSING_IMAGE_NOTE, imageFillOf, imageSizing, usableImageUrl } from '../lib/imageFill';
 import { strokeBorderStyle, strokeIsOutside, strokeSideWidths, strokeWidth } from '../lib/strokes';
+import { decorationValue } from '../lib/typography';
 
 interface ArtboardVectorViewProps {
   bundle: DevReadyBundle;
@@ -200,6 +201,8 @@ const ArtboardVectorViewInner: React.FC<ArtboardVectorViewProps> = ({ bundle, sc
           if (t.letterSpacing) {
             style.letterSpacing = `${t.letterSpacing * s}px`;
           }
+          const deco = decorationValue(t.decoration);
+          if (deco) style.textDecoration = deco;
           if (t.textTransform === 'UPPERCASE') style.textTransform = 'uppercase';
           else if (t.textTransform === 'LOWERCASE') style.textTransform = 'lowercase';
           else if (t.textTransform === 'CAPITALIZE') style.textTransform = 'capitalize';
