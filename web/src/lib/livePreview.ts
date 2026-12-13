@@ -2,6 +2,7 @@ import type { DevReadyBundle, InspectLayer, UnitMode } from '../types';
 import { sanitizeSvg } from './transfer';
 import { imageFillOf, imageSizing, usableImageUrl } from './imageFill';
 import { strokeBorderStyle, strokeIsOutside, strokeSideWidths, strokeWidth } from './strokes';
+import { decorationValue } from './typography';
 import { fontFamilyStack } from './googleFonts';
 
 export type PreviewInteractiveState = 'default' | 'hover' | 'focus' | 'active' | 'disabled';
@@ -348,6 +349,8 @@ export function buildLiveLayerHtmlCss(
       if (t.lineHeight) decls.push(`line-height: ${fmtSize(t.lineHeight, unit)};`);
       if (t.letterSpacing) decls.push(`letter-spacing: ${fmtSize(t.letterSpacing, unit)};`);
       if (t.textAlign && t.textAlign !== 'LEFT') decls.push(`text-align: ${t.textAlign.toLowerCase()};`);
+      const deco = decorationValue(t.decoration);
+      if (deco) decls.push(`text-decoration: ${deco};`);
       if (t.textTransform && t.textTransform !== 'NONE') decls.push(`text-transform: ${t.textTransform.toLowerCase()};`);
       const textStr = node.text || '';
       const isSingleLine = !textStr.includes('\n') && node.height <= (t.lineHeight || t.fontSize * 1.4) * 1.65;

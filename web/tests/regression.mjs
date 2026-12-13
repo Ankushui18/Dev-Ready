@@ -86,6 +86,7 @@ try {
       path.join(WEB_DIR, 'src/lib/projects.ts'),
       path.join(WEB_DIR, 'src/lib/figmaApi.ts'),
       path.join(WEB_DIR, 'src/lib/strokes.ts'),
+      path.join(WEB_DIR, 'src/lib/typography.ts'),
       path.join(WEB_DIR, 'src/lib/livePreview.ts'),
       path.join(WEB_DIR, 'src/lib/googleFonts.ts'),
       path.join(WEB_DIR, 'src/lib/measure.ts'),
@@ -149,6 +150,7 @@ try {
   const projectsMod = await loadBuilt('lib/projects.js');
   const figmaApiMod = await loadBuilt('lib/figmaApi.js');
   const strokesMod = await loadBuilt('lib/strokes.js');
+  const typographyMod = await loadBuilt('lib/typography.js');
   const { InspectCanvas } = await loadBuilt('components/InspectCanvas.js');
   const { ComponentPlaygroundModal } = await loadBuilt('components/ComponentPlaygroundModal.js');
   const { TrustSecurityModal } = await loadBuilt('components/TrustSecurityModal.js');
@@ -1348,7 +1350,7 @@ try {
         bridgeCode.includes('isPureIconContainer') &&
         bridgeCode.includes('collectPageArtboards') &&
         bridgeCode.includes('resolveExtractionTargets') &&
-        bridgeCode.includes("pluginVersion: '2.4.3'")
+        bridgeCode.includes("pluginVersion: '2.4.4'")
     );
 
     // An `IMAGE` fill is marked, never carried: `{ type: 'IMAGE', scaleMode }` is what lets the canvas say
@@ -1869,6 +1871,89 @@ try {
       assert.ok(
         /strokeTopWeight/.test(restSrc) && /hasSides/.test(restSrc),
         'and so must the REST import, which is the other half of the same card'
+      );
+
+      // 2e. Decorations: Figma's underline / strikethrough, which had no representation anywhere.
+      assert.equal(typographyMod.decorationValue(undefined), null, 'never told is not the same as no decoration');
+      assert.equal(typographyMod.decorationValue([]), null, 'an explicit empty list paints nothing');
+      assert.equal(typographyMod.decorationValue(['UNDERLINE']), 'underline');
+      assert.equal(typographyMod.decorationValue(['LINE_THROUGH']), 'line-through');
+      assert.equal(
+        typographyMod.decorationValue(['LINE_THROUGH', 'UNDERLINE']),
+        'underline line-through',
+        'a sale price is struck and linked at once, and CSS carries both in one declaration'
+      );
+      assert.deepEqual(typographyMod.decorationUtilities(undefined), [], 'no class when there is nothing to draw');
+      assert.deepEqual(typographyMod.decorationUtilities(['UNDERLINE']), ['underline']);
+      assert.deepEqual(typographyMod.decorationUtilities(['LINE_THROUGH']), ['line-through']);
+      assert.deepEqual(
+        typographyMod.decorationUtilities(['UNDERLINE', 'LINE_THROUGH']),
+        ['[text-decoration-line:underline_line-through]'],
+        'two Tailwind utilities would fight by source order and silently lose one'
+      );
+
+      const struck = decoration => ({
+        id: 'price-1',
+        name: 'Old price',
+        type: 'TEXT',
+        x: 0,
+        y: 0,
+        width: 120,
+        height: 20,
+        characters: '1,499',
+        fills: [{ type: 'SOLID', color: '#9CA3AF' }],
+        typography: { fontFamily: 'Inter', fontWeight: 700, fontSize: 16, lineHeight: 20, decoration }
+      });
+      assert.ok(
+        codegenMod.generateCode(struck(['LINE_THROUGH']), 'html-css', 'px').includes('text-decoration: line-through;'),
+        'the CSS target has to say it'
+      );
+      assert.ok(
+        codegenMod.generateCode(struck(['LINE_THROUGH']), 'tailwind', 'px').includes('line-through'),
+        'and so does Tailwind'
+      );
+      assert.ok(
+        codegenMod
+          .generateCode(struck(['UNDERLINE', 'LINE_THROUGH']), 'react-native', 'px')
+          .includes("textDecorationLine: 'underline line-through'"),
+        'React Native gets its own combined spelling'
+      );
+      assert.ok(
+        codegenMod.generateCode(struck(['UNDERLINE']), 'html-css', 'px').includes('text-decoration: underline;'),
+        'underline survives on its own'
+      );
+      assert.ok(
+        !codegenMod.generateCode(struck(undefined), 'html-css', 'px').includes('text-decoration'),
+        'and a deck that never carried the fact gets no declaration — not an empty one'
+      );
+      const decoCanvas = renderToStaticMarkup(
+        React.createElement(ArtboardVectorView, {
+          bundle: { backgroundColor: '#FFF', root: struck(['UNDERLINE', 'LINE_THROUGH']) },
+          scale: 1,
+          tokenByName: new Map(),
+          tokenByDefaultVal: new Map()
+        })
+      );
+      assert.ok(
+        /text-decoration:underline line-through/.test(decoCanvas),
+        'the canvas must not disagree with the code it is showing'
+      );
+      const decoPreview = await loadBuilt('lib/livePreview.js');
+      const previewDeco = decoPreview.buildLiveLayerHtmlCss(struck(['LINE_THROUGH']), { backgroundColor: '#FFF', root: struck(['LINE_THROUGH']) }, 'px');
+      assert.ok(
+        previewDeco.css.includes('text-decoration: line-through;'),
+        'the live preview iframe has to strike it too'
+      );
+
+      // Where the fact comes from: both importers, and the spelling Figma actually uses.
+      const bridgeType = bridgeSrc.slice(bridgeSrc.indexOf('function extractTypography'), bridgeSrc.indexOf('function mapType'));
+      assert.ok(
+        /getRangeTextDecoration/.test(bridgeType) && /decoration: decoration,/.test(bridgeType),
+        'the bridge must read the decoration per run, like every other text fact'
+      );
+      assert.ok(
+        /STRIKETHROUGH'\s*\?\s*\{ decoration: \['LINE_THROUGH'\]/.test(restSrc),
+        'and the REST import normalises Figma STRIKETHROUGH to the shared spelling'
       );
 
       // 2d. Photos: the clipboard carries the marker, the app fetches the pixels from Figma.

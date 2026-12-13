@@ -96,6 +96,12 @@ export interface TypographySpec {
   italic?: boolean;
   textAlign?: 'LEFT' | 'CENTER' | 'RIGHT';
   textTransform?: 'NONE' | 'UPPERCASE' | 'LOWERCASE' | 'CAPITALIZE';
+  /**
+   * Figma's `textDecoration`, normalised. An array because a run can be underlined *and* struck through, and
+   * absent (not empty) when the deck was copied by a plugin that never read the property — "no decoration" and
+   * "never told" are different answers.
+   */
+  decoration?: Array<'UNDERLINE' | 'LINE_THROUGH'>;
   token?: string;
 }
 

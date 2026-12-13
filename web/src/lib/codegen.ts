@@ -3,6 +3,7 @@ import { formatRadius, formatUnit } from './measure';
 import { sanitizeSvg } from './transfer';
 import { imageFillOf, imageSizing, tailwindSizing, usableImageUrl } from './imageFill';
 import { strokeBorderStyle, strokeIsOutside, strokeSideWidths, strokeWidth } from './strokes';
+import { decorationUtilities, decorationValue } from './typography';
 import { resolveSvgRenderBox } from './livePreview';
 import { buildGoogleFontsHrefs, fontFamilyStack, missingFontFamilies } from './googleFonts';
 import { canonicalColor, twArbitrary } from './color';
@@ -495,6 +496,8 @@ export function layerToCssMap(
     if (t.italic) props.push(['font-style', 'italic']);
     props.push(['line-height', ratio || formatUnit(t.lineHeight, unit)]);
     if (t.letterSpacing) props.push(['letter-spacing', formatUnit(t.letterSpacing, unit)]);
+    const decoration = decorationValue(t.decoration);
+    if (decoration) props.push(['text-decoration', decoration]);
     if (t.textTransform && t.textTransform !== 'NONE') {
       props.push(['text-transform', t.textTransform.toLowerCase()]);
     }
@@ -745,6 +748,7 @@ export function layerToTailwind(
     if (t.letterSpacing) cls.push(`tracking-[${t.letterSpacing}px]`);
     if (t.textAlign === 'CENTER') cls.push('text-center');
     else if (t.textAlign === 'RIGHT') cls.push('text-right');
+    cls.push(...decorationUtilities(t.decoration));
     if (t.textTransform === 'UPPERCASE') cls.push('uppercase');
     else if (t.textTransform === 'LOWERCASE') cls.push('lowercase');
     else if (t.textTransform === 'CAPITALIZE') cls.push('capitalize');
@@ -1204,6 +1208,8 @@ function layerToReactNativeStyle(layer: InspectLayer, parent: InspectLayer | nul
     if (t.lineHeight) p.push(['lineHeight', num(t.lineHeight)]);
     if (t.letterSpacing) p.push(['letterSpacing', num(t.letterSpacing)]);
     if (t.textAlign && t.textAlign !== 'LEFT') p.push(['textAlign', `'${t.textAlign.toLowerCase()}'`]);
+    const rnDeco = decorationValue(t.decoration);
+    if (rnDeco) p.push(['textDecorationLine', `'${rnDeco}'`]);
     if (t.textTransform && t.textTransform !== 'NONE') p.push(['textTransform', `'${t.textTransform.toLowerCase()}'`]);
   }
   return p;
@@ -1599,6 +1605,8 @@ export function buildPreviewHtml(bundle: DevReadyBundle, activeMode?: string): s
           `line-height:${Number(t.lineHeight) || 20}px`
         );
         if (t.letterSpacing) styles.push(`letter-spacing:${Number(t.letterSpacing) || 0}px`);
+        const inlineDeco = decorationValue(t.decoration);
+        if (inlineDeco) styles.push(`text-decoration:${inlineDeco}`);
         if (t.textTransform && t.textTransform !== 'NONE') {
           styles.push(`text-transform:${t.textTransform.toLowerCase()}`);
         }

@@ -99,6 +99,7 @@ interface FigmaNode {
     letterSpacing?: number;
     textAlignHorizontal?: 'LEFT' | 'CENTER' | 'RIGHT' | 'JUSTIFIED';
     textCase?: 'UPPER' | 'LOWER' | 'TITLE' | 'SMALL_CAPS' | 'SMALL_CAPS_FORCED' | 'ORIGINAL';
+    textDecoration?: 'NONE' | 'UNDERLINE' | 'STRIKETHROUGH';
   };
   backgroundColor?: FigmaRGBA;
   children?: FigmaNode[];
@@ -358,7 +359,12 @@ function convertTypography(node: FigmaNode): TypographySpec | undefined {
         ? Math.round(st.letterSpacing * 100) / 100
         : undefined,
     textAlign,
-    textTransform
+    textTransform,
+    ...(st.textDecoration === 'UNDERLINE'
+      ? { decoration: ['UNDERLINE'] as const }
+      : st.textDecoration === 'STRIKETHROUGH'
+        ? { decoration: ['LINE_THROUGH'] as const }
+        : {})
   };
 }
 
