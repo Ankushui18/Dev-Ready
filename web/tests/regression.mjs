@@ -2215,9 +2215,135 @@ try {
           }))
         };
         await figmaApiMod.hydrateImageFills(many, { fileKey: 'K1234567890abc', token: 'pat-secret' });
-        assert.equal(calls.length, 2, '20 ids go out in chunks, because one oversized list is one 400 away from no photos at all');
+        assert.equal(calls.length, 1, '20 ids cost ONE Tier-1 request, not two — Figma bills per request and the list is still short enough to survive');
+        const wide = {
+          ...structuredClone(photoDeck),
+          children: Array.from({ length: 40 }, (_, i) => ({
+            id: `q-${i}`,
+            name: `Photo ${i}`,
+            type: 'RECTANGLE',
+            x: 0,
+            y: 0,
+            // half icons, half hero: the endpoint answers one format+scale per call, so two is the floor here
+            width: i % 2 ? 40 : 1200,
+            height: i % 2 ? 40 : 700,
+            fills: [{ type: 'IMAGE' }]
+          }))
+        };
+        calls.length = 0;
+        await figmaApiMod.hydrateImageFills(wide, { fileKey: 'K1234567890abc', token: 'pat-secret' });
+        assert.equal(
+          calls.length,
+          2,
+          'and a 40-layer board is still two bounded batches, never one oversized list that a single 400 erases'
+        );
+
+        // --- the rate limit itself: one refusal is listened to, and it is not spent twice ----------------
+        assert.equal(figmaApiMod.readFigmaQuota(200, new Map()), null, 'a 200 is not a quota signal');
+        assert.equal(
+          figmaApiMod.readFigmaQuota(429, new Map()).retryAfterSec,
+          60,
+          'a 429 without Retry-After still assumes a minute, not zero — a zero-second wait is a retry storm'
+        );
+        const headers = new Map([
+          ['retry-after', '400000'],
+          ['x-figma-plan-tier', 'starter'],
+          ['x-figma-rate-limit-type', 'low']
+        ]);
+        const monthly = figmaApiMod.readFigmaQuota(429, headers);
+        assert.equal(monthly.retryAfterSec, 400000, 'Retry-After is read in seconds, as Figma documents');
+        assert.ok(
+          /monthly/.test(figmaApiMod.formatFigmaQuota(monthly)) && /starter/.test(figmaApiMod.formatFigmaQuota(monthly)),
+          'a multi-day wait has to be named as the plan allowance it is, not "wait a moment and try again"'
+        );
+        assert.ok(
+          /~1 min/.test(figmaApiMod.formatFigmaQuota({ retryAfterSec: 75, planTier: 'pro', limitType: 'high' })),
+          'and a minute is reported in minutes, because "75s" reads like a hiccup'
+        );
+
+        const quotaCalls = [];
+        globalThis.fetch = async url => {
+          quotaCalls.push(String(url));
+          return { ok: false, status: 429, headers, json: async () => ({}) };
+        };
+        figmaApiMod.releaseFigmaQuotaHold();
+        const starved = structuredClone(wide);
+        let starvedReason = '';
+        let starvedNotices = 0;
+        assert.equal(
+          await figmaApiMod.hydrateImageFills(starved, { fileKey: 'QuotaFile1234567890ab', token: 'pat-secret' }, undefined, m => {
+            starvedReason = m;
+            starvedNotices++;
+          }),
+          0,
+          'a rate-limited import loses the photos and keeps the deck'
+        );
+        assert.equal(
+          quotaCalls.length,
+          1,
+          'ONE refusal is enough: the remaining buckets are answered locally instead of spending more of a monthly allowance'
+        );
+        assert.ok(/429/.test(starvedReason) && /monthly/.test(starvedReason), 'and the reason Figma gave reaches the user verbatim');
+        assert.equal(starvedNotices, 1, 'once, not once per remaining bucket — a loop that keeps asking after a refusal would also keep re-toastifying the same news');
+        quotaCalls.length = 0;
+        assert.equal(
+          await figmaApiMod.hydrateImageFills(structuredClone(wide), { fileKey: 'QuotaFile1234567890ab', token: 'pat-secret' }),
+          0,
+          'the pause holds across decks, so a six-screen paste cannot spend sixty requests'
+        );
+        assert.equal(quotaCalls.length, 0, 'not one request leaves the browser while Figma says no');
+        figmaApiMod.releaseFigmaQuotaHold();
+        await figmaApiMod.hydrateImageFills(structuredClone(wide), { fileKey: 'QuotaFile1234567890ab', token: 'pat-secret' });
+        assert.equal(quotaCalls.length, 1, 'an explicit retry gets one probe — that is what the button is for');
+
+        // a short Retry-After is a burst, and a burst is waited out inside the same import
+        figmaApiMod.releaseFigmaQuotaHold();
+        figmaApiMod.resetFigmaImageCache();
+        const burstCalls = [];
+        globalThis.fetch = async url => {
+          burstCalls.push(String(url));
+          if (burstCalls.length === 1) {
+            return { ok: false, status: 429, headers: new Map([['retry-after', '1']]), json: async () => ({}) };
+          }
+          return { ok: true, status: 200, json: async () => ({ images: { 'photo-1': 'https://figma-alpha-api.s3.amazonaws.com/images/burst' } }) };
+        };
+        const burst = structuredClone(photoDeck);
+        assert.equal(
+          await figmaApiMod.hydrateImageFills(burst, { fileKey: 'BurstFile1234567890ab', token: 'pat-secret' }),
+          1,
+          'a one-second bucket must not cost a photo: the app waits it out instead of giving up'
+        );
+        assert.equal(burstCalls.length, 2, 'waited once, retried once');
+        assert.equal(burst.children[0].imageUrl, 'https://figma-alpha-api.s3.amazonaws.com/images/burst');
+
+        // the URL cache: a photo Figma already sold is never bought twice
+        figmaApiMod.releaseFigmaQuotaHold();
+        figmaApiMod.resetFigmaImageCache();
+        const paid = [];
+        globalThis.fetch = async url => {
+          paid.push(String(url));
+          return { ok: true, status: 200, json: async () => ({ images: { 'photo-1': 'https://figma-alpha-api.s3.amazonaws.com/images/paid' } }) };
+        };
+        assert.equal(await figmaApiMod.hydrateImageFills(structuredClone(photoDeck), { fileKey: 'CacheFile1234567890a', token: 'pat-secret' }), 1);
+        assert.equal(paid.length, 1, 'the first pass pays for it');
+        assert.equal(
+          await figmaApiMod.hydrateImageFills(structuredClone(photoDeck), { fileKey: 'CacheFile1234567890a', token: 'pat-secret' }),
+          1,
+          're-importing the same deck still shows its photo'
+        );
+        assert.equal(paid.length, 1, 'and asks Figma for nothing — on a monthly allowance a cache hit is the only free retry there is');
+        assert.equal(
+          await figmaApiMod.hydrateImageFills(structuredClone(photoDeck), { fileKey: 'OtherFile1234567890ab', token: 'pat-secret' }),
+          1,
+          'a different file never borrows another file’s urls'
+        );
+        assert.equal(paid.length, 2, 'and pays for its own');
+        figmaApiMod.releaseFigmaQuotaHold();
+        figmaApiMod.resetFigmaImageCache();
       } finally {
         globalThis.fetch = realFetch;
+        figmaApiMod.releaseFigmaQuotaHold();
+        figmaApiMod.resetFigmaImageCache();
       }
 
       const bridgeCarries = /fileKey: fileKeySafe \|\| undefined,/.test(bridgeSrc);
@@ -2235,6 +2361,14 @@ try {
       );
       const appImageSrc = appPluginSrc;
       assert.ok(
+        /if \(opts\.retry\) releaseFigmaQuotaHold\(\);/.test(appImageSrc),
+        'a user pressing Try again has to be allowed one probe; a bucket loop is not'
+      );
+      assert.ok(
+        /void pullDeckImages\(failed, \{ retry: true \}\);/.test(appImageSrc),
+        'and the retry has to cover every deck that lost a photo, not just the last one'
+      );
+      assert.ok(
         /void pullDeckImages\(toPersist\);/.test(appImageSrc),
         'a pasted deck has to be filled in after it lands, never before'
       );
@@ -2243,17 +2377,21 @@ try {
         'and the fetch stays silent with no credential — the placeholder is the honest answer'
       );
       assert.ok(
-        /const stillMissing = imageLayersNeedingUrl\(bundle\.root\)\.length;[\s\S]{0,320}notify\(\n?\s*`\$\{stillMissing\} photo/.test(
+        /const stillMissing = imageLayersNeedingUrl\(bundle\.root\)\.length;[\s\S]{0,140}missingTotal \+= stillMissing/.test(
           appImageSrc
         ),
-        'a deck that lost photos has to say how many, why, and offer a retry — not just look different'
+        'the number in the notice has to come from markers that are still empty, not from how many requests failed'
+      );
+      assert.ok(
+        /notify\(\s*`\$\{missingTotal\} photo[\s\S]{0,220}could not come from Figma/.test(appImageSrc),
+        'a deck that lost photos has to say how many and why — not just look different'
       );
       assert.ok(
         /message => \{\s*reason = message;/.test(appImageSrc),
         'and the reason Figma gave has to reach the message'
       );
       assert.ok(
-        /\},\n            'Try again'/.test(appImageSrc) && /\{toast\.actionLabel \|\| 'Undo'\}/.test(appImageSrc),
+        /\},\s*\n\s*'Try again'/.test(appImageSrc) && /\{toast\.actionLabel \|\| 'Undo'\}/.test(appImageSrc),
         'the button has to say what it does — an action slot labelled "Undo" would be a lie'
       );
 
