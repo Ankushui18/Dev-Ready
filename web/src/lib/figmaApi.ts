@@ -893,7 +893,8 @@ export function bundleImageKey(bundle: Pick<DevReadyBundle, 'fileKey' | 'figmaUr
 export async function hydrateImageFills(
   root: InspectLayer,
   opts: { fileKey: string; token: string; authType?: 'oauth' | 'pat' },
-  onSettled?: (count: number) => void
+  onSettled?: (count: number) => void,
+  onError?: (reason: string) => void
 ): Promise<number> {
   const nodes = imageNodesNeedingUrl(root);
   if (!nodes.length || !opts.fileKey || !opts.token) return 0;
@@ -912,9 +913,11 @@ export async function hydrateImageFills(
           ([, url]) => typeof url === 'string' && (url as string).startsWith('https://')
         ) as [string, string][]
       );
-    } catch {
-      // A photo is never worth failing a handoff over: the marker stays, so the canvas keeps showing a labelled
-      // gap rather than an empty box, and the remaining chunks still resolve.
+    } catch (err) {
+      // A photo is never worth failing a handoff over: the marker stays, and the remaining chunks still
+      // resolve. But "never worth failing" is not "never worth mentioning" — the reason goes to the caller so a
+      // silent 403 cannot look like a design that simply had no photos.
+      onError?.(err instanceof Error ? err.message : 'Figma did not answer');
       continue;
     }
     const apply = (layer: InspectLayer): number => {
