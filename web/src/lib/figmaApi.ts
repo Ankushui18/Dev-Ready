@@ -676,7 +676,9 @@ export async function fetchFigmaBundle(opts: {
  * plugin-copied deck does.
  */
 const VECTOR_LAYER_TYPES = new Set(['VECTOR', 'BOOLEAN_OPERATION', 'STAR', 'LINE', 'POLYGON']);
-const MAX_VECTOR_NODES = 48;
+// One call, not four: the images endpoint is rate-limited, and the vector pass turning a working import into
+// a 429 (which this file then swallows) is how "na SVG aayi, na PNG" happened.
+const MAX_VECTOR_NODES = 24;
 /** A single icon path blob past this is a full illustration; the deck is better off with its budget elsewhere. */
 const MAX_SVG_CHARS = 120_000;
 
@@ -698,10 +700,10 @@ async function fetchVectorSvg(
   const out: Record<string, string> = {};
   if (!nodes.length) return out;
   const urls: Record<string, string> = {};
-  for (const bucket of bucketImageNodes(nodes)) {
+  for (const bucket of bucketImageNodes(nodes).slice(0, 1)) {
     try {
       const res = await figmaFetch(
-        `/images/${encodeURIComponent(fileKey)}?ids=${encodeURIComponent(bucket.ids.join(','))}&format=svg&scale=1&svg_outline_text=true&include_id_selector=false`,
+        `/images/${encodeURIComponent(fileKey)}?ids=${encodeURIComponent(bucket.ids.join(','))}&format=svg&svg_outline_text=true`,
         token,
         authType
       );
@@ -749,7 +751,9 @@ async function fetchFillImageUrls(
 ): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
   if (nodes.length === 0) return out;
-  for (const bucket of bucketImageNodes(nodes)) {
+  // 24 ids per request: the buckets above already split icons from photos, and a deck of 24 nodes should cost
+  // one call, not three — the images endpoint is rate-limited and every failure here is swallowed.
+  for (const bucket of bucketImageNodes(nodes, MAX_FILL_IMAGE_NODES)) {
     try {
       const res = await figmaFetch(
         `/images/${encodeURIComponent(fileKey)}?ids=${encodeURIComponent(bucket.ids.join(','))}&format=${bucket.format}&scale=${bucket.scale}&use_absolute_bounds=true`,

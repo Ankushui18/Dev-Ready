@@ -1894,6 +1894,26 @@ try {
       const boxTree = { ...svgTree, children: [{ id: 't', name: 'Title', type: 'TEXT', x: 0, y: 0, width: 100, height: 20 }] };
       assert.equal(renderMod.hasCrispVectorTree(svgTree), true, 'a tree with a vector and painted layers is worth drawing');
       assert.equal(renderMod.hasCrispVectorTree(boxTree), false, 'a token import with no geometry at all is not');
+      const stripedHero = {
+        ...svgTree,
+        children: [
+          ...svgTree.children,
+          { id: 'bg', name: 'Hero photo', type: 'RECTANGLE', x: 0, y: 0, width: 200, height: 100, fills: [{ type: 'IMAGE' }] }
+        ]
+      };
+      assert.equal(
+        renderMod.hasCrispVectorTree(stripedHero),
+        false,
+        'one image marker without pixels must send the canvas back to the screenshot — stripes under white text was the regression'
+      );
+      assert.equal(
+        renderMod.hasCrispVectorTree({
+          ...stripedHero,
+          children: [...stripedHero.children.slice(0, 2), { ...stripedHero.children[2], imageUrl: 'https://figma-alpha-api.s3.amazonaws.com/images/ok' }]
+        }),
+        true,
+        'once the photo is actually there, the tree wins again'
+      );
       assert.equal(renderMod.hasCrispVectorTree({ ...svgTree, children: [] }), false, 'a bare frame is not a design');
       assert.equal(
         renderMod.pickBaseRender({ viewMode: 'inspect', hasScreenshot: true, crispTree: true }),
@@ -1927,7 +1947,15 @@ try {
         'the canvas must ask the rule, not re-derive it from viewMode again'
       );
       const apiForSvg = fs.readFileSync(path.join(WEB_DIR, 'src/lib/figmaApi.ts'), 'utf8');
-      assert.ok(/format=svg&scale=1&svg_outline_text=true/.test(apiForSvg), 'the token import has to ask for vectors');
+      assert.ok(/format=svg&svg_outline_text=true/.test(apiForSvg), 'the token import has to ask for vectors');
+      assert.ok(
+        !/format=svg&scale=/.test(apiForSvg),
+        'and must not ask for a scale on an SVG render — the endpoint is rate-limited and this file swallows 429'
+      );
+      assert.ok(
+        /bucketImageNodes\(nodes\)\.slice\(0, 1\)/.test(apiForSvg),
+        'one vector call per import, because turning the images pass into a 429 loses the photos too'
+      );
       assert.ok(
         /const safe = sanitizeSvg\(text\);/.test(apiForSvg),
         'and sanitize what Figma hands back before it can reach the DOM'

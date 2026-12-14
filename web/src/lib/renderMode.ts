@@ -11,6 +11,7 @@
  * when it cannot (a deck with no icons, an older import, a QA diff where the whole point is comparing pixels).
  */
 import type { DevReadyBundle, InspectLayer } from '../types';
+import { usableImageUrl } from './imageFill';
 
 export type BaseRender = 'raster' | 'vector';
 
@@ -25,14 +26,20 @@ export function hasCrispVectorTree(root: InspectLayer | undefined, minVectors = 
   if (!root?.children?.length) return false;
   let vectors = 0;
   let painted = 0;
+  let unresolvedPhotos = 0;
   const walk = (layer: InspectLayer) => {
     if (layer.visible === false) return;
     if (layer.svg) vectors++;
     else if (layer.type === 'TEXT' || layer.fills?.length || layer.imageUrl) painted++;
+    // The regression this line exists to stop: an `IMAGE` marker without pixels paints the light striped
+    // placeholder, and a hero that was a dark photo becomes pale grey with white text on it. That is worse than
+    // the soft screenshot it replaced, so one unresolved marker is enough to send the canvas back to the
+    // raster — the tree only wins when it can actually draw what the design shows.
+    if (layer.fills?.some(f => f && f.type === 'IMAGE') && !usableImageUrl(layer.imageUrl)) unresolvedPhotos++;
     for (const child of layer.children || []) walk(child);
   };
   walk(root);
-  return vectors >= minVectors && painted > 0;
+  return vectors >= minVectors && painted > 0 && unresolvedPhotos === 0;
 }
 
 export function pickBaseRender(input: {
