@@ -88,6 +88,7 @@ try {
       path.join(WEB_DIR, 'src/lib/strokes.ts'),
       path.join(WEB_DIR, 'src/lib/typography.ts'),
       path.join(WEB_DIR, 'src/lib/imageResolution.ts'),
+      path.join(WEB_DIR, 'src/lib/photoUpload.ts'),
       path.join(WEB_DIR, 'src/lib/renderMode.ts'),
       path.join(WEB_DIR, 'src/lib/livePreview.ts'),
       path.join(WEB_DIR, 'src/lib/googleFonts.ts'),
@@ -4785,6 +4786,106 @@ try {
       const leaf = scoreOf(node({ name: 'Rectangle 1', type: 'RECTANGLE', width: 40, height: 40 }));
       assert.equal(find(leaf, 'auto-layout').penalty, 0, 'a single layer is charged for having no layout');
       assert.match(find(leaf, 'auto-layout').how, /select the frame/i, 'the row does not say what to select instead');
+    }
+  );
+
+  await runTest(
+    'Photo upload: a file from disk fills a marker, and no share code carries its bytes',
+    async () => {
+      const photoMod = await loadBuilt('lib/photoUpload.js');
+      const transferMod2 = await loadBuilt('lib/transfer.js');
+
+      const big = photoMod.photoSteps(4000, 3000);
+      assert.ok(big.length > 1 && big.length <= 8, 'the ladder is bounded — an upload cannot loop over the tab forever');
+      assert.ok(
+        big.every(step => Math.max(step.width, step.height) <= photoMod.LOCAL_PHOTO_MAX_DIM),
+        'nothing is kept larger than the inspection width: extra pixels are bytes nobody sees'
+      );
+      assert.ok(
+        photoMod.photoSteps(48, 48)[0].scale === 1 && photoMod.photoSteps(48, 48)[0].width === 48,
+        'a small source is not resampled at all — upscaling a 48px avatar would blur it'
+      );
+      assert.deepEqual(
+        photoMod.photoSteps(4000, 3000)[0].width,
+        1400,
+        'a 4000px hero lands at the cap, so the first encode already fits the budget'
+      );
+
+      const over = photoMod.LOCAL_PHOTO_BUDGET_CHARS + 1;
+      assert.equal(
+        photoMod.choosePhotoStep([{ scale: 1, quality: 0.82, width: 10, height: 10, length: over }]),
+        null,
+        'nothing under budget is reported as nothing — the caller then says why rather than painting a stripe'
+      );
+      assert.equal(
+        photoMod.choosePhotoStep([
+          { scale: 0.5, quality: 0.4, width: 10, height: 10, length: 2000 },
+          { scale: 1, quality: 0.82, width: 10, height: 10, length: 120000 }
+        ]).length,
+        120000,
+        'the SHARPEST candidate that fits wins, not the smallest — a 2 kB blur is the app blaming the user for its own cap'
+      );
+      assert.equal(photoMod.photoBytes('data:image/jpeg;base64,AAAA'), 3, 'base64 carries three bytes per four characters');
+      assert.ok(photoMod.isLocalPhoto('data:image/png;base64,AA') && !photoMod.isLocalPhoto('https://x/y.png'), 'uploaded bytes and Figma links are different kinds of fact');
+      assert.ok(photoMod.isSharedPhotoPointer('https://figma.s3.amazonaws.com/i.png'), 'a Figma url is shareable');
+      assert.ok(
+        !photoMod.isSharedPhotoPointer('data:image/png;base64,AA') && !photoMod.isSharedPhotoPointer('javascript:alert(1)'),
+        'and a data url or a script never counts as one'
+      );
+
+      // the pre-decode refusals must not need a browser at all
+      const pdf = { name: 'deck.pdf', type: 'application/pdf', size: 1024 };
+      let refusal = '';
+      try {
+        await photoMod.ingestPhotoFile(pdf);
+      } catch (err) {
+        refusal = photoMod.photoUploadMessage(err);
+      }
+      assert.match(refusal, /PNG, JPG, WebP/i, 'a non-image is refused with the list of what is accepted');
+      const huge = { name: 'tiff.png', type: 'image/png', size: 40 * 1024 * 1024 };
+      try {
+        await photoMod.ingestPhotoFile(huge);
+        refusal = 'no throw';
+      } catch (err) {
+        refusal = photoMod.photoUploadMessage(err);
+      }
+      assert.match(refusal, /40\.0 MB|Export it around 1400px/, 'an oversized file is told what to change, not just rejected');
+
+      // THE invariant: a deck keeps the upload, a share code keeps only the marker
+      const deck = {
+        version: 1,
+        id: 'deck-upload',
+        name: 'Card',
+        fileKey: 'AbC123xyzDEF456ghiJKL',
+        root: {
+          id: 'r',
+          width: 400,
+          height: 400,
+          type: 'FRAME',
+          children: [
+            { id: 'up', name: 'Hero', type: 'RECTANGLE', width: 400, height: 200, fills: [{ type: 'IMAGE' }], imageUrl: 'data:image/jpeg;base64,' + 'A'.repeat(60000) },
+            { id: 'fig', name: 'Avatar', type: 'RECTANGLE', width: 40, height: 40, fills: [{ type: 'IMAGE' }], imageUrl: 'https://figma-alpha-api.s3.amazonaws.com/images/ok' },
+            { id: 'txt', name: 'Title', type: 'TEXT', width: 40, height: 20, text: 'Hi', fills: [{ type: 'SOLID', color: '#111111' }] }
+          ]
+        }
+      };
+      const encoded = await transferMod2.encodeClipboardBundle(deck);
+      const decoded = (await transferMod2.decodeClipboardOrJsonMany(encoded))[0];
+      const byId = Object.fromEntries(decoded.root.children.map(layer => [layer.id, layer]));
+      assert.ok(!encoded.includes('data:image'), 'the clipboard code carries no base64 photo — that is the failure leanScreen exists to prevent');
+      assert.ok(encoded.length < 4000, `and it stays pasteable: ${encoded.length} chars with a 45 kB upload in the deck`);
+      assert.equal(byId.up.imageUrl, undefined, 'the uploaded bytes stay on this device');
+      assert.ok(byId.up.fills.some(f => f.type === 'IMAGE'), 'but the marker survives: the other side still knows a photo belongs there');
+      assert.equal(byId.fig.imageUrl, 'https://figma-alpha-api.s3.amazonaws.com/images/ok', 'a Figma url still travels — 120 characters buys the whole photo');
+      assert.ok(!deck.root.children[0].imageUrl.startsWith('https'), 'and stripping is a copy: the source deck is never mutated');
+
+      // the seam the designer sees
+      const inspectorSrc = fs.readFileSync(path.join(WEB_DIR, 'src/components/RightInspector.tsx'), 'utf8');
+      assert.ok(/onLayerPhoto\?\.current\?\.click\(\)/.test(inspectorSrc) || /photoInputRef\.current\?\.click\(\)/.test(inspectorSrc), 'the control opens a real file picker');
+      assert.ok(/type=\"file\"[\s\S]{0,160}accept=\"image\//.test(inspectorSrc), 'accepting image types only, so a wrong pick is refused by the dialog');
+      const appSrc = fs.readFileSync(path.join(WEB_DIR, 'src/App.tsx'), 'utf8');
+      assert.ok(/onLayerPhoto=\{handleLayerPhoto\}/.test(appSrc), 'and the deck is written through the one save path every edit uses');
+      assert.ok(/share codes still carry only the marker/i.test(appSrc), 'the notice says where the photo went, because a photo that never leaves is a fact about the handoff');
     }
   );
 

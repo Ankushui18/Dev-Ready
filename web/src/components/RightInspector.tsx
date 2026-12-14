@@ -22,6 +22,7 @@ import {
   Info,
   Link2,
   Loader2,
+  Upload,
   MessageSquare,
   Package,
   Play,
@@ -69,6 +70,8 @@ import { buildLayerDiffCards, type DiffCodeLang } from '../lib/diff';
 import { fmtShift } from '../lib/platform';
 import { buildAiPrompt, buildMcpJson } from '../lib/aiContext';
 import { sanitizeSvg } from '../lib/transfer';
+import { usableImageUrl } from '../lib/imageFill';
+import { ingestPhotoFile, photoUploadMessage } from '../lib/photoUpload';
 import {
   buildDesignTokenPackZip,
   exportMultiPlatformTokens,
@@ -196,6 +199,8 @@ interface RightInspectorProps {
   onOpenTeamWorkspace?: () => void;
   teamWorkspaceActive?: boolean;
   teamWorkspaceConflict?: boolean;
+  /** Attach or clear a photo the user supplies, so a rate-limited Figma file is not a dead end. */
+  onLayerPhoto?: (dataUrl: string | null) => void;
   onSyncFromFigma?: () => void;
   syncingFigma?: boolean;
   onOpenCompareChanges: (historyId?: string) => void;
@@ -261,6 +266,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   onOpenTeamWorkspace,
   teamWorkspaceActive,
   teamWorkspaceConflict,
+  onLayerPhoto,
   onSyncFromFigma,
   syncingFigma,
   onOpenCompareChanges,
@@ -280,6 +286,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   const [pngScale, setPngScale] = useState<PngScale>(2);
   const [exportingStarter, setExportingStarter] = useState(false);
   const [exportingAssetsZip, setExportingAssetsZip] = useState(false);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
   const [exportingPngId, setExportingPngId] = useState<string | null>(null);
   const [codeTarget, setCodeTarget] = useState<CodeTarget>('react-tailwind-ts');
   // 'fixed' reproduces the artboard's px boxes; 'responsive' emits fluid CSS (lib/responsive.ts).
@@ -636,6 +644,23 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     return null;
   }, [layer]);
 
+  const photoNeedsFilling =
+    !!onLayerPhoto && !!layer.fills?.some(f => f && f.type === 'IMAGE') && !usableImageUrl(layer.imageUrl);
+  const photoIsLocal = !!layer.imageUrl && /^data:image\//i.test(layer.imageUrl);
+  const attachPhoto = async (file?: File | null) => {
+    if (!file || !onLayerPhoto) return;
+    setPhotoBusy(true);
+    try {
+      const photo = await ingestPhotoFile(file);
+      onLayerPhoto(photo.dataUrl);
+    } catch (err) {
+      onNotify(photoUploadMessage(err));
+    } finally {
+      setPhotoBusy(false);
+      if (photoInputRef.current) photoInputRef.current.value = '';
+    }
+  };
+
   const a11yIssues = a11yFindings.filter(f => f.severity !== 'pass').length;
   const checklist = bundle.checklist || [];
   const allAnnotations = bundle.annotations || [];
@@ -987,6 +1012,50 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       {connectedEntry ? 'Connected' : '+ Connect'}
                     </button>
                   </div>
+                </div>
+              )}
+
+              {(photoNeedsFilling || photoIsLocal) && (
+                <div className="layer-quick-export">
+                  <span className="lqe-label">
+                    <ImageIcon size={11} />
+                    <span>{photoIsLocal ? 'Uploaded photo' : 'Photo not from Figma'}</span>
+                  </span>
+                  <div className="lqe-actions">
+                    <button
+                      type="button"
+                      className="asset-act-btn primary"
+                      disabled={photoBusy}
+                      onClick={() => photoInputRef.current?.click()}
+                      title="Fill this layer with a file from your computer — no Figma request is made"
+                    >
+                      {photoBusy ? <Loader2 size={10} className="spin" /> : <Upload size={10} />}
+                      <span>{photoIsLocal ? 'Replace' : 'Add photo'}</span>
+                    </button>
+                    {photoIsLocal && (
+                      <button
+                        type="button"
+                        className="asset-act-btn"
+                        onClick={() => onLayerPhoto?.(null)}
+                        title="Take the photo back out of this deck"
+                      >
+                        <Trash2 size={10} />
+                        <span>Remove</span>
+                      </button>
+                    )}
+                    <input
+                      ref={photoInputRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/gif,image/avif"
+                      style={{ display: 'none' }}
+                      onChange={e => void attachPhoto(e.target.files?.[0])}
+                    />
+                  </div>
+                  <p className="lqe-note">
+                    {photoIsLocal
+                      ? 'Stored in this deck on this device. Share codes carry the marker, never these bytes — a deck file keeps the picture.'
+                      : 'Figma can be asked for this photo, or you can put the file in yourself. Either way it stays in your deck, not in a share code.'}
+                  </p>
                 </div>
               )}
 

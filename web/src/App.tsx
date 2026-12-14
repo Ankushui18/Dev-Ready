@@ -17,6 +17,7 @@ import type {
   CodeConnectEntry,
   DevReadyBundle,
   DevResource,
+  InspectLayer,
   LayerAnnotation,
   ScreenStatus,
   UnitMode
@@ -1432,6 +1433,41 @@ export const App: React.FC = () => {
     setScreens(prev => prev.map(s => (s.id === activeScreen.id ? updated : s)));
   };
 
+  /**
+   * Row 20, the half that needs no Figma quota: a photo the designer attaches themselves.
+   *
+   * The bytes go onto the layer as a `data:` url, which is exactly what `usableImageUrl` already paints and what
+   * `imageNodesNeedingUrl` already treats as resolved — so no render path changes here, and the deck stops
+   * asking Figma for a photo it now has. `leanShareBundle` strips these on the way out, so the share code keeps
+   * its marker and its size; the deck file keeps the picture.
+   */
+  const handleLayerPhoto = async (dataUrl: string | null) => {
+    const layerId = selectedLayer?.id;
+    if (!layerId) return;
+    let hit = false;
+    const patch = (layer: InspectLayer): InspectLayer => {
+      if (layer.id === layerId) {
+        hit = true;
+        const next: InspectLayer = { ...layer };
+        if (dataUrl) next.imageUrl = dataUrl;
+        else delete next.imageUrl;
+        return next;
+      }
+      if (!layer.children?.length) return layer;
+      const children = layer.children.map(patch);
+      return children.some((child, i) => child !== layer.children![i]) ? { ...layer, children } : layer;
+    };
+    const root = patch(activeScreen.root);
+    if (!hit) {
+      notify('That layer is no longer in this file — select it again.');
+      return;
+    }
+    const updated: DevReadyBundle = { ...activeScreen, root, updatedAt: new Date().toISOString() };
+    await saveScreen(updated);
+    setScreens(prev => prev.map(screen => (screen.id === activeScreen.id ? updated : screen)));
+    notify(dataUrl ? 'Photo added — it lives in this deck; share codes still carry only the marker.' : 'Photo removed from this layer.');
+  };
+
   const handleDevResourcesChange = async (devResources: DevResource[]) => {
     const updated: DevReadyBundle = { ...activeScreen, devResources, updatedAt: new Date().toISOString() };
     await saveScreen(updated);
@@ -1781,6 +1817,7 @@ export const App: React.FC = () => {
                 onOpenImport={() => openImportModal('figma-url')}
                 onOpenShare={() => setShowShare(true)}
                 onOpenTeamWorkspace={() => setShowTeamWorkspace(true)}
+                onLayerPhoto={handleLayerPhoto}
                 onSyncFromFigma={handleSyncFromFigma}
                 syncingFigma={syncingFigma}
                 onOpenCompareChanges={histId => {
