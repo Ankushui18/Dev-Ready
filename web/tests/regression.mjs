@@ -87,6 +87,7 @@ try {
       path.join(WEB_DIR, 'src/lib/figmaApi.ts'),
       path.join(WEB_DIR, 'src/lib/strokes.ts'),
       path.join(WEB_DIR, 'src/lib/typography.ts'),
+      path.join(WEB_DIR, 'src/lib/imageResolution.ts'),
       path.join(WEB_DIR, 'src/lib/livePreview.ts'),
       path.join(WEB_DIR, 'src/lib/googleFonts.ts'),
       path.join(WEB_DIR, 'src/lib/measure.ts'),
@@ -151,6 +152,7 @@ try {
   const figmaApiMod = await loadBuilt('lib/figmaApi.js');
   const strokesMod = await loadBuilt('lib/strokes.js');
   const typographyMod = await loadBuilt('lib/typography.js');
+  const imageResMod = await loadBuilt('lib/imageResolution.js');
   const { InspectCanvas } = await loadBuilt('components/InspectCanvas.js');
   const { ComponentPlaygroundModal } = await loadBuilt('components/ComponentPlaygroundModal.js');
   const { TrustSecurityModal } = await loadBuilt('components/TrustSecurityModal.js');
@@ -1873,6 +1875,46 @@ try {
         'and so must the REST import, which is the other half of the same card'
       );
 
+      // 2e0. Raster resolution: the geometry arrived correct, the bitmap was ordered at half the size.
+      assert.deepEqual(imageResMod.imageRequestFor(48, 48), { format: 'png', scale: 2 }, 'icons stay lossless');
+      assert.deepEqual(imageResMod.imageRequestFor(320, 240), { format: 'png', scale: 2 }, '320 is the boundary, inclusive');
+      assert.deepEqual(imageResMod.imageRequestFor(400, 300), { format: 'jpg', scale: 2 }, 'a card gets 2x jpg');
+      assert.deepEqual(imageResMod.imageRequestFor(2400, 1200), { format: 'jpg', scale: 1 }, 'a hero stops at 1x — 2x of that is a megabyte nobody crops');
+      assert.deepEqual(imageResMod.imageRequestFor(0, 0), { format: 'png', scale: 2 }, 'a collapsed layer is still asked for sanely');
+      const mixed = [
+        { id: 'icon-a', width: 24, height: 24 },
+        { id: 'icon-b', width: 40, height: 40 },
+        { id: 'card-1', width: 640, height: 400 },
+        { id: 'hero-1', width: 2400, height: 900 }
+      ];
+      const buckets = imageResMod.bucketImageNodes(mixed);
+      assert.equal(buckets.length, 3, 'icons, cards and heroes cannot share one request — the endpoint takes one format+scale');
+      assert.deepEqual(
+        buckets.map(b => `${b.format}@${b.scale}:${b.ids.join('+')}`),
+        ['png@2:icon-a+icon-b', 'jpg@2:card-1', 'jpg@1:hero-1'],
+        'and each bucket carries only its own ids'
+      );
+      assert.deepEqual(
+        imageResMod.bucketImageNodes([]),
+        [],
+        'nothing to ask for is nothing to send'
+      );
+      const manyBuckets = imageResMod.bucketImageNodes(
+        Array.from({ length: 30 }, (_, i) => ({ id: `n-${i}`, width: 100, height: 100 })),
+        12
+      );
+      assert.equal(manyBuckets.length, 3, 'a bucket is still chunked, because one oversized ids list is one 400 from nothing');
+      assert.equal(
+        manyBuckets.reduce((sum, b) => sum + b.ids.length, 0),
+        30,
+        'and chunking loses no node'
+      );
+      const apiSrc = fs.readFileSync(path.join(WEB_DIR, 'src/lib/figmaApi.ts'), 'utf8');
+      assert.ok(
+        !/format=png&scale=1/.test(apiSrc) && !/format=jpg&scale=1/.test(apiSrc),
+        'neither importer may hardcode a 1x raster again — both go through the resolution rule'
+      );
+
       // 2e. Decorations: Figma's underline / strikethrough, which had no representation anywhere.
       assert.equal(typographyMod.decorationValue(undefined), null, 'never told is not the same as no decoration');
       assert.equal(typographyMod.decorationValue([]), null, 'an explicit empty list paints nothing');
@@ -2040,7 +2082,10 @@ try {
         assert.equal(deck.children[0].imageUrl, 'https://figma-alpha-api.s3.amazonaws.com/images/one');
         assert.equal(deck.children[1].imageUrl, 'https://figma-alpha-api.s3.amazonaws.com/images/already', 'an existing url is not overwritten');
         assert.equal(deck.children[2].imageUrl, undefined, 'and a text layer is left alone');
-        assert.ok(calls[0].url.includes('format=jpg') && calls[0].url.includes('photo-1'), 'the batch asks Figma for the missing ids only');
+        assert.ok(
+          calls[0].url.includes('format=png') && calls[0].url.includes('scale=2') && calls[0].url.includes('photo-1'),
+          'a 40px avatar is ordered as a lossless 2x raster — scale=1 on a 2x screen is what looked pixelated'
+        );
         assert.ok(!calls[0].url.includes('already-1'), 'already-resolved layers are not re-fetched');
 
         calls.length = 0;

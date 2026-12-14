@@ -12,6 +12,7 @@ import type {
 import { validateBundle } from './transfer';
 import { buildFigmaAuthHeader } from './figmaAuth';
 import { usableImageUrl } from './imageFill';
+import { bucketImageNodes, type ImageNode } from './imageResolution';
 
 export interface ParsedFigmaUrl {
   fileKey: string;
@@ -666,34 +667,40 @@ export async function fetchFigmaBundle(opts: {
  */
 const MAX_FILL_IMAGE_NODES = 24;
 
-function collectImageFillIds(layer: InspectLayer, ids: string[] = []): string[] {
-  if (ids.length >= MAX_FILL_IMAGE_NODES) return ids;
-  if (layer.fills?.some(f => f.type === 'IMAGE')) ids.push(layer.id);
-  for (const child of layer.children || []) collectImageFillIds(child, ids);
-  return ids;
+function collectImageFillNodes(layer: InspectLayer, nodes: ImageNode[] = []): ImageNode[] {
+  if (nodes.length >= MAX_FILL_IMAGE_NODES) return nodes;
+  // The box travels with the id, because the raster Figma should render depends on how big the layer is — a
+  // 48px avatar and a 2400px hero cannot be asked for the same way.
+  if (layer.fills?.some(f => f.type === 'IMAGE')) {
+    nodes.push({ id: layer.id, width: layer.width, height: layer.height });
+  }
+  for (const child of layer.children || []) collectImageFillNodes(child, nodes);
+  return nodes;
 }
 
 async function fetchFillImageUrls(
   fileKey: string,
-  nodeIds: string[],
+  nodes: ImageNode[],
   token: string,
   authType: 'oauth' | 'pat'
 ): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
-  if (nodeIds.length === 0) return out;
-  try {
-    const res = await figmaFetch(
-      `/images/${encodeURIComponent(fileKey)}?ids=${encodeURIComponent(nodeIds.join(','))}&format=png&scale=1&use_absolute_bounds=true`,
-      token,
-      authType
-    );
-    if (!res.ok) return out;
-    const data = (await res.json()) as { images?: Record<string, string | null> };
-    for (const [id, url] of Object.entries(data.images || {})) {
-      if (typeof url === 'string' && url.startsWith('https://')) out[id] = url;
+  if (nodes.length === 0) return out;
+  for (const bucket of bucketImageNodes(nodes)) {
+    try {
+      const res = await figmaFetch(
+        `/images/${encodeURIComponent(fileKey)}?ids=${encodeURIComponent(bucket.ids.join(','))}&format=${bucket.format}&scale=${bucket.scale}&use_absolute_bounds=true`,
+        token,
+        authType
+      );
+      if (!res.ok) continue;
+      const data = (await res.json()) as { images?: Record<string, string | null> };
+      for (const [id, url] of Object.entries(data.images || {})) {
+        if (typeof url === 'string' && url.startsWith('https://')) out[id] = url;
+      }
+    } catch {
+      continue; // an import is not worth failing because a photo could not be resolved
     }
-  } catch {
-    return out; // an import is not worth failing because a photo could not be resolved
   }
   return out;
 }
@@ -708,7 +715,7 @@ function applyFillImageUrls(layer: InspectLayer, urls: Record<string, string>): 
   return touched;
 }
 
-  const imageFillIds = collectImageFillIds(root);
+  const imageFillIds = collectImageFillNodes(root);
   if (imageFillIds.length > 0) {
     onStage?.(`Resolving ${imageFillIds.length} photo fill${imageFillIds.length === 1 ? '' : 's'}…`);
     const fillUrls = await fetchFillImageUrls(fileKey, imageFillIds, token, authType || 'pat');
@@ -769,14 +776,20 @@ function applyFillImageUrls(layer: InspectLayer, urls: Record<string, string>): 
  * marks with `{type:'IMAGE'}` and no pixels. `usableImageUrl` is the same gate the canvas applies, so a layer
  * whose URL is already there (too long, unsafe, expired shape) is not "missing" twice over.
  */
-export function imageLayersNeedingUrl(root: InspectLayer): string[] {
-  const ids: string[] = [];
+export function imageNodesNeedingUrl(root: InspectLayer): ImageNode[] {
+  const nodes: ImageNode[] = [];
   const walk = (layer: InspectLayer) => {
-    if (layer.fills?.some(f => f && f.type === 'IMAGE') && !usableImageUrl(layer.imageUrl)) ids.push(layer.id);
+    if (layer.fills?.some(f => f && f.type === 'IMAGE') && !usableImageUrl(layer.imageUrl)) {
+      nodes.push({ id: layer.id, width: layer.width, height: layer.height });
+    }
     for (const child of layer.children || []) walk(child);
   };
   walk(root);
-  return ids;
+  return nodes;
+}
+
+export function imageLayersNeedingUrl(root: InspectLayer): string[] {
+  return imageNodesNeedingUrl(root).map(node => node.id);
 }
 
 /** The key the photos live under: the bridge's `fileKey`, or one derived from a pasted Figma link — which is how
@@ -804,15 +817,14 @@ export async function hydrateImageFills(
   opts: { fileKey: string; token: string; authType?: 'oauth' | 'pat' },
   onSettled?: (count: number) => void
 ): Promise<number> {
-  const ids = imageLayersNeedingUrl(root);
-  if (!ids.length || !opts.fileKey || !opts.token) return 0;
+  const nodes = imageNodesNeedingUrl(root);
+  if (!nodes.length || !opts.fileKey || !opts.token) return 0;
   let touched = 0;
-  for (let i = 0; i < ids.length; i += 12) {
-    const chunk = ids.slice(i, i + 12);
+  for (const bucket of bucketImageNodes(nodes)) {
     let urls: Record<string, string> = {};
     try {
       const res = await figmaFetch(
-        `/images/${encodeURIComponent(opts.fileKey)}?ids=${encodeURIComponent(chunk.join(','))}&format=jpg&scale=1`,
+        `/images/${encodeURIComponent(opts.fileKey)}?ids=${encodeURIComponent(bucket.ids.join(','))}&format=${bucket.format}&scale=${bucket.scale}`,
         opts.token,
         opts.authType
       );
