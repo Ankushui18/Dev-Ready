@@ -9,7 +9,7 @@ import type {
   TokenEntry,
   TypographySpec
 } from '../types';
-import { validateBundle } from './transfer';
+import { sanitizeSvg, validateBundle } from './transfer';
 import { buildFigmaAuthHeader } from './figmaAuth';
 import { usableImageUrl } from './imageFill';
 import { bucketImageNodes, type ImageNode } from './imageResolution';
@@ -665,6 +665,69 @@ export async function fetchFigmaBundle(opts: {
  * image-filled layer in the screen. URLs are temporary and public, so they are good for the preview, the
  * Assets tab and a first pass at the code, and the layer name stays the thing a developer exports by.
  */
+/*
+ * Vector geometry: the other half of "the design looks the same".
+ *
+ * `grep -n svg web/src/lib/figmaApi.ts` used to return nothing at all — the plugin carries exported SVGs for
+ * icon layers, the personal-access-token import carried none, so the same file looked different depending on
+ * which door it came through, and every icon in a REST import was a bare box (or whatever the screenshot
+ * happened to be scaled to). Figma will render any node as SVG, so the fix is the same shape as the raster
+ * path: ask for the nodes that are vectors, sanitize what comes back, and let the layer carry it like a
+ * plugin-copied deck does.
+ */
+const VECTOR_LAYER_TYPES = new Set(['VECTOR', 'BOOLEAN_OPERATION', 'STAR', 'LINE', 'POLYGON']);
+const MAX_VECTOR_NODES = 48;
+/** A single icon path blob past this is a full illustration; the deck is better off with its budget elsewhere. */
+const MAX_SVG_CHARS = 120_000;
+
+function collectVectorNodes(layer: InspectLayer, nodes: ImageNode[] = []): ImageNode[] {
+  if (nodes.length >= MAX_VECTOR_NODES) return nodes;
+  if (VECTOR_LAYER_TYPES.has(layer.type) && !layer.svg && !layer.imageUrl) {
+    nodes.push({ id: layer.id, width: layer.width, height: layer.height });
+  }
+  for (const child of layer.children || []) collectVectorNodes(child, nodes);
+  return nodes;
+}
+
+async function fetchVectorSvg(
+  fileKey: string,
+  nodes: ImageNode[],
+  token: string,
+  authType: 'oauth' | 'pat'
+): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  if (!nodes.length) return out;
+  const urls: Record<string, string> = {};
+  for (const bucket of bucketImageNodes(nodes)) {
+    try {
+      const res = await figmaFetch(
+        `/images/${encodeURIComponent(fileKey)}?ids=${encodeURIComponent(bucket.ids.join(','))}&format=svg&scale=1&svg_outline_text=true&include_id_selector=false`,
+        token,
+        authType
+      );
+      if (!res.ok) continue;
+      const data = (await res.json()) as { images?: Record<string, string | null> };
+      for (const [id, url] of Object.entries(data.images || {})) {
+        if (typeof url === 'string' && url.startsWith('https://')) urls[id] = url;
+      }
+    } catch {
+      continue;
+    }
+  }
+  for (const [id, url] of Object.entries(urls)) {
+    try {
+      const text = await (await fetchWithTimeout(url, undefined, 20000)).text();
+      // Sanitised before it can ever reach the DOM: Figma's SVG carries ids, clip paths and, on files built by
+      // someone who pasted a script into a layer name, worse.
+      const safe = sanitizeSvg(text);
+      if (safe && safe.length <= MAX_SVG_CHARS) out[id] = safe;
+    } catch {
+      continue; // a cross-origin refusal costs this icon its geometry, not the import
+    }
+  }
+  return out;
+}
+
 const MAX_FILL_IMAGE_NODES = 24;
 
 function collectImageFillNodes(layer: InspectLayer, nodes: ImageNode[] = []): ImageNode[] {
@@ -718,6 +781,17 @@ function applyFillImageUrls(layer: InspectLayer, urls: Record<string, string>): 
   const imageFillIds = collectImageFillNodes(root);
   if (imageFillIds.length > 0) {
     onStage?.(`Resolving ${imageFillIds.length} photo fill${imageFillIds.length === 1 ? '' : 's'}…`);
+  const vectorNodes = collectVectorNodes(root);
+  if (vectorNodes.length) {
+    onStage?.(`Fetching ${vectorNodes.length} vector icon${vectorNodes.length === 1 ? '' : 's'}…`);
+    const svgs = await fetchVectorSvg(fileKey, vectorNodes, token, authType || 'pat');
+    const place = (layer: InspectLayer): void => {
+      if (svgs[layer.id]) layer.svg = svgs[layer.id];
+      for (const child of layer.children || []) place(child);
+    };
+    place(root);
+  }
+
     const fillUrls = await fetchFillImageUrls(fileKey, imageFillIds, token, authType || 'pat');
     applyFillImageUrls(root, fillUrls);
   }

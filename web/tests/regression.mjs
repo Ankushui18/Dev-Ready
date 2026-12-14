@@ -88,6 +88,7 @@ try {
       path.join(WEB_DIR, 'src/lib/strokes.ts'),
       path.join(WEB_DIR, 'src/lib/typography.ts'),
       path.join(WEB_DIR, 'src/lib/imageResolution.ts'),
+      path.join(WEB_DIR, 'src/lib/renderMode.ts'),
       path.join(WEB_DIR, 'src/lib/livePreview.ts'),
       path.join(WEB_DIR, 'src/lib/googleFonts.ts'),
       path.join(WEB_DIR, 'src/lib/measure.ts'),
@@ -153,6 +154,7 @@ try {
   const strokesMod = await loadBuilt('lib/strokes.js');
   const typographyMod = await loadBuilt('lib/typography.js');
   const imageResMod = await loadBuilt('lib/imageResolution.js');
+  const renderMod = await loadBuilt('lib/renderMode.js');
   const { InspectCanvas } = await loadBuilt('components/InspectCanvas.js');
   const { ComponentPlaygroundModal } = await loadBuilt('components/ComponentPlaygroundModal.js');
   const { TrustSecurityModal } = await loadBuilt('components/TrustSecurityModal.js');
@@ -1873,6 +1875,66 @@ try {
       assert.ok(
         /strokeTopWeight/.test(restSrc) && /hasSides/.test(restSrc),
         'and so must the REST import, which is the other half of the same card'
+      );
+
+      // 2e-1. The base render: inspect mode was painting a PNG when it owned the real tree.
+      const svgTree = {
+        id: 'r',
+        name: 'Card',
+        type: 'FRAME',
+        x: 0,
+        y: 0,
+        width: 200,
+        height: 100,
+        children: [
+          { id: 'i', name: 'Icon', type: 'VECTOR', x: 0, y: 0, width: 24, height: 24, svg: '<svg></svg>' },
+          { id: 't', name: 'Title', type: 'TEXT', x: 0, y: 0, width: 100, height: 20 }
+        ]
+      };
+      const boxTree = { ...svgTree, children: [{ id: 't', name: 'Title', type: 'TEXT', x: 0, y: 0, width: 100, height: 20 }] };
+      assert.equal(renderMod.hasCrispVectorTree(svgTree), true, 'a tree with a vector and painted layers is worth drawing');
+      assert.equal(renderMod.hasCrispVectorTree(boxTree), false, 'a token import with no geometry at all is not');
+      assert.equal(renderMod.hasCrispVectorTree({ ...svgTree, children: [] }), false, 'a bare frame is not a design');
+      assert.equal(
+        renderMod.pickBaseRender({ viewMode: 'inspect', hasScreenshot: true, crispTree: true }),
+        'vector',
+        'the crisp tree wins over the PNG — that was the whole complaint'
+      );
+      assert.equal(
+        renderMod.pickBaseRender({ viewMode: 'inspect', hasScreenshot: true, crispTree: false }),
+        'raster',
+        'and with no geometry the screenshot is still the better lie'
+      );
+      assert.equal(
+        renderMod.pickBaseRender({ viewMode: 'inspect', hasScreenshot: false, crispTree: false }),
+        'vector',
+        'nothing to paint raster over'
+      );
+      assert.equal(
+        renderMod.pickBaseRender({ viewMode: 'diff', hasScreenshot: true, crispTree: true, qaShot: true }),
+        'raster',
+        'a QA diff compares pixels on purpose, so the PNG stays'
+      );
+      assert.equal(
+        renderMod.pickBaseRender({ viewMode: 'preview', hasScreenshot: true, crispTree: false }),
+        'vector',
+        'preview has always been the real render'
+      );
+
+      const canvasSrc = fs.readFileSync(path.join(WEB_DIR, 'src/components/InspectCanvas.tsx'), 'utf8');
+      assert.ok(
+        /pickBaseRender\({[\s\S]{0,200}}\) === 'raster'/.test(canvasSrc),
+        'the canvas must ask the rule, not re-derive it from viewMode again'
+      );
+      const apiForSvg = fs.readFileSync(path.join(WEB_DIR, 'src/lib/figmaApi.ts'), 'utf8');
+      assert.ok(/format=svg&scale=1&svg_outline_text=true/.test(apiForSvg), 'the token import has to ask for vectors');
+      assert.ok(
+        /const safe = sanitizeSvg\(text\);/.test(apiForSvg),
+        'and sanitize what Figma hands back before it can reach the DOM'
+      );
+      assert.ok(
+        /safe\.length <= MAX_SVG_CHARS/.test(apiForSvg),
+        'with a per-icon budget, so one illustration cannot eat the deck'
       );
 
       // 2e0. Raster resolution: the geometry arrived correct, the bitmap was ordered at half the size.
