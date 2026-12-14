@@ -1355,19 +1355,23 @@ try {
         bridgeCode.includes('isPureIconContainer') &&
         bridgeCode.includes('collectPageArtboards') &&
         bridgeCode.includes('resolveExtractionTargets') &&
-        bridgeCode.includes("pluginVersion: '2.4.4'")
+        bridgeCode.includes("pluginVersion: '2.4.5'")
     );
 
-    // An `IMAGE` fill is marked, never carried: `{ type: 'IMAGE', scaleMode }` is what lets the canvas say
-    // "a photo belongs here" and size it the way Figma did, while the bytes stay out of the clipboard code.
+    // An `IMAGE` fill is marked before it is ever carried: `{ type: 'IMAGE', scaleMode, imageHash }` is what lets
+    // the canvas say "a photo belongs here", size it the way Figma did, and — since 2.4.5 — let the UI match the
+    // bytes the sandbox read back to the layer they belong to. The bytes are deliberately NOT collected here:
+    // extractFills runs per fill, while the photo pass runs once per deck, deduped by hash.
     const extractFillsSrc = bridgeCode.slice(bridgeCode.indexOf('function extractFills'), bridgeCode.indexOf('function extractStrokes'));
     assert.ok(
-      extractFillsSrc.includes("f.type === 'IMAGE'") && extractFillsSrc.includes("scaleMode: f.scaleMode || 'FILL'"),
-      'extractFills must serialise an IMAGE fill as a marker with its scale mode'
+      extractFillsSrc.includes("f.type === 'IMAGE'") &&
+        extractFillsSrc.includes("scaleMode: f.scaleMode || 'FILL'") &&
+        extractFillsSrc.includes('img.imageHash = f.imageHash'),
+      'extractFills must serialise an IMAGE fill as a marker with its scale mode and its image hash'
     );
     assert.ok(
       !/getBytesAsync|imageRef|base64Encode/.test(extractFillsSrc),
-      'and it must not try to carry the bitmap — that is the 1.1 MB clipboard bug waiting to be re-added'
+      'extractFills itself must not read bitmaps — the photo pass is one deduped loop per deck, not a call per fill'
     );
 
     // The handoff codes the plugin writes are the ones users paste into chat windows, so the plugin has
@@ -1381,6 +1385,39 @@ try {
         leanFn[1].includes('rootSnapshot = undefined') &&
         leanFn[1].includes('assets = []'),
       'leanScreen must drop the PNG preview, the design-file snapshot and the SVG exports'
+    );
+    assert.ok(
+      leanFn[1].includes('c.photos = undefined') && leanFn[1].includes('c.root = stripPhotoBytes(b.root)'),
+      'and it must drop photo bytes too: a clipboard code carries the marker, never the attachment (1.1 MB bug)'
+    );
+    assert.ok(
+      /function stripPhotoBytes\(layer\)/.test(bridgeUi) && /map\(stripPhotoBytes\)/.test(bridgeUi),
+      'the strip is a real tree walk that recognises a data: url, not a field name someone hopes is unused'
+    );
+    assert.ok(
+      bridgeCode.includes('figma.getImageByHash') && bridgeCode.includes('getBytesAsync'),
+      'the plugin reads photo bytes through the Plugin API — no REST call, so no Tier-1 quota is spent'
+    );
+    assert.ok(
+      /MAX_PHOTOS_PER_DECK = 12/.test(bridgeCode) && /MAX_PHOTO_BYTES = 900000/.test(bridgeCode),
+      'and it caps the pass: unique images per deck and bytes per image, because a 4K background is not a clipboard'
+    );
+    assert.ok(
+      /hashes.indexOf\(f.imageHash\) === -1/.test(bridgeCode),
+      'deduped by hash, so a photo used six times is carried once'
+    );
+    assert.ok(
+      /const PHOTO_CHAR_BUDGET = 250000;/.test(bridgeUi) && /const PHOTO_MAX_DIM = 1400;/.test(bridgeUi),
+      'the resample budget sits under the 400k that usableImageUrl refuses'
+    );
+    assert.ok(
+      /delete b.photos;/.test(bridgeUi),
+      'raw bytes are consumed before any JSON.stringify — a Uint8Array would serialise into garbage'
+    );
+    assert.ok(
+      /var perArtboardCap = targets.length === 1 \? MAX_NODES : targets.length <= 4 \? 420 : 280;/.test(bridgeCode) &&
+        /notes: capped/.test(bridgeCode),
+      'the node cap is raised AND the deck says out loud when a frame was capped, instead of arriving quietly short'
     );
     assert.ok(
       /const encoded = 'DEVREADY1:' \+ toBase64Url\(leanWire\);/.test(bridgeUi),
@@ -2394,6 +2431,103 @@ try {
       assert.ok(
         /\},\s*\n\s*'Try again'/.test(appImageSrc) && /\{toast\.actionLabel \|\| 'Undo'\}/.test(appImageSrc),
         'the button has to say what it does — an action slot labelled "Undo" would be a lie'
+      );
+
+      // A plugin-carried photo (2.4.5): the whole point is that the app stops asking Figma for it.
+      const carried = {
+        id: 'carried-root',
+        name: 'Card',
+        type: 'FRAME',
+        x: 0,
+        y: 0,
+        width: 320,
+        height: 200,
+        children: [
+          {
+            id: 'cphoto',
+            name: 'Avatar',
+            type: 'RECTANGLE',
+            x: 0,
+            y: 0,
+            width: 48,
+            height: 48,
+            fills: [{ type: 'IMAGE', scaleMode: 'FILL', imageHash: 'hash-abc' }],
+            imageUrl: 'data:image/jpeg;base64,' + 'B'.repeat(2048)
+          },
+          { id: 'ctext', name: 'Title', type: 'TEXT', x: 0, y: 0, width: 48, height: 20, text: 'Hi', fills: [{ type: 'SOLID', color: '#111111' }] }
+        ]
+      };
+      assert.deepEqual(
+        figmaApiMod.imageLayersNeedingUrl(carried),
+        [],
+        'a photo the plugin carried is NOT missing — that is what saves the user 6–20 monthly Tier-1 reads'
+      );
+      const carryCalls = [];
+      const realFetchCarry = globalThis.fetch;
+      globalThis.fetch = async url => {
+        carryCalls.push(String(url));
+        return { ok: true, status: 200, json: async () => ({ images: {} }) };
+      };
+      try {
+        assert.equal(
+          await figmaApiMod.hydrateImageFills(structuredClone(carried), { fileKey: 'Carried1234567890ab', token: 'pat-secret' }),
+          0,
+          'hydrate has nothing to do for it'
+        );
+        assert.equal(carryCalls.length, 0, 'and not one request leaves the browser for a deck that already has its photo');
+      } finally {
+        globalThis.fetch = realFetchCarry;
+      }
+      const treeWith = {
+        id: 'root-x',
+        name: 'Hero',
+        type: 'FRAME',
+        x: 0,
+        y: 0,
+        width: 320,
+        height: 200,
+        children: [
+          {
+            id: 'v1',
+            name: 'Icon',
+            type: 'VECTOR',
+            x: 0,
+            y: 0,
+            width: 24,
+            height: 24,
+            svg: '<svg viewBox="0 0 8 8"><path d="M1 1h6v6z"/></svg>',
+            fills: []
+          },
+          { id: 'p1', name: 'Avatar', type: 'RECTANGLE', x: 0, y: 40, width: 48, height: 48, fills: [{ type: 'IMAGE', imageHash: 'h' }], imageUrl: carried.children[0].imageUrl }
+        ]
+      };
+      assert.ok(renderMod.hasCrispVectorTree(treeWith), 'a carried photo counts as pixels, so the faithful vector tree is allowed');
+      assert.ok(
+        !renderMod.hasCrispVectorTree({ ...treeWith, children: [treeWith.children[0], { ...treeWith.children[1], imageUrl: undefined }] }),
+        'and the same tree without pixels is not: the render guard reads a data url and a Figma url the same way'
+      );
+      const keptCarry = transferMod.validateBundle({
+        version: 1,
+        id: 'deck-carried',
+        name: 'Card',
+        source: 'figma-plugin',
+        pluginVersion: '2.4.5',
+        root: structuredClone(carried)
+      });
+      assert.ok(
+        String(keptCarry.root.children[0].imageUrl || '').startsWith('data:image/jpeg'),
+        'the deck keeps the bytes it was given — validateBundle must not strip what the plugin carried'
+      );
+      assert.equal(
+        keptCarry.root.children[0].fills[0].imageHash,
+        'hash-abc',
+        'and the hash survives, so a later pass can dedupe instead of re-fetching'
+      );
+      const leanCarry = await transferMod.encodeClipboardBundle(keptCarry);
+      assert.ok(!leanCarry.includes('data:image'), 'while the share code stays a pointer: no attachment, marker intact');
+      assert.ok(
+        String((await transferMod.decodeClipboardOrJsonMany(leanCarry))[0].root.children[0].fills[0].type) === 'IMAGE',
+        'the recipient still knows a photo belongs in that box'
       );
 
       const keep = transferMod.validateBundle({
@@ -3661,14 +3795,24 @@ try {
       const uiSrc = fs.readFileSync(path.join(WEB_DIR, 'figma-bridge-plugin/ui.html'), 'utf8');
       const leanSrc = uiSrc.match(/const leanScreen = \(b, keepAssets\) => \{[\s\S]*?\n      \};/);
       const packSrc = uiSrc.match(/const packOf = \(list\) =>\n\s*[^;]+;/);
-      assert.ok(leanSrc && packSrc, 'the bridge plugin must keep leanScreen() and packOf() findable, not inlined at each call site');
-      const plugin = new Function(`${leanSrc[0]}\n${packSrc[0]}\nreturn { leanScreen, packOf };`)();
+      const stripSrc = uiSrc.match(/function stripPhotoBytes\(layer\) \{[\s\S]*?\n\}/);
+      assert.ok(leanSrc && packSrc && stripSrc, 'the bridge plugin must keep leanScreen(), packOf() and stripPhotoBytes() findable, not inlined at each call site');
+      const plugin = new Function(`${stripSrc[0]}\n${leanSrc[0]}\n${packSrc[0]}\nreturn { leanScreen, packOf, stripPhotoBytes };`)();
       const lean = plugin.leanScreen;
       assert.equal(plugin.packOf([heavy]), heavy, 'one artboard must not be wrapped in a pack');
       assert.equal(plugin.packOf([heavy, heavy]).kind, 'devready-pack', 'more than one has to be');
       assert.equal(lean(heavy, true).screenshotDataUrl, undefined, 'not even the cloud body carries a PNG');
       assert.equal(lean(heavy, true).assets, heavy.assets, 'the cloud body keeps the SVG exports');
       assert.equal(lean(heavy, false).assets.length, 0, 'the clipboard and the URL hash do not');
+      const withPhoto = {
+        id: 'x',
+        name: 'Frame',
+        root: { id: 'r', type: 'FRAME', children: [{ id: 'p', type: 'RECTANGLE', fills: [{ type: 'IMAGE', imageHash: 'h' }], imageUrl: 'data:image/jpeg;base64,QUJD' }] }
+      };
+      const strippedPhoto = plugin.leanScreen(withPhoto, false).root.children[0];
+      assert.equal(strippedPhoto.imageUrl, undefined, 'the shipped leanScreen drops a carried photo from the clipboard code — not an assertion about a copy of it');
+      assert.equal(strippedPhoto.fills[0].type, 'IMAGE', 'while the marker and its hash stay, so the recipient still knows a photo belongs there');
+      assert.equal(withPhoto.root.children[0].imageUrl, 'data:image/jpeg;base64,QUJD', 'and the deck the plugin handed over is not mutated on the way');
       const after = toCode(plugin.packOf([heavy, heavy, heavy].map(b => lean(b, false)))).length;
       assert.ok(before > 300000, `the old payload should have been huge, got ${before}`);
       assert.ok(after * 12 < before, `the plugin code must shrink by an order of magnitude: ${before} → ${after}`);

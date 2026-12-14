@@ -7,8 +7,15 @@
 figma.showUI(__html__, { width: 356, height: 520, themeColors: true });
 
 var DEFAULT_STUDIO_URL = 'https://devready-studio.vercel.app';
-var MAX_NODES = 350;
+var MAX_NODES = 600;
 var MAX_PNG_BYTES = 2200000; // 2.2 MB ceiling so transfers stay fast & reliable
+// Photos travel as bytes now, and the Plugin API hands them over WITHOUT a REST request
+// (figma.getImageByHash → getBytesAsync). Figma bills `/v1/files`, `/files/:key/nodes` and `/v1/images` as
+// Tier 1, and a free plan or a View seat gets 6–20 of those per MONTH — which is why a token import
+// dead-ends for most users. Two caps keep a copy honest: unique images per deck, and a raw byte ceiling per
+// image, because a 4K background is the designer's file, not the developer's clipboard.
+var MAX_PHOTOS_PER_DECK = 12;
+var MAX_PHOTO_BYTES = 900000;
 
 function round(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
@@ -93,6 +100,10 @@ function extractFills(node, varMap) {
       // photo belongs here" from "this box is empty", so it paints a gap and generates a bare <div>. With it,
       // the canvas draws a labelled placeholder, the scale mode survives, and Assets can list what to export.
       var img = { type: 'IMAGE', scaleMode: f.scaleMode || 'FILL' };
+      // ~40 characters, and it is the difference between "a photo belongs here" and "go export it": the UI
+      // matches this hash to the bytes it read out of the file, so one photo used six times is carried
+      // once, and a layer whose photo arrived is never asked of Figma again.
+      if (f.imageHash) img.imageHash = f.imageHash;
       if (bv) img.token = '--' + bv.tokenName;
       out.push(img);
     }
@@ -601,6 +612,37 @@ async function extractLayerTree(node, rootOrigin, state, varMap, skipSvgExport) 
   return out;
 }
 
+/**
+ * Read the image fills' bytes straight out of the file. No HTTP, no token, no rate limit: the Plugin API loads
+ * images separately from the document, which makes this the only door that still works for a file whose Tier-1
+ * allowance is gone. Anything unreadable is skipped — a photo we cannot carry stays a marker, and a marker is
+ * still a fact the app can show.
+ */
+async function collectPhotoBytes(root, budget) {
+  var hashes = [];
+  (function walk(layer) {
+    var fills = (layer && layer.fills) || [];
+    for (var i = 0; i < fills.length; i++) {
+      var f = fills[i];
+      if (f && f.type === 'IMAGE' && f.imageHash && hashes.indexOf(f.imageHash) === -1) hashes.push(f.imageHash);
+    }
+    var kids = (layer && layer.children) || [];
+    for (var j = 0; j < kids.length; j++) walk(kids[j]);
+  })(root);
+  var out = [];
+  for (var k = 0; k < hashes.length && out.length < budget; k++) {
+    try {
+      var image = figma.getImageByHash(hashes[k]);
+      if (!image || typeof image.getBytesAsync !== 'function') continue;
+      var bytes = await image.getBytesAsync();
+      if (bytes && bytes.length && bytes.length <= MAX_PHOTO_BYTES) out.push({ hash: hashes[k], bytes: bytes });
+    } catch (e) {
+      // skipped on purpose: an image Figma will not hand over must not cost the whole copy
+    }
+  }
+  return out;
+}
+
 async function exportSmartScreenshot(node, box) {
   try {
     var maxSide = Math.max(box.width || 0, box.height || 0);
@@ -801,7 +843,7 @@ figma.ui.onmessage = async function (msg) {
       var fileName = (figma.root && figma.root.name) || 'Figma File';
       var pageName = (figma.currentPage && figma.currentPage.name) || 'Page 1';
       var nowIso = new Date().toISOString();
-      var perArtboardCap = targets.length === 1 ? MAX_NODES : targets.length <= 4 ? 260 : 180;
+      var perArtboardCap = targets.length === 1 ? MAX_NODES : targets.length <= 4 ? 420 : 280;
       var captureScreenshots =
         msg.includeScreenshot !== false && msg.mode !== 'cloud' && targets.length <= 2;
 
@@ -844,6 +886,8 @@ figma.ui.onmessage = async function (msg) {
             };
           });
 
+        var photoBytes = await collectPhotoBytes(root, MAX_PHOTOS_PER_DECK);
+        var capped = state.count >= perArtboardCap;
         var tokens = vars.tokens.concat(fallbackColors);
         var nodeSlug = String(sel.id || 'node').replace(/[^a-zA-Z0-9]/g, '-');
         var stableId = 'figma-' + fileSlug + '-' + nodeSlug;
@@ -860,13 +904,19 @@ figma.ui.onmessage = async function (msg) {
           status: 'ready',
           updatedAt: nowIso,
           source: 'figma-plugin',
-          pluginVersion: '2.4.4',
+          pluginVersion: '2.4.5',
           canvasX: round(rootBox.x),
           canvasY: round(rootBox.y),
           width: Math.max(1, round(rootBox.width)),
           height: Math.max(1, round(rootBox.height)),
           backgroundColor: bgColor,
           screenshotDataUrl: screenshotDataUrl,
+          // Bytes for the layers that carry an imageHash. Consumed — and removed — by the UI before anything
+          // is stringified, because a Uint8Array must never reach JSON.
+          photos: photoBytes.length ? photoBytes : undefined,
+          notes: capped
+            ? 'Frame capped at ' + perArtboardCap + ' layers by the plugin — deeper groups were skipped.'
+            : undefined,
           root: root,
           tokens: tokens,
           tokenModes: vars.variableModes.length > 1 ? vars.variableModes : undefined,
