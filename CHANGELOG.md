@@ -74,6 +74,20 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   now a single capped call (`format=svg` without `scale`, 24 nodes) and the fill pass batches 24 ids per
   request instead of 12.
 ### Fixed
+- **The crisp render must not beat a screenshot it cannot reproduce** (#59 follow-up). `hasCrispVectorTree`
+  counted vectors and painted layers but never checked whether an `IMAGE` marker had pixels, so a deck whose
+  hero photo failed to resolve lost the Figma screenshot — soft but faithful — and gained the light striped
+  placeholder under white text. One unresolved marker now keeps the raster. And the new bucketing had turned one
+  image request into several against a rate-limited endpoint whose failures are swallowed: a 429 silently cost
+  both photos and icons. The vector pass is a single capped call (`format=svg`, no `scale`, 24 nodes) and the
+  fill pass batches 24 ids per request.
+- **A lost photo says so, with a reason and a retry.** Every image/vector failure in `figmaApi.ts` was a bare
+  `continue`, so a deck could lose everything to a 403 or a rate limit and merely look *different* — the silence
+  that made this bug take four rounds of screenshots. `hydrateImageFills` now reports the reason, `pullDeckImages`
+  counts the markers still empty after an import, and toasts *"3 photos could not come from Figma — Figma
+  rejected the credential (403)"* with a **Try again** action that re-fetches that saved deck. The toast's action
+  button was hardcoded to read "Undo"; it takes a label now, because a button promising undo that performs a
+  retry is the same class of lie as a placeholder that never mentions the missing photo.
 - **A token import now carries vectors, and inspect mode paints the design instead of a photo of it.** Two
   halves of one complaint ("the design is not the same"). `grep -n svg web/src/lib/figmaApi.ts` returned
   nothing: the plugin ships exported SVGs for icon layers and the personal-access-token import shipped none, so
