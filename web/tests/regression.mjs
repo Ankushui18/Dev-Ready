@@ -2242,6 +2242,20 @@ try {
         /if \(!session\?\.token\) return 0;/.test(appImageSrc),
         'and the fetch stays silent with no credential — the placeholder is the honest answer'
       );
+      assert.ok(
+        /const stillMissing = imageLayersNeedingUrl\(bundle\.root\)\.length;[\s\S]{0,320}notify\(\n?\s*`\$\{stillMissing\} photo/.test(
+          appImageSrc
+        ),
+        'a deck that lost photos has to say how many, why, and offer a retry — not just look different'
+      );
+      assert.ok(
+        /message => \{\s*reason = message;/.test(appImageSrc),
+        'and the reason Figma gave has to reach the message'
+      );
+      assert.ok(
+        /\},\n            'Try again'/.test(appImageSrc) && /\{toast\.actionLabel \|\| 'Undo'\}/.test(appImageSrc),
+        'the button has to say what it does — an action slot labelled "Undo" would be a lie'
+      );
 
       const keep = transferMod.validateBundle({
         version: 1,

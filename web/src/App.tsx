@@ -50,7 +50,7 @@ import {
   loadCloudShareLinks,
   workspaceJoinIdFromLink
 } from './lib/transfer';
-import { bundleImageKey, fetchFigmaBundle, hydrateImageFills, parseFigmaUrl } from './lib/figmaApi';
+import { bundleImageKey, fetchFigmaBundle, hydrateImageFills, imageLayersNeedingUrl, parseFigmaUrl } from './lib/figmaApi';
 import { consumeFigmaOAuthCallbackFromUrl, getFigmaSession } from './lib/figmaAuth';
 import {
   addTeamComment,
@@ -229,7 +229,7 @@ export const App: React.FC = () => {
   // editor — on the workspace home the small pill is the right amount of prompting.
   const handoffWaiting = figmaBanner && !hasUserWork(screens) && activeView === 'editor';
   const [isDraggingFile, setIsDraggingFile] = useState(false);
-  const [toast, setToast] = useState<{ msg: string; onUndo?: () => void } | null>(null);
+  const [toast, setToast] = useState<{ msg: string; onUndo?: () => void; actionLabel?: string } | null>(null);
   const [loadingCloud, setLoadingCloud] = useState<boolean>(() => hasIncomingUrlBundle());
   const [relayedNotice, setRelayedNotice] = useState<{ bundles: DevReadyBundle[]; shareId?: string } | null>(null);
   const [activeShareId, setActiveShareId] = useState<string | null>(null);
@@ -325,8 +325,10 @@ export const App: React.FC = () => {
 
   const parentMap = useMemo(() => findParentMap(activeScreen.root), [activeScreen.root]);
 
-  const notify = useCallback((msg: string, onUndo?: () => void) => {
-    setToast({ msg, onUndo });
+  // The second argument is an *action*, and the button has to name it. It used to be hardcoded "Undo", so any
+  // non-undo action (retry a photo fetch, reopen a dialog) would have lied about what clicking it does.
+  const notify = useCallback((msg: string, onAction?: () => void, actionLabel = 'Undo') => {
+    setToast({ msg, onUndo: onAction, actionLabel });
   }, []);
 
   // Shared team workspace: joining from a ?p= link, debounced pushes, presence, and the conflict hold.
@@ -607,13 +609,33 @@ export const App: React.FC = () => {
         if (bundle.source === 'demo') continue;
         const fileKey = bundleImageKey(bundle);
         if (!fileKey) continue;
-        const done = await hydrateImageFills(bundle.root, { fileKey, token: session.token, authType: session.authType }, count => {
-          if (!count) return;
-          void saveScreen(bundle);
-          // A new identity for the row, not a mutation: the canvas memo compares references.
-          setScreens(prev => prev.map(item => (item.id === bundle.id ? { ...item } : item)));
-        });
+        let reason: string | null = null;
+        const done = await hydrateImageFills(
+          bundle.root,
+          { fileKey, token: session.token, authType: session.authType },
+          count => {
+            if (!count) return;
+            void saveScreen(bundle);
+            // A new identity for the row, not a mutation: the canvas memo compares references.
+            setScreens(prev => prev.map(item => (item.id === bundle.id ? { ...item } : item)));
+          },
+          message => {
+            reason = message;
+          }
+        );
         total += done;
+        const stillMissing = imageLayersNeedingUrl(bundle.root).length;
+        if (stillMissing) {
+          // The whole reason this took four rounds of screenshots to diagnose: an import could lose every photo
+          // and look merely "different". So the count, the reason and a way to try again are said out loud.
+          notify(
+            `${stillMissing} photo${stillMissing === 1 ? '' : 's'} could not come from Figma${reason ? ` — ${reason}` : ''}`,
+            () => {
+              void pullDeckImages([bundle]);
+            },
+            'Try again'
+          );
+        }
       }
       return total;
     },
@@ -2005,7 +2027,7 @@ export const App: React.FC = () => {
                 fn?.();
               }}
             >
-              Undo
+              {toast.actionLabel || 'Undo'}
             </button>
           )}
         </div>
