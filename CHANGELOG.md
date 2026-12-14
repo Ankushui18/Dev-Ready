@@ -333,6 +333,20 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 ### Changed
 - Demo-screen output for the Tailwind and React + Tailwind targets carries the real elevation shadow instead of `shadow-md`.
 
+### Added
+- **A photo you bring yourself.** Figma's Tier-1 allowance is a fact about the user's plan — roughly 20 file and
+  image reads a *month* on a free plan or a View seat — so an import that is rate-limited cannot be fixed by any
+  amount of caching on the hundredth paste. The inspector's photo slot now takes a file from disk
+  (`web/src/lib/photoUpload.ts`): it refuses a PDF or a 40 MB TIFF with the reason and the fix, decodes the rest,
+  and walks a bounded resample ladder (≤1400px, four quality steps, 360k-character budget — deliberately below the
+  400k that `usableImageUrl` refuses) picking the **sharpest** candidate that fits, because the smallest one is a
+  blur the user would blame us for. The bytes land on the layer's `imageUrl`, which is what the canvas already
+  paints and what `imageNodesNeedingUrl` already treats as resolved — so no render path changed, and the deck
+  stops asking Figma for a photo it now has. Where they go is the point: **the local deck and the project export
+  keep them; the share code does not** — `leanShareBundle` drops `data:` image urls and keeps the `{type:'IMAGE'}`
+  marker, so a paste stays 75× leaner than the file and the other side still knows a photo belongs in that box.
+  Zero Figma requests, end to end.
+
 ### Fixed
 - **Figma's rate limit is now listened to, and then respected.** `grep -n "429" web/src/lib/figmaApi.ts` used to
   produce one line that said *"Wait a moment and try again"* and returned — while the file went on making the next

@@ -475,9 +475,33 @@ export function validateBundles(raw: unknown): DevReadyBundle[] {
 export function leanShareBundle(bundle: DevReadyBundle, opts: { dropScreenshot?: boolean } = {}): DevReadyBundle {
   const dropScreenshot = Boolean(opts.dropScreenshot);
   const history = bundle.history?.slice(0, 6).map(({ rootSnapshot: _snapshot, ...meta }) => meta);
-  const lean: DevReadyBundle = { ...bundle, history: history?.length ? history : undefined };
+  const lean: DevReadyBundle = {
+    ...bundle,
+    history: history?.length ? history : undefined,
+    root: dropLocalPhotos(bundle.root)
+  };
   if (dropScreenshot) delete lean.screenshotDataUrl;
   return packSvgTable(lean);
+}
+
+/**
+ * A photo the user uploaded is bytes living inside a layer, and ~350 kB of base64 in a chat-window paste is the
+ * exact failure this function exists to prevent. So a transfer keeps the *fact* — the `{type:'IMAGE'}` fill stays,
+ * so the other side still knows a photo belongs there — and drops the payload. Figma's own `https://` image urls
+ * ride along, because a url costs ~120 characters. A deck *file* (`.devready.json`, the project ZIP) keeps every
+ * byte: a file may be a megabyte, a code may not.
+ */
+function dropLocalPhotos(layer: InspectLayer): InspectLayer {
+  let next = layer;
+  if (typeof layer.imageUrl === 'string' && /^data:image\//i.test(layer.imageUrl)) {
+    next = { ...layer };
+    delete next.imageUrl;
+  }
+  if (layer.children?.length) {
+    const children = layer.children.map(dropLocalPhotos);
+    if (children.some((child, i) => child !== (layer.children as InspectLayer[])[i])) next = { ...next, children };
+  }
+  return next;
 }
 
 /** Encode bundle into compact clipboard / hash string: DEVREADY1:<gzip-b64url> */
