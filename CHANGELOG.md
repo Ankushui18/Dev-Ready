@@ -63,6 +63,17 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 - **`/api/handoff` can now be backed by Supabase (Postgres/PostgREST), not just Upstash Redis.** A share link is only as short as the store behind it: with no durable store the API answers `durable: false`, and the studio hands out a self-contained `#b=` link that carries the whole screen in the URL. `web/supabase/schema.sql` creates one table (`devready_kv`: key, jsonb value, `expires_at`) and one `security definer` function (`devready_incr`) — no client library, no runtime dependency, just `fetch()`. Setting `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` makes every handoff link ~120 characters, revocable, TTL'd 1–30 days, and queryable SQL. The same store now backs team sync, MCP tokens and the per-IP rate limiter: rate-limit and metric counters go through `devready_incr` because a read-then-write would let two concurrent requests both see the old count, and expired rows are treated as missing on read rather than waiting for a cron sweep. `GET /api/health` reports `backend: 'supabase'` and a 404 there names the schema file to run.
 
 ### Fixed
+- **The crisp-render switch fired on decks that had nothing crisp to show.** `hasCrispVectorTree` counted
+  vectors and painted layers and ignored the one thing that matters: an `IMAGE` marker whose pixels never
+  arrived. A deck whose hero photo failed to resolve therefore stopped showing the (soft but faithful) Figma
+  screenshot and started showing the light striped placeholder under white text — which is how "the pixelation
+  fix made it worse" happened, from both doors. One unresolved marker now sends the canvas back to the raster;
+  the tree only wins when it can draw what the design actually shows. Same cause, second half: the new bucketed
+  image requests turned one call into several, and the images endpoint is rate-limited while every failure in
+  this file is swallowed with `continue` — a 429 lost the photos *and* the icons silently. The vector pass is
+  now a single capped call (`format=svg` without `scale`, 24 nodes) and the fill pass batches 24 ids per
+  request instead of 12.
+### Fixed
 - **A token import now carries vectors, and inspect mode paints the design instead of a photo of it.** Two
   halves of one complaint ("the design is not the same"). `grep -n svg web/src/lib/figmaApi.ts` returned
   nothing: the plugin ships exported SVGs for icon layers and the personal-access-token import shipped none, so
