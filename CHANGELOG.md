@@ -333,6 +333,23 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 ### Changed
 - Demo-screen output for the Tailwind and React + Tailwind targets carries the real elevation shadow instead of `shadow-md`.
 
+### Changed
+- **The plugin carries the photos, so the metered door is no longer the only door.** Figma's Tier-1 endpoints —
+  `GET /v1/files/:key`, `/nodes`, `/v1/images` — allow 6–20 requests a *month* on a free plan or a View seat
+  ([Figma's own table](https://help.figma.com/hc/en-us/articles/34963238552855-What-if-I-m-rate-limited)), and one
+  six-screen token import used to need 30+ of them. The Plugin API is not billed that way at all: images live in
+  the file, and `figma.getImageByHash(hash).getBytesAsync()` reads them with no HTTP. So bridge `2.4.5` collects
+  the unique hashes of every `IMAGE` fill (deduped — one photo used six times is carried once), caps the pass at
+  12 images / 900 kB each, and hands the bytes to the plugin UI, which resamples them to ≤1400px inside a
+  250k-character budget (under the 400k `usableImageUrl` refuses) and writes them onto the layers as the same
+  `imageUrl` field a token import fills. Everything downstream already works: the canvas paints them, Preflight's
+  stranded-photo row passes, and `imageNodesNeedingUrl` returns nothing — so no Figma request is made for a deck
+  that arrived complete. **A transfer still carries no pixels**: `leanScreen()` strips `data:` image urls exactly
+  as it already strips the PNG preview, keeping the `{type:'IMAGE'}` marker and its hash, so Copy-for-Web and the
+  portable `#b=` link stay what they were (the regression's 3-artboard measurement is unchanged at 1,085,540 →
+  14,426 chars) while the `.devready.json` file keeps the pictures. Node cap raised 350/260/180 → 600/420/280, and
+  a frame that still hits it now says so in `notes` rather than arriving quietly short.
+
 ### Added
 - **A photo you bring yourself.** Figma's Tier-1 allowance is a fact about the user's plan — roughly 20 file and
   image reads a *month* on a free plan or a View seat — so an import that is rate-limited cannot be fixed by any

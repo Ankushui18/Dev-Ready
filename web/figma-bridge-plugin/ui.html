@@ -215,6 +215,123 @@ $('btnSyncPage').onclick = () =>
 $('btnCopy').onclick = () => startExtract('clipboard', 'Packing clipboard bundle…', 'selection');
 $('btnDownload').onclick = () => startExtract('file', 'Exporting .devready.json bundle…', 'selection');
 
+// ── Photos: bytes out of the file, zero API calls ────────────────────────────────────────────────
+// The plugin sandbox read them (`figma.getImageByHash` → `getBytesAsync`), and this frame is where they become
+// pictures: the sandbox has no canvas, the UI does. Figma's REST image endpoint is Tier-1 rate-limited — 6–20
+// requests a MONTH for a free plan or a View seat — so the plugin door is the only one that works for most
+// users, and this is the half that carries the pixels through it.
+//
+// Budget: 250k characters per photo, under the 400k `usableImageUrl` refuses, because a url the app will not
+// paint is a photo the designer paid for and never sees. The ladder goes sharpest-first and stops at the first
+// rung that fits: the smallest candidate is a blur, and a blur gets blamed on the tool.
+const PHOTO_MAX_DIM = 1400;
+const PHOTO_CHAR_BUDGET = 250000;
+const PHOTO_SCALES = [1, 0.72, 0.5, 0.34];
+const PHOTO_QUALITIES = [0.82, 0.68, 0.54, 0.4];
+
+function decodePhoto(bytes) {
+  return new Promise(resolve => {
+    const url = URL.createObjectURL(new Blob([bytes]));
+    const img = new Image();
+    img.onload = () => resolve({ img: img, url: url, w: img.naturalWidth || img.width || 0, h: img.naturalHeight || img.height || 0 });
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(null);
+    };
+    img.src = url;
+  });
+}
+
+/** The sharpest resample that fits the budget, or null. Never throws: no photo is better than a broken copy. */
+async function resizePhoto(bytes) {
+  let decoded = null;
+  try {
+    decoded = await decodePhoto(bytes);
+    if (!decoded || !decoded.w || !decoded.h) return null;
+    const fit = Math.min(1, PHOTO_MAX_DIM / Math.max(decoded.w, decoded.h));
+    for (let i = 0; i < PHOTO_SCALES.length; i++) {
+      const eff = Math.max(0.05, PHOTO_SCALES[i] * fit);
+      const cw = Math.max(1, Math.round(decoded.w * eff));
+      const ch = Math.max(1, Math.round(decoded.h * eff));
+      const canvas = document.createElement('canvas');
+      canvas.width = cw;
+      canvas.height = ch;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(decoded.img, 0, 0, cw, ch);
+      let best = null;
+      for (let q = 0; q < PHOTO_QUALITIES.length; q++) {
+        const url = canvas.toDataURL('image/jpeg', PHOTO_QUALITIES[q]);
+        if (url.length <= PHOTO_CHAR_BUDGET && (!best || url.length > best.length)) best = url;
+      }
+      if (best) return best;
+    }
+    return null;
+  } catch (e) {
+    return null;
+  } finally {
+    if (decoded && decoded.url) URL.revokeObjectURL(decoded.url);
+  }
+}
+
+function fillPhotoLayer(layer, hash, dataUrl) {
+  let hit = 0;
+  const fills = (layer && layer.fills) || [];
+  for (let i = 0; i < fills.length; i++) {
+    const f = fills[i];
+    if (f && f.type === 'IMAGE' && f.imageHash === hash && !/^data:image\//i.test(layer.imageUrl || '')) {
+      layer.imageUrl = dataUrl;
+      hit++;
+    }
+  }
+  const kids = (layer && layer.children) || [];
+  for (let j = 0; j < kids.length; j++) hit += fillPhotoLayer(kids[j], hash, dataUrl);
+  return hit;
+}
+
+/**
+ * Turn the plugin's byte bundles into `layer.imageUrl` data urls, then drop `bundle.photos`.
+ *
+ * That deletion is not housekeeping: a Uint8Array JSON-stringifies into `{"0":137,"1":80,...}`, and this payload
+ * is stringified three times over (the .devready.json download, the clipboard, the cloud body). So the bytes are
+ * consumed here, once, before any of them run.
+ */
+async function attachPhotos(list) {
+  let attached = 0;
+  for (let i = 0; i < list.length; i++) {
+    const b = list[i];
+    const photos = b.photos;
+    delete b.photos;
+    if (!Array.isArray(photos) || !b.root) continue;
+    for (let j = 0; j < photos.length; j++) {
+      const p = photos[j];
+      if (!p || !p.hash || !p.bytes) continue;
+      const bytes = p.bytes instanceof Uint8Array ? p.bytes : new Uint8Array(p.bytes);
+      const url = await resizePhoto(bytes);
+      if (url && fillPhotoLayer(b.root, p.hash, url)) attached++;
+    }
+    if (attached) b.photosReady = attached;
+  }
+  return attached;
+}
+
+/** Mirror of the web app's `dropLocalPhotos`: a transfer keeps the marker, never the attachment. */
+function stripPhotoBytes(layer) {
+  if (!layer) return layer;
+  let next = layer;
+  if (typeof layer.imageUrl === 'string' && /^data:image\//i.test(layer.imageUrl)) {
+    next = Object.assign({}, layer);
+    delete next.imageUrl;
+  }
+  const kids = layer.children;
+  if (Array.isArray(kids) && kids.length) {
+    const mapped = kids.map(stripPhotoBytes);
+    if (mapped.some((c, i) => c !== kids[i])) next = Object.assign({}, next, { children: mapped });
+  }
+  return next;
+}
+
 window.onmessage = async (event) => {
   const msg = event.data && event.data.pluginMessage;
   if (!msg) return;
@@ -268,11 +385,14 @@ window.onmessage = async (event) => {
         setStatus('err', 'No artboards could be extracted.');
         return;
       }
+      // Before any JSON.stringify: see attachPhotos.
+      const photosReady = await attachPhotos(bundles);
       const isPack = bundles.length > 1;
       const payload = isPack ? { version: 1, kind: 'devready-pack', screens: bundles } : bundles[0];
+      const photoNote = photosReady ? ' + ' + photosReady + (photosReady === 1 ? ' photo' : ' photos') : '';
       const countLabel = isPack
-        ? bundles.length + ' artboards (' + msg.layerCount + ' layers)'
-        : msg.layerCount + ' layers';
+        ? bundles.length + ' artboards (' + msg.layerCount + ' layers' + photoNote + ')'
+        : msg.layerCount + ' layers' + photoNote;
 
       // 1. Download .devready.json (instant — no gzip needed!)
       if (msg.mode === 'file') {
@@ -306,6 +426,11 @@ window.onmessage = async (event) => {
         const c = Object.assign({}, b);
         c.screenshotDataUrl = undefined;
         c.rootSnapshot = undefined;
+        c.photos = undefined;
+        // Uploaded/carried photo bytes stay in the deck and in the .devready.json file. A code that travels
+        // through a clipboard keeps the `{type:'IMAGE'}` marker (with its scale mode and its hash) and drops the
+        // attachment — the same rule `leanShareBundle` applies on the web side, so a paste and a link agree.
+        c.root = stripPhotoBytes(b.root);
         if (!keepAssets) c.assets = [];
         return c;
       };
