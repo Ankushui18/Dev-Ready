@@ -49,6 +49,7 @@ import {
 import { layerToCssMap, layerToTailwind } from '../lib/codegen';
 import { buildAiPrompt } from '../lib/aiContext';
 import { runDesignLint, type LintCategory } from '../lib/lint';
+import { hasCrispVectorTree, pickBaseRender } from '../lib/renderMode';
 import { computePageArtboardLayout } from '../lib/pageLayout';
 import { CanvasRulers } from './CanvasRulers';
 import { ArtboardVectorView } from './ArtboardVectorView';
@@ -1450,7 +1451,11 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
           }}
         >
           {/* Base Render Layer — crisp vector DOM at native zoom (or Figma PNG when inspecting / comparing Built UI) */}
-          {(viewMode === 'inspect' || (viewMode === 'diff' && Boolean(qaShotUrl))) && bundle.screenshotDataUrl ? (
+          {pickBaseRender({
+            viewMode,
+            hasScreenshot: Boolean(bundle.screenshotDataUrl),
+            crispTree: hasCrispVectorTree(bundle.root)
+          }) === 'raster' ? (
             <img
               src={bundle.screenshotDataUrl}
               alt={bundle.name}
