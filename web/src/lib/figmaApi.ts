@@ -490,6 +490,217 @@ function buildExtractedTokens(
   return tokens;
 }
 
+/**
+ * Figma's rate limit is a fact about the user's plan, and this file used to fight it.
+ *
+ * https://developers.figma.com/docs/rest-api/rate-limits/ (limits in force since 2025-11-17) puts
+ * `GET /v1/files/:key`, `GET /v1/files/:key/nodes` and `GET /v1/images/:key` in **Tier 1**: 10 requests/minute for
+ * a Full seat on a Professional plan, and **up to ~20 per *month*** for a View/Collab seat or a file that lives in a
+ * Starter plan. A six-screen token import used to cost a node tree, a vector batch, a photo batch and up to three
+ * screenshot attempts per screen — 30+ Tier-1 reads in a few seconds, i.e. a month of allowance spent in one paste,
+ * followed by `catch { continue; }` on every one of them.
+ *
+ * So a 429 is now treated as what it says it is:
+ * - `Retry-After` (seconds) is read from the response. A *short* wait is a burst, so it is waited out inside the
+ *   same import — a photo must not be lost to a two-second bucket.
+ * - A *long* wait means the allowance itself is gone. Every remaining call is answered locally, because sending a
+ *   request that is guaranteed to be refused also pushes the rest of the queue further down the leaky bucket.
+ * - The plan tier and the wait are said out loud, so "the design looks different" is never the only clue.
+ */
+export interface FigmaQuota {
+  retryAfterSec: number;
+  planTier: string | null;
+  limitType: string | null;
+}
+
+/** Under this, Figma means "you burst". Above it, it means "you are out of allowance" — and waiting that out
+ *  inside an import is a frozen browser tab, which is worse than an honest failure. */
+const MAX_AUTO_WAIT_SEC = 20;
+let quotaHold: { until: number; quota: FigmaQuota } | null = null;
+
+export class FigmaQuotaError extends Error {
+  readonly quota: FigmaQuota;
+  constructor(quota: FigmaQuota, note?: string) {
+    super(`${formatFigmaQuota(quota)}${note ? ` ${note}` : ''}`);
+    this.name = 'FigmaQuotaError';
+    this.quota = quota;
+  }
+}
+
+export function isFigmaQuotaError(err: unknown): err is FigmaQuotaError {
+  return err instanceof Error && err.name === 'FigmaQuotaError';
+}
+
+/** Parse the 429 signals Figma documents. Missing/garbage headers fall back to a minute, never to "0 seconds" —
+ *  a retry storm against a 6-per-minute allowance is how one 429 becomes thirty. */
+export function readFigmaQuota(status: number, headers?: { get(name: string): string | null } | null): FigmaQuota | null {
+  if (status !== 429) return null;
+  const read = (name: string): string | null => {
+    try {
+      return headers?.get(name) ?? null;
+    } catch {
+      return null; // a stubbed response with no Headers object must not take the import down
+    }
+  };
+  const raw = Number(read('retry-after'));
+  return {
+    retryAfterSec: Number.isFinite(raw) && raw > 0 ? Math.round(raw) : 60,
+    planTier: read('x-figma-plan-tier'),
+    limitType: read('x-figma-rate-limit-type')
+  };
+}
+
+function formatWait(sec: number): string {
+  if (sec < 60) return `${sec}s`;
+  if (sec < 3600) return `${Math.round(sec / 60)} min`;
+  if (sec < 172800) return `${Math.round(sec / 3600)} h`;
+  return `${Math.round(sec / 86400)} days`;
+}
+
+export function formatFigmaQuota(quota: FigmaQuota): string {
+  const tier = quota.planTier ? ` on a ${quota.planTier} plan` : '';
+  if (quota.retryAfterSec <= 3600) {
+    return `Figma rate limit reached (429)${tier}: try again in ~${formatWait(quota.retryAfterSec)}`;
+  }
+  const seat =
+    quota.limitType === 'low'
+      ? ' — a View/Collab seat has the smallest Figma allowance'
+      : '';
+  return `Figma rate limit reached (429)${tier}: Figma will not answer before ~${formatWait(
+    quota.retryAfterSec
+  )}${seat}. That is its monthly file/image allowance (roughly 20 reads on a free plan or a View seat), so re-importing now only spends more of it — photos already fetched stay cached and come back without new requests`;
+}
+
+/** The quota the browser is currently locked out of, or `null` when Figma may be asked again. */
+export function figmaQuotaHold(): FigmaQuota | null {
+  if (!quotaHold) return null;
+  if (quotaHold.until <= Date.now()) {
+    quotaHold = null;
+    return null;
+  }
+  return quotaHold.quota;
+}
+
+/** An explicit "Try again" is the user asking once more after waiting; a bucket loop is not. */
+export function releaseFigmaQuotaHold(): void {
+  quotaHold = null;
+}
+
+function holdQuota(quota: FigmaQuota, capSec?: number): void {
+  const wait = Math.min(quota.retryAfterSec, capSec ?? Number.POSITIVE_INFINITY);
+  quotaHold = { until: Date.now() + wait * 1000, quota };
+}
+
+/**
+ * The one thing worth remembering about a Figma render is the URL it returned. Tier-1 allowance is measured in
+ * dozens per month, the same deck is re-imported and re-saved, and both `fetchFigmaBundle` and
+ * `hydrateImageFills` ask for the same ids. Figma's image links live for days, so a resolved URL is worth more
+ * than a retry. Only https URLs of image-filled layers are kept: no pixels, no token, no layer names.
+ */
+const IMAGE_URL_CACHE_KEY = 'devready-studio-figma-image-urls-v1';
+const IMAGE_URL_TTL_MS = 6 * 24 * 60 * 60 * 1000;
+const IMAGE_URL_MAX_PER_FILE = 400;
+type ImageUrlCache = Record<string, Record<string, { u: string; t: number }>>;
+let imageUrlCache: ImageUrlCache | null = null;
+
+function browserStorage(): Storage | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage;
+  } catch {
+    return null; // private mode throws on access, and a lost cache must never fail an import
+  }
+}
+
+function loadImageUrlCache(): ImageUrlCache {
+  if (imageUrlCache) return imageUrlCache;
+  const store = browserStorage();
+  if (!store) {
+    imageUrlCache = {};
+    return imageUrlCache;
+  }
+  const now = Date.now();
+  const fresh: ImageUrlCache = {};
+  try {
+    const parsed = JSON.parse(String(store.getItem(IMAGE_URL_CACHE_KEY) || '{}')) as ImageUrlCache;
+    for (const [key, nodes] of Object.entries(parsed || {})) {
+      const kept = Object.entries(nodes || {}).filter(
+        ([, v]) => v && typeof v.u === 'string' && v.u.startsWith('https://') && now - v.t < IMAGE_URL_TTL_MS
+      );
+      if (kept.length) fresh[key] = Object.fromEntries(kept);
+    }
+  } catch {
+    // a corrupt cache is just a cold cache
+  }
+  imageUrlCache = fresh;
+  return imageUrlCache;
+}
+
+function saveImageUrlCache(cache: ImageUrlCache): void {
+  const store = browserStorage();
+  if (!store) return;
+  try {
+    store.setItem(IMAGE_URL_CACHE_KEY, JSON.stringify(cache));
+  } catch {
+    try {
+      store.removeItem(IMAGE_URL_CACHE_KEY);
+    } catch {
+      // ignored on purpose: the cache is an optimisation, the import is the product
+    }
+  }
+}
+
+export function rememberImageUrls(fileKey: string, urls: Record<string, string>): void {
+  if (!fileKey || !Object.keys(urls).length) return;
+  const cache = loadImageUrlCache();
+  const bucket = cache[fileKey] || (cache[fileKey] = {});
+  const t = Date.now();
+  for (const [id, url] of Object.entries(urls)) {
+    if (typeof url === 'string' && url.startsWith('https://')) bucket[id] = { u: url, t };
+  }
+  const ids = Object.keys(bucket);
+  if (ids.length > IMAGE_URL_MAX_PER_FILE) {
+    for (const id of ids.sort((a, b) => bucket[a].t - bucket[b].t).slice(0, ids.length - IMAGE_URL_MAX_PER_FILE)) {
+      delete bucket[id];
+    }
+  }
+  saveImageUrlCache(cache);
+}
+
+/** Cached URLs for the layers of *this* tree that still have no pixels. A cache hit costs zero Tier-1 requests,
+ *  which is the only way "Try again" can ever be free. */
+export function recallImageUrls(fileKey: string, root: InspectLayer): Record<string, string> {
+  const bucket = fileKey ? loadImageUrlCache()[fileKey] : undefined;
+  if (!bucket) return {};
+  const now = Date.now();
+  const out: Record<string, string> = {};
+  const walk = (layer: InspectLayer): void => {
+    if (layer.fills?.some(f => f && f.type === 'IMAGE') && !usableImageUrl(layer.imageUrl)) {
+      const hit = bucket[layer.id];
+      if (hit && hit.u.startsWith('https://') && now - hit.t < IMAGE_URL_TTL_MS) out[layer.id] = hit.u;
+    }
+    for (const child of layer.children || []) walk(child);
+  };
+  walk(root);
+  return out;
+}
+
+/** Test seam only: a suite that shares module state cannot tell a cache hit from a fix. */
+export function resetFigmaImageCache(): void {
+  imageUrlCache = {};
+  saveImageUrlCache({});
+}
+
+function applyImageUrls(layer: InspectLayer, urls: Record<string, string>): number {
+  let touched = 0;
+  const url = urls[layer.id];
+  if (url && layer.fills?.some(f => f && f.type === 'IMAGE') && !usableImageUrl(layer.imageUrl)) {
+    layer.imageUrl = url;
+    touched++;
+  }
+  for (const child of layer.children || []) touched += applyImageUrls(child, urls);
+  return touched;
+}
+
 const FIGMA_FETCH_TIMEOUT_MS = 30000;
 
 async function fetchWithTimeout(url: string, init?: RequestInit, timeoutMs = FIGMA_FETCH_TIMEOUT_MS): Promise<Response> {
@@ -507,19 +718,43 @@ async function fetchWithTimeout(url: string, init?: RequestInit, timeoutMs = FIG
   }
 }
 
-async function figmaFetch(path: string, token: string, authType?: 'oauth' | 'pat'): Promise<Response> {
-  const res = await fetchWithTimeout(`https://api.figma.com/v1${path}`, {
+async function sendFigma(path: string, token: string, authType?: 'oauth' | 'pat'): Promise<Response> {
+  return fetchWithTimeout(`https://api.figma.com/v1${path}`, {
     headers: buildFigmaAuthHeader(token, authType)
   });
+}
+
+async function figmaFetch(path: string, token: string, authType?: 'oauth' | 'pat'): Promise<Response> {
+  const held = figmaQuotaHold();
+  if (held) {
+    throw new FigmaQuotaError(
+      held,
+      'DevReady stopped asking instead of spending the rest of that allowance on requests it already knows will fail.'
+    );
+  }
+  let res = await sendFigma(path, token, authType);
+  if (res.status === 429) {
+    const quota = readFigmaQuota(429, res.headers) || { retryAfterSec: 60, planTier: null, limitType: null };
+    if (quota.retryAfterSec <= MAX_AUTO_WAIT_SEC) {
+      // A burst, not a lockout: wait it out inside the same import, so a short bucket does not cost a photo.
+      await new Promise(resolve => setTimeout(resolve, quota.retryAfterSec * 1000 + 250));
+      res = await sendFigma(path, token, authType);
+      if (res.status === 429) {
+        const second = readFigmaQuota(429, res.headers) || quota;
+        holdQuota(second, 600); // twice in a row is not a burst; pause, but never for longer than ten minutes
+        throw new FigmaQuotaError(second);
+      }
+      return res;
+    }
+    holdQuota(quota);
+    throw new FigmaQuotaError(quota);
+  }
   if (!res.ok) {
     if (res.status === 403) {
       throw new Error('Figma rejected the credential (403). Reconnect Figma or check your access token permissions.');
     }
     if (res.status === 404) {
       throw new Error('Figma file or frame not found (404). Verify the URL and node-id.');
-    }
-    if (res.status === 429) {
-      throw new Error('Figma API rate limit reached (429). Wait a moment and try again.');
     }
     throw new Error(`Figma API error (${res.status}).`);
   }
@@ -576,7 +811,10 @@ async function fetchScreenshotDataUrl(
         reader.readAsDataURL(blob);
       });
       if (dataUrl) return dataUrl;
-    } catch {
+    } catch (err) {
+      // A 429 is not a bad render: the next attempt of the ladder is the same refused request at a different
+      // scale, and each one pushes the unlock further away. Stop, and let the deck fall back to its layers.
+      if (isFigmaQuotaError(err)) break;
       continue;
     }
   }
@@ -617,46 +855,6 @@ export async function listFigmaFrames(
   }
   return { fileName, frames };
 }
-
-export async function fetchFigmaBundle(opts: {
-  fileKey: string;
-  nodeId: string;
-  fileName?: string;
-  pageName?: string;
-  canonicalUrl?: string;
-  token: string;
-  authType?: 'oauth' | 'pat';
-  onStage?: (msg: string) => void;
-}): Promise<DevReadyBundle> {
-  const { fileKey, nodeId, token, authType, onStage } = opts;
-
-  onStage?.('Fetching frame layers from Figma…');
-  const nodeRes = await figmaFetch(
-    `/files/${encodeURIComponent(fileKey)}/nodes?ids=${encodeURIComponent(nodeId)}`,
-    token,
-    authType
-  );
-  const payload = (await nodeRes.json()) as {
-    name?: string;
-    nodes?: Record<string, { document?: FigmaNode }>;
-  };
-
-  const entry = payload.nodes?.[nodeId];
-  const doc = entry?.document;
-  if (!doc) {
-    throw new Error(`Node "${nodeId}" was not found in this Figma file.`);
-  }
-
-  const rootBox = doc.absoluteBoundingBox || { x: 0, y: 0, width: 1200, height: 800 };
-  const colorSet = new Map<string, number>();
-  const radiusSet = new Set<number>();
-  const typeSet = new Map<string, TypographySpec>();
-  const counter = { count: 0 };
-
-  const root = convertNodeTree(doc, rootBox.x, rootBox.y, 0, counter, colorSet, radiusSet, typeSet);
-  if (!root) {
-    throw new Error('Selected Figma frame is hidden or empty.');
-  }
 
 /**
  * A photo is the one thing a handoff code cannot carry: the bitmap lives in Figma's asset store, and pasting
@@ -712,7 +910,8 @@ async function fetchVectorSvg(
       for (const [id, url] of Object.entries(data.images || {})) {
         if (typeof url === 'string' && url.startsWith('https://')) urls[id] = url;
       }
-    } catch {
+    } catch (err) {
+      if (isFigmaQuotaError(err)) break; // one refused batch is enough; the icons are not worth the quota
       continue;
     }
   }
@@ -731,6 +930,8 @@ async function fetchVectorSvg(
 }
 
 const MAX_FILL_IMAGE_NODES = 24;
+/** A deck gets two image calls per pass — see `hydrateImageFills` for why that is the whole budget. */
+const MAX_HYDRATE_NODES = 48;
 
 function collectImageFillNodes(layer: InspectLayer, nodes: ImageNode[] = []): ImageNode[] {
   if (nodes.length >= MAX_FILL_IMAGE_NODES) return nodes;
@@ -752,7 +953,7 @@ async function fetchFillImageUrls(
   const out: Record<string, string> = {};
   if (nodes.length === 0) return out;
   // 24 ids per request: the buckets above already split icons from photos, and a deck of 24 nodes should cost
-  // one call, not three — the images endpoint is rate-limited and every failure here is swallowed.
+  // one call, not three — the images endpoint is Tier-1 rate-limited.
   for (const bucket of bucketImageNodes(nodes, MAX_FILL_IMAGE_NODES)) {
     try {
       const res = await figmaFetch(
@@ -765,22 +966,57 @@ async function fetchFillImageUrls(
       for (const [id, url] of Object.entries(data.images || {})) {
         if (typeof url === 'string' && url.startsWith('https://')) out[id] = url;
       }
-    } catch {
-      continue; // an import is not worth failing because a photo could not be resolved
+    } catch (err) {
+      // A photo is still never worth failing an import over — but a rate limit is worth stopping for, because
+      // the next bucket would be refused too and each refusal moves the unlock further away.
+      if (isFigmaQuotaError(err)) break;
+      continue;
     }
   }
+  rememberImageUrls(fileKey, out);
   return out;
 }
 
-function applyFillImageUrls(layer: InspectLayer, urls: Record<string, string>): number {
-  let touched = 0;
-  if (urls[layer.id] && layer.fills?.some(f => f.type === 'IMAGE')) {
-    layer.imageUrl = urls[layer.id];
-    touched++;
+export async function fetchFigmaBundle(opts: {
+  fileKey: string;
+  nodeId: string;
+  fileName?: string;
+  pageName?: string;
+  canonicalUrl?: string;
+  token: string;
+  authType?: 'oauth' | 'pat';
+  onStage?: (msg: string) => void;
+}): Promise<DevReadyBundle> {
+  const { fileKey, nodeId, token, authType, onStage } = opts;
+
+  onStage?.('Fetching frame layers from Figma…');
+  const nodeRes = await figmaFetch(
+    `/files/${encodeURIComponent(fileKey)}/nodes?ids=${encodeURIComponent(nodeId)}`,
+    token,
+    authType
+  );
+  const payload = (await nodeRes.json()) as {
+    name?: string;
+    nodes?: Record<string, { document?: FigmaNode }>;
+  };
+
+  const entry = payload.nodes?.[nodeId];
+  const doc = entry?.document;
+  if (!doc) {
+    throw new Error(`Node "${nodeId}" was not found in this Figma file.`);
   }
-  for (const child of layer.children || []) touched += applyFillImageUrls(child, urls);
-  return touched;
-}
+
+  const rootBox = doc.absoluteBoundingBox || { x: 0, y: 0, width: 1200, height: 800 };
+  const colorSet = new Map<string, number>();
+  const radiusSet = new Set<number>();
+  const typeSet = new Map<string, TypographySpec>();
+  const counter = { count: 0 };
+
+  const root = convertNodeTree(doc, rootBox.x, rootBox.y, 0, counter, colorSet, radiusSet, typeSet);
+  if (!root) {
+    throw new Error('Selected Figma frame is hidden or empty.');
+  }
+
 
   const imageFillIds = collectImageFillNodes(root);
   if (imageFillIds.length > 0) {
@@ -797,7 +1033,7 @@ function applyFillImageUrls(layer: InspectLayer, urls: Record<string, string>): 
   }
 
     const fillUrls = await fetchFillImageUrls(fileKey, imageFillIds, token, authType || 'pat');
-    applyFillImageUrls(root, fillUrls);
+    applyImageUrls(root, fillUrls);
   }
 
   onStage?.('Rendering high-res preview…');
@@ -896,10 +1132,23 @@ export async function hydrateImageFills(
   onSettled?: (count: number) => void,
   onError?: (reason: string) => void
 ): Promise<number> {
+  if (!opts.fileKey || !opts.token) return 0;
+  // Paid for already is free now: URLs Figma returned for this file earlier (this session, this browser) are
+  // painted before anything is asked. Without this, every re-save and every "Try again" buys the same photos a
+  // second time, and on a Starter plan there is no second time.
+  let touched = applyImageUrls(root, recallImageUrls(opts.fileKey, root));
+  if (touched) onSettled?.(touched);
   const nodes = imageNodesNeedingUrl(root);
-  if (!nodes.length || !opts.fileKey || !opts.token) return 0;
-  let touched = 0;
-  for (const bucket of bucketImageNodes(nodes)) {
+  if (!nodes.length) return touched;
+  // Two Tier-1 calls per deck is the budget: 48 photo layers is a screen, and a 100-marker board should cost
+  // the rest of the allowance to the deck the user is actually looking at. "Try again" takes the next batch.
+  const budget = nodes.slice(0, MAX_HYDRATE_NODES);
+  if (budget.length < nodes.length) {
+    onError?.(
+      `DevReady asks for ${MAX_HYDRATE_NODES} photos at a time to protect your Figma allowance — ${nodes.length - budget.length} still to fetch, press Try again for the next batch`
+    );
+  }
+  for (const bucket of bucketImageNodes(budget, MAX_FILL_IMAGE_NODES)) {
     let urls: Record<string, string> = {};
     try {
       const res = await figmaFetch(
@@ -914,23 +1163,14 @@ export async function hydrateImageFills(
         ) as [string, string][]
       );
     } catch (err) {
-      // A photo is never worth failing a handoff over: the marker stays, and the remaining chunks still
-      // resolve. But "never worth failing" is not "never worth mentioning" — the reason goes to the caller so a
-      // silent 403 cannot look like a design that simply had no photos.
+      // A photo is never worth failing a handoff over. But "never worth failing" is not "never worth
+      // mentioning": the reason goes to the caller, so a silent 403 cannot look like a design with no photos.
       onError?.(err instanceof Error ? err.message : 'Figma did not answer');
+      if (isFigmaQuotaError(err)) break; // every later bucket would be refused as well
       continue;
     }
-    const apply = (layer: InspectLayer): number => {
-      let hit = 0;
-      const url = urls[layer.id];
-      if (url && layer.fills?.some(f => f && f.type === 'IMAGE')) {
-        layer.imageUrl = url;
-        hit++;
-      }
-      for (const child of layer.children || []) hit += apply(child);
-      return hit;
-    };
-    touched += apply(root);
+    rememberImageUrls(opts.fileKey, urls);
+    touched += applyImageUrls(root, urls);
     onSettled?.(touched);
   }
   return touched;

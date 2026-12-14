@@ -50,7 +50,14 @@ import {
   loadCloudShareLinks,
   workspaceJoinIdFromLink
 } from './lib/transfer';
-import { bundleImageKey, fetchFigmaBundle, hydrateImageFills, imageLayersNeedingUrl, parseFigmaUrl } from './lib/figmaApi';
+import {
+  bundleImageKey,
+  fetchFigmaBundle,
+  hydrateImageFills,
+  imageLayersNeedingUrl,
+  parseFigmaUrl,
+  releaseFigmaQuotaHold
+} from './lib/figmaApi';
 import { consumeFigmaOAuthCallbackFromUrl, getFigmaSession } from './lib/figmaAuth';
 import {
   addTeamComment,
@@ -601,10 +608,16 @@ export const App: React.FC = () => {
    * than a toast on every paste telling someone to sign in for an image they may not care about.
    */
   const pullDeckImages = useCallback(
-    async (bundles: DevReadyBundle[]) => {
+    async (bundles: DevReadyBundle[], opts: { retry?: boolean } = {}) => {
       const session = getFigmaSession();
       if (!session?.token) return 0;
+      // "Try again" is the user asking once more after Figma's window; a bucket loop is not. Only the explicit
+      // request may lift the pause, so one paste cannot turn a single 429 into thirty more of them.
+      if (opts.retry) releaseFigmaQuotaHold();
       let total = 0;
+      const failed: DevReadyBundle[] = [];
+      let missingTotal = 0;
+      let firstReason: string | null = null;
       for (const bundle of bundles) {
         if (bundle.source === 'demo') continue;
         const fileKey = bundleImageKey(bundle);
@@ -626,16 +639,24 @@ export const App: React.FC = () => {
         total += done;
         const stillMissing = imageLayersNeedingUrl(bundle.root).length;
         if (stillMissing) {
-          // The whole reason this took four rounds of screenshots to diagnose: an import could lose every photo
-          // and look merely "different". So the count, the reason and a way to try again are said out loud.
-          notify(
-            `${stillMissing} photo${stillMissing === 1 ? '' : 's'} could not come from Figma${reason ? ` — ${reason}` : ''}`,
-            () => {
-              void pullDeckImages([bundle]);
-            },
-            'Try again'
-          );
+          failed.push(bundle);
+          missingTotal += stillMissing;
+          if (reason && !firstReason) firstReason = reason;
         }
+      }
+      if (failed.length) {
+        // The whole reason this took four rounds of screenshots to diagnose: an import could lose every photo and
+        // look merely "different". So the count, Figma's own reason and a way to try again are said out loud —
+        // once for the paste, with a retry that covers every deck that lost something.
+        notify(
+          `${missingTotal} photo${missingTotal === 1 ? '' : 's'} could not come from Figma${
+            firstReason ? ` — ${firstReason}` : ''
+          }`,
+          () => {
+            void pullDeckImages(failed, { retry: true });
+          },
+          'Try again'
+        );
       }
       return total;
     },

@@ -333,6 +333,29 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 ### Changed
 - Demo-screen output for the Tailwind and React + Tailwind targets carries the real elevation shadow instead of `shadow-md`.
 
+### Fixed
+- **Figma's rate limit is now listened to, and then respected.** `grep -n "429" web/src/lib/figmaApi.ts` used to
+  produce one line that said *"Wait a moment and try again"* and returned — while the file went on making the next
+  request. [Figma's own table](https://developers.figma.com/docs/rest-api/rate-limits/) puts the file, file-nodes
+  and image endpoints in Tier 1: 10 requests a minute for a Full seat on a paid plan, and roughly **20 a month** for
+  a View/Collab seat or a file in a Starter plan. A six-screen token import was asking for a node tree, a vector
+  batch, a photo batch and up to three screenshot attempts per screen — 30+ Tier-1 reads in seconds, each failure
+  swallowed by `catch { continue; }`. That is a month of allowance spent on one paste, and the user's only clue was
+  that the design looked different. Now:
+  - `Retry-After` is read off the response. A wait of ≤20s is a burst, so it is waited out inside the same import —
+    a two-second bucket must not cost a photo.
+  - A longer wait means the allowance itself is gone. Every remaining call for that file is answered locally, with
+    the pause lifted only by an explicit *Try again*, which gets one probe. Refusals multiply a queue; they do not
+    drain it.
+  - Image URLs Figma already returned are remembered per file (`devready-studio-figma-image-urls-v1`, https urls
+    only — no pixels, no token, no layer names), so a re-import, a re-save and a retry cost zero Tier-1 reads. This
+    is the only free retry a rate-limited plan has.
+  - The notice says what Figma said: plan tier, the wait in plain units, and that a multi-day `Retry-After` is the
+    monthly allowance rather than a hiccup. One notice per paste, covering every deck that lost a photo.
+  Also structural: the vector and fill helpers had ended up declared *inside* `fetchFigmaBundle`'s body (legal,
+  because block-scoped, and invisible until a module-level function tried to use one of them), so they are back at
+  module scope.
+
 ## [2.0.0] — 2026-11-22
 
 ### Breaking changes
