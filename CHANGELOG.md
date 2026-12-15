@@ -413,6 +413,27 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   `figma.com` is not reachable from this sandbox, which is why every path still degrades to a marker and a note
   instead of a failed copy.
 
+### Fixed
+- **The import was showing a photograph of the design instead of the design.** Three separate causes, and the
+  symptom the user described — "100% par pata nahi chalta, 300% par poora pixelated" — needed all three.
+  (1) `hasCrispVectorTree` sent a whole screen back to the PNG backdrop if *any* `IMAGE` marker had no pixels, so
+  one lost avatar demoted a faithful DOM render into an upscaled screenshot; the rule is size-aware now
+  (`SMALL_MARKER_MAX_SIDE = 96`, up to six tolerated, hero-sized or box-less markers still demote — the pale-hero
+  with white text on it stays dead). (2) The backdrop was captured at a single scale with one fallback to
+  `scale: 1`, i.e. 402px of pixels for a 1206px-wide zoom; it descends a ladder instead (3 → 2 → 1 for phone-sized
+  artboards) and stops at the first rung under `MAX_PNG_BYTES`. (3) Every carried photo was resampled to JPEG onto
+  a **transparent** canvas: rings on flat edges, blocking on gradients, and alpha turned to black. The photo pass
+  now tries lossless PNG first (`PHOTO_PNG_CHAR_BUDGET = 380000`, still under what `usableImageUrl` refuses) and
+  only lays a white ground under a JPEG. Icons were the other half of the report: the sandbox exported SVG for at
+  most 32 vectors under 96px, so most of a real file's icons arrived as bare boxes — 96 vectors, 256px, 80 kB
+  each. And the Zeplin-style styleguide in `ReadyForDevFeed` built its asset list from `sc.assets`, which
+  `leanScreen()` empties for a handoff code, so the receiver got an empty guide while the same markup sat on the
+  layers: the computation moved to `buildStyleguide()` in `src/lib/styleguide.ts` and rebuilds the asset list from
+  `layer.svg`, deduped by markup — the guide now survives a share without adding a byte to it. A new suite (21/21
+  suites, 13 mutations all red) also caught a mistake in the harness itself: `const failed` was computed above the
+  last `runTest`, so failures in a suite appended after it never reached the summary or the exit code. Bridge is
+  `2.4.7`. **Still not exercised in a real Figma Desktop session** — `figma.com` is unreachable from this sandbox.
+
 ## [2.0.0] — 2026-11-22
 
 ### Breaking changes

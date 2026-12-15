@@ -16,6 +16,13 @@ var MAX_PNG_BYTES = 2200000; // 2.2 MB ceiling so transfers stay fast & reliable
 // image, because a 4K background is the designer's file, not the developer's clipboard.
 var MAX_PHOTOS_PER_DECK = 12;
 var MAX_PHOTO_BYTES = 600000;
+// Icons are the reason the canvas can draw the design instead of a photograph of it: `hasCrispVectorTree` needs
+// at least one `layer.svg` before it will paint the DOM tree, and every icon past the cap arrives as a bare box.
+// 32 vectors per deck and a 96px cut-off were both being hit by real files, which is how a 600-layer design
+// ended up rendered as one blurry PNG.
+var MAX_ICON_BOX = 256;
+var MAX_ASSETS = 96;
+var MAX_SVG_BYTES = 80000;
 
 function round(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
@@ -552,13 +559,13 @@ async function extractLayerTree(node, rootOrigin, state, varMap, skipSvgExport) 
   if (
     !skipSvgExport &&
     (iconContainer || mappedType === 'VECTOR') &&
-    box.width <= 96 &&
-    box.height <= 96 &&
-    state.assets.length < 32
+    box.width <= MAX_ICON_BOX &&
+    box.height <= MAX_ICON_BOX &&
+    state.assets.length < MAX_ASSETS
   ) {
     try {
       var bytes = await node.exportAsync({ format: 'SVG' });
-      if (bytes && bytes.length <= 40000) {
+      if (bytes && bytes.length <= MAX_SVG_BYTES) {
         svg = bytesToUtf8(bytes);
         state.assets.push({
           id: node.id,
@@ -618,6 +625,12 @@ async function extractLayerTree(node, rootOrigin, state, varMap, skipSvgExport) 
 // failures look identical to the user: the picture simply never arrives. base64 costs 1.33 characters a byte
 // and says exactly what it is.
 var B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+// Figma's sandbox does expose `figma.base64Encode` (the PNG preview uses it), so prefer the host and keep the
+// table above as the floor for any host that does not.
+function encodeBytes(bytes) {
+  if (typeof figma !== 'undefined' && typeof figma.base64Encode === 'function') return figma.base64Encode(bytes);
+  return bytesToBase64(bytes);
+}
 function bytesToBase64(bytes) {
   var out = '';
   var i = 0;
@@ -662,7 +675,7 @@ async function collectPhotoBytes(root, budget) {
       if (!image || typeof image.getBytesAsync !== 'function') continue;
       var bytes = await image.getBytesAsync();
       if (bytes && bytes.length && bytes.length <= MAX_PHOTO_BYTES) {
-        out.push({ hash: hashes[k], base64: bytesToBase64(bytes), size: bytes.length });
+        out.push({ hash: hashes[k], base64: encodeBytes(bytes), size: bytes.length });
       }
     } catch (e) {
       // skipped on purpose: an image Figma will not hand over must not cost the whole copy
@@ -671,24 +684,24 @@ async function collectPhotoBytes(root, budget) {
   return { photos: out, capped: capped, count: hashes.length };
 }
 
+// The PNG backdrop is the one render that IS pixels, so it has to be captured as if someone will zoom: a
+// 402px artboard at scale 2 is 804px wide, and 300% zoom on a 2x display asks for ~2400. The old rule picked a
+// single scale and jumped straight to 1 when it overflowed, which is exactly the soft copy that gets blamed on
+// the importer. Descending ladder, first rung that fits the byte ceiling.
 async function exportSmartScreenshot(node, box) {
-  try {
-    var maxSide = Math.max(box.width || 0, box.height || 0);
-    var scale = maxSide > 2200 ? 1 : maxSide > 1200 ? 1.5 : 2;
-    var pngBytes = await node.exportAsync({
-      format: 'PNG',
-      constraint: { type: 'SCALE', value: scale }
-    });
-    if (pngBytes && pngBytes.length > MAX_PNG_BYTES && scale > 1) {
-      pngBytes = await node.exportAsync({
+  var maxSide = Math.max(box.width || 0, box.height || 0);
+  var ladder = maxSide > 2200 ? [1.5, 1] : maxSide > 1200 ? [2, 1.5, 1] : [3, 2, 1];
+  for (var i = 0; i < ladder.length; i++) {
+    try {
+      var pngBytes = await node.exportAsync({
         format: 'PNG',
-        constraint: { type: 'SCALE', value: 1 }
+        constraint: { type: 'SCALE', value: ladder[i] }
       });
-    }
-    if (pngBytes && pngBytes.length <= MAX_PNG_BYTES) {
-      return 'data:image/png;base64,' + figma.base64Encode(pngBytes);
-    }
-  } catch (_) {}
+      if (pngBytes && pngBytes.length && pngBytes.length <= MAX_PNG_BYTES) {
+        return 'data:image/png;base64,' + figma.base64Encode(pngBytes);
+      }
+    } catch (_) {}
+  }
   return undefined;
 }
 
@@ -933,7 +946,7 @@ figma.ui.onmessage = async function (msg) {
           status: 'ready',
           updatedAt: nowIso,
           source: 'figma-plugin',
-          pluginVersion: '2.4.6',
+          pluginVersion: '2.4.7',
           canvasX: round(rootBox.x),
           canvasY: round(rootBox.y),
           width: Math.max(1, round(rootBox.width)),
