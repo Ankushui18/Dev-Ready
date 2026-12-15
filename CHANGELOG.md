@@ -486,6 +486,46 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   has to be reinstalled and decks **re-imported** for `wrap`/`rowGap` to exist. Still not exercised in a real
   Figma Desktop session: `figma.com` is unreachable from this sandbox.
 
+### Fixed — the fields only the demo deck filled (bridge `2.4.9`)
+- **A sweep, not a hunt.** Every field declared in `web/src/types.ts` was asked two questions: who writes it
+  (`code.js`, `ui.html`, `figmaApi.ts`, or `demoScreens.ts`) and who reads it. Four fields answered "the demo
+  fixture, and never the plugin" — which means the app was correct about a design it had never been given.
+- **`rotation`:** five places rotate a layer (`layerToCssMap`, the Tailwind, React Native and HTML emitters,
+  `livePreview.ts:412`, `ArtboardVectorView`) and the REST importer mapped `node.rotation` from the start, but
+  `extractLayerTree` never read it — so the same file looked turned when imported by API and straight when
+  pasted from Figma. Capturing it exposed a worse bug underneath: `absoluteBoundingBox` is the box *around* the
+  turn, so a 100×20 rule at 45° arrives as ~85×85, and a receiver that pivots at the centre (as CSS does) draws
+  a square and rotates it — bigger than the design and off it. Both importers now correct the box
+  (`rotationAwareBox`): the plugin takes the node's own unrotated size, and REST, which carries no plain
+  width/height, solves it out of `W = w·|cos θ| + h·|sin θ|`. At exactly 45° that system is singular — a 200×80
+  plate and an 80×200 plate cast the same shadow — so it declines to guess rather than inventing a size, and any
+  candidate that fails to reproduce the box it came from is treated as a bad matrix. Sub-0.1° float noise never
+  changes a box.
+- **`dash`:** `strokeBorderStyle()` turns a dash array into `border-dashed` / `border-style: dashed` in four
+  targets and REST mapped `strokeDashes`; the plugin read nothing, so every dashed rule in a pasted file arrived
+  solid — the tail that §4 row 18 left open is now closed (`node.dashPattern`, which Figma keeps per node).
+- **`gapToken` / `paddingToken` / `radiusToken`:** read by the agent prompt's token harvest and by `withToken()`
+  in the CSS emitter, written by nobody in any import path. They now come out of Figma's `boundVariables`
+  through the variable map the plugin already builds for fills and strokes, under the rule that a name is only
+  reported when the group agrees: four corners on four variables is not one radius token, and four paddings on
+  two is not one padding token (which is also why CSS refuses to print `var(--space-md)` over a 16/24/16/24
+  box). `typography.token` from the bound `fontSize` too. Unbound values are absent from the payload, not null,
+  so the wire does not pay for nothing — the clipboard stays at 75×.
+- **`componentName`:** the WCAG touch-target rule tested the layer's own name, and a component instance is named
+  `Instance 42`; the word "Button" lives in the component. A 24px icon button from a library is now a finding,
+  while a 24px frame that says nothing about being interactive still is not — the rule names buttons, it does
+  not invent them.
+- **The version diff could not see a layer move.** `diffLayerProperties` compared width, height, padding, gap,
+  direction, fills, border, radius, shadow and opacity, and never x/y — and absolute coordinates are why: a card
+  that moves takes twelve children's coordinates with it, so a naive comparison reports one edit as a dozen and
+  nobody trusts the changelog. Position is now compared **relative to the parent** (the parent gets the entry,
+  the carried children stay silent — pinned both ways), plus Rotation and Wrap, with a 0.1° noise floor.
+- Suite **23/23**, **25 mutations all red**, root **165/165**, `lint OK — 15 files`, `tsc --noEmit` clean, build
+  clean, **13/13** boot checks. Bridge is **`2.4.9`**: reinstall the ZIP and **re-import**, or `rotation`,
+  `dash` and the spacing tokens stay missing from your decks. Still not exercised in a real Figma Desktop
+  session (`figma.com` is unreachable from this sandbox), and the redlines still measure axis-aligned boxes, so
+  a rotated layer's distances describe its shadow.
+
 ## [2.0.0] — 2026-11-22
 
 ### Breaking changes

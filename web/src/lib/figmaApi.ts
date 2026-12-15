@@ -67,6 +67,8 @@ interface FigmaNode {
   cornerRadius?: number;
   rectangleCornerRadii?: [number, number, number, number];
   absoluteBoundingBox?: { x: number; y: number; width: number; height: number };
+  /** Figma's 2×3 matrix: the column lengths are the UNROTATED width and height (REST has no plain w/h). */
+  absoluteTransform?: [[number, number, number], [number, number, number]];
   fills?: FigmaPaint[];
   strokes?: FigmaPaint[];
   strokeWeight?: number;
@@ -372,6 +374,45 @@ function convertTypography(node: FigmaNode): TypographySpec | undefined {
   };
 }
 
+/**
+ * The rotated-box correction that `figma-bridge-plugin/code.js` implements from the same reasoning, and the
+ * reason it looks like algebra: `absoluteBoundingBox` is the box around the *turn*, so a 100×20 rule rotated
+ * 30° arrives as 97×67, and the receiver — which rotates about the centre, exactly as CSS and `livePreview` do
+ * — draws a 97×67 block, turns it, and lands something bigger than the design and off it. REST carries no plain
+ * width/height (the matrix columns are unit vectors, not the size), so the true dimensions come out of the two
+ * equations a rotated rectangle obeys: W = w·|cosθ| + h·|sinθ|, H = w·|sinθ| + h·|cosθ|.
+ *
+ * That system has one hole. Its determinant is cos²θ − sin²θ, which is zero at exactly 45° — where a 100×20
+ * plate and a 20×100 plate have the identical bounding box. So near 45° this function declines to guess and
+ * returns the box untouched, which is today's behaviour for a design that cannot be recovered from REST alone.
+ * The plugin path never has this problem, because the Plugin API reports the node's own unrotated size.
+ */
+export function rotationAwareBox(
+  box: { x: number; y: number; width: number; height: number },
+  node: FigmaNode
+): { x: number; y: number; width: number; height: number } {
+  const deg = Math.abs(node.rotation || 0);
+  if (deg <= 0.1 || !box) return box;
+  const rad = (deg * Math.PI) / 180;
+  const c = Math.abs(Math.cos(rad));
+  const sn = Math.abs(Math.sin(rad));
+  const det = c * c - sn * sn;
+  if (Math.abs(det) < 0.02) return box; // at 45° + k·90° the shape is not recoverable from its shadow
+  const w = (box.width * c - box.height * sn) / det;
+  const h = (box.height * c - box.width * sn) / det;
+  if (!(w > 0) || !(h > 0)) return box;
+  // The self-check is the equations themselves: a candidate size that does not reproduce the bounding box it
+  // came from is arithmetic noise from a bad matrix, not a rotation. (A rotated bar CAN be wider than its box —
+  // a 100×20 rule at 60° measures 67 across — so "never larger than the box" would have been a wrong guard.)
+  if (Math.abs(w * c + h * sn - box.width) > 1 || Math.abs(w * sn + h * c - box.height) > 1) return box;
+  return {
+    x: Math.round(box.x + (box.width - w) / 2),
+    y: Math.round(box.y + (box.height - h) / 2),
+    width: Math.round(w),
+    height: Math.round(h)
+  };
+}
+
 function convertNodeTree(
   node: FigmaNode,
   originX: number,
@@ -385,7 +426,7 @@ function convertNodeTree(
   if (node.visible === false || counter.count >= MAX_API_NODES) return null;
   counter.count += 1;
 
-  const box = node.absoluteBoundingBox || { x: originX, y: originY, width: 100, height: 40 };
+  const box = rotationAwareBox(node.absoluteBoundingBox || { x: originX, y: originY, width: 100, height: 40 }, node);
   const fills = convertFills(node.fills);
   const strokes = convertStrokes(node);
   const effects = convertEffects(node.effects);

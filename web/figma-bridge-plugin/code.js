@@ -58,6 +58,36 @@ function bytesToUtf8(bytes) {
   return out;
 }
 
+/**
+ * The variable bound to a single Figma property, named.
+ *
+ * `boundVariables` is keyed by the property the designer bound, so `fills` arrives as an array (one entry per
+ * paint) while `itemSpacing`, `paddingLeft`, `cornerRadius` and `fontSize` arrive as one `{ type, id }`. Figma
+ * binds a *unified* corner radius as `cornerRadius` and an edited one as four separate keys, so both shapes are
+ * asked about. Returns `--name`, or null when the value is a literal — which is the answer a developer needs,
+ * because `gap: var(--space-md, 16px)` is only honest if the file really named it.
+ */
+function boundToken(node, keys, varMap) {
+  if (!node || !node.boundVariables || !varMap) return null;
+  var names = [];
+  for (var i = 0; i < keys.length; i++) {
+    var bv = node.boundVariables[keys[i]];
+    if (!bv) {
+      names.push(null);
+      continue;
+    }
+    var id = Array.isArray(bv) ? (bv[0] && bv[0].id) : bv.id;
+    var hit = id ? varMap.get(id) : null;
+    names.push(hit ? '--' + hit.tokenName : null);
+  }
+  var first = names[0];
+  if (!first) return null;
+  // More than one key means "only name it when the whole group agrees" — four corners bound to four different
+  // variables are not one radius token, and printing the first one would be a lie.
+  for (var j = 1; j < names.length; j++) if (names[j] !== first) return null;
+  return first;
+}
+
 function slugToken(name) {
   return String(name || 'token')
     .trim()
@@ -149,6 +179,13 @@ function extractStrokes(node, varMap) {
       entry.left = round(node.strokeLeftWeight);
     }
     if (bv) entry.token = '--' + bv.tokenName;
+    // A dashed border is a decision, not a decoration: `strokeBorderStyle()` turns this array into
+    // `border-dashed` / `border-style: dashed` in four targets, and the REST importer has mapped
+    // `strokeDashes` since the beginning. The plugin reads `dashPattern` off the NODE (Figma applies one
+    // pattern per node, not per paint), so until now a pasted deck printed every dashed rule as solid.
+    if (entry.dash === undefined && Array.isArray(node.dashPattern) && node.dashPattern.some(function (v) { return v > 0; })) {
+      entry.dash = node.dashPattern.map(function (v) { return round(v); });
+    }
     out.push(entry);
   }
   return out.length ? out : undefined;
@@ -185,6 +222,12 @@ function extractEffects(node) {
   return out.length ? out : undefined;
 }
 
+function extractRadiusToken(node, varMap) {
+  var unified = boundToken(node, ['cornerRadius'], varMap);
+  if (unified) return unified;
+  return boundToken(node, ['topLeftRadius', 'topRightRadius', 'bottomRightRadius', 'bottomLeftRadius'], varMap);
+}
+
 function extractRadius(node) {
   if (typeof node.cornerRadius === 'number' && node.cornerRadius > 0) return round(node.cornerRadius);
   if (typeof node.topLeftRadius === 'number') {
@@ -199,7 +242,24 @@ function extractRadius(node) {
   return undefined;
 }
 
-function extractAutoLayout(node) {
+/**
+ * A rotated node's `absoluteBoundingBox` is the box around the *turn*, not the shape: a 100×20 rule at 45°
+ * reports roughly 85×85. Send that as the layer's width and height and the receiver — which rotates around the
+ * centre, exactly the way CSS and `livePreview` do — draws an 85×85 square, then turns it, and lands a shape
+ * larger than the design and off it. The node's own width/height are unaffected by rotation and the bounding
+ * box's centre is where the turn happens, so size from the node and position from the centre is the pair that
+ * survives the round trip. `figmaApi.ts` mirrors this function; both are pinned by the same test.
+ */
+function rotationAwareBox(box, node) {
+  if (!box || !node) return box;
+  var deg = Math.abs(node.rotation || 0);
+  var w = node.width || 0;
+  var h = node.height || 0;
+  if (deg <= 0.1 || !(w > 0) || !(h > 0)) return box;
+  return { x: box.x + (box.width - w) / 2, y: box.y + (box.height - h) / 2, width: w, height: h };
+}
+
+function extractAutoLayout(node, varMap) {
   if (!node.layoutMode || node.layoutMode === 'NONE') return undefined;
   var alignMap = { MIN: 'START', CENTER: 'CENTER', MAX: 'END', SPACE_BETWEEN: 'SPACE_BETWEEN' };
   return {
@@ -216,7 +276,11 @@ function extractAutoLayout(node) {
     // deck takes — never asked Figma for `layoutWrap`. So a pasted gallery lost its wrap and the generated CSS
     // overflowed. `counterAxisSpacing` is the gap *between rows*, a second number Figma added later.
     wrap: node.layoutWrap === 'WRAP' ? true : undefined,
-    rowGap: node.counterAxisSpacing > 0 ? round(node.counterAxisSpacing) : undefined
+    rowGap: node.counterAxisSpacing > 0 ? round(node.counterAxisSpacing) : undefined,
+    // Spacing is the half of the token story that was demo-only: `gapToken` and `paddingToken` are read by the
+    // agent prompt and `radiusToken` by the CSS emitter, and nothing in any import path ever set them.
+    gapToken: boundToken(node, ['itemSpacing'], varMap) || undefined,
+    paddingToken: boundToken(node, ['paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft'], varMap) || undefined
   };
 }
 
@@ -232,7 +296,7 @@ function parseFontWeight(styleName) {
   return 400;
 }
 
-function extractTypography(node) {
+function extractTypography(node, varMap) {
   if (node.type !== 'TEXT') return undefined;
   var chars = typeof node.characters === 'string' ? node.characters : '';
   var sampleIdx = 0;
@@ -330,7 +394,10 @@ function extractTypography(node) {
         ? 'CENTER'
         : node.textAlignHorizontal === 'RIGHT'
           ? 'RIGHT'
-          : 'LEFT'
+          : 'LEFT',
+    // The size is what a text-style variable is bound to in `boundVariables`; naming the style is what lets
+    // codegen and the agent prompt say `type/heading-sm` instead of a bare 24.
+    token: boundToken(node, ['fontSize'], varMap) || undefined
   };
 }
 
@@ -518,7 +585,7 @@ async function extractLayerTree(node, rootOrigin, state, varMap, skipSvgExport) 
     renderBox &&
     renderBox.width > 0 &&
     renderBox.height > 0;
-  var box = useRenderBounds ? renderBox : rawBox;
+  var box = rotationAwareBox(useRenderBounds ? renderBox : rawBox, node);
 
   var fills = extractFills(node, varMap);
   if (fills) {
@@ -595,13 +662,21 @@ async function extractLayerTree(node, rootOrigin, state, varMap, skipSvgExport) 
     width: Math.max(1, round(box.width)),
     height: Math.max(1, round(box.height)),
     opacity: typeof node.opacity === 'number' && node.opacity < 0.99 ? round(node.opacity) : undefined,
+    // Figma gives x/y/width/height as the bounding box and keeps the turn separately, which is exactly the pair
+    // the receiver already knows how to draw: `layerToCssMap`, the Tailwind emitter, React Native, the HTML
+    // string path and ArtboardVectorView all apply `rotate(layer.rotation)`, and the REST importer has mapped
+    // `node.rotation` since the beginning. The plugin never did — so the same file inspected by API looked
+    // rotated and pasted from Figma looked straight, and four codegen targets emitted nothing to rotate.
+    rotation: Math.abs(node.rotation || 0) > 0.1 ? round(node.rotation) : undefined,
+    // The size above is the shape, not the shadow it casts when turned — see rotationAwareBox().
     radius: extractRadius(node),
+    radiusToken: extractRadiusToken(node, varMap) || undefined,
     clipsContent: Boolean(node.clipsContent),
     fills: fills,
     strokes: extractStrokes(node, varMap),
     effects: extractEffects(node),
-    autoLayout: extractAutoLayout(node),
-    typography: extractTypography(node),
+    autoLayout: extractAutoLayout(node, varMap),
+    typography: extractTypography(node, varMap),
     text: node.type === 'TEXT' ? String(node.characters || '') : undefined,
     svg: svg
   };
@@ -952,7 +1027,7 @@ figma.ui.onmessage = async function (msg) {
           status: 'ready',
           updatedAt: nowIso,
           source: 'figma-plugin',
-          pluginVersion: '2.4.8',
+          pluginVersion: '2.4.9',
           canvasX: round(rootBox.x),
           canvasY: round(rootBox.y),
           width: Math.max(1, round(rootBox.width)),

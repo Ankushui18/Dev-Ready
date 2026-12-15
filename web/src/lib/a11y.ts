@@ -143,9 +143,13 @@ export function runA11yAudit(root: InspectLayer, artboardBg = '#FFFFFF'): A11yFi
     }
 
     // 2. Touch target size check on interactive elements (buttons, inputs, controls)
+    // The name is the only signal a pasted deck carries, and an instance is named `Instance 42` — the thing it
+    // is an instance OF is the useful name, and Figma puts it in `componentName`. Without it every button that
+    // came from a component library passes the 44px rule silently, which is the exact population that has
+    // shipped a 24px tap target.
+    const INTERACTIVE_HINT = /\b(btn|button|cta|input|toggle|switch|tab|close|icon-btn|iconbutton|link|chip|field|checkbox|radio|select|dropdown|search|fab|menu)\b/i;
     const looksInteractive =
-      node.interactive ||
-      /\b(btn|button|cta|input|toggle|switch|tab|close|icon-btn|link|chip)\b/i.test(node.name);
+      node.interactive || INTERACTIVE_HINT.test(node.name) || INTERACTIVE_HINT.test(node.componentName || '');
     if (looksInteractive && node.id !== root.id) {
       if (node.width < 44 || node.height < 44) {
         findings.push({
