@@ -6114,6 +6114,153 @@ try {
     }
   );
 
+  await runTest(
+    'A review finding can be answered once, and the answer is what ships to the developer',
+    async () => {
+      const reviewMod = await loadBuilt('lib/review.js');
+      const transferMod = await loadBuilt('lib/transfer.js');
+      const assetMod = await loadBuilt('lib/assetExport.js');
+      const { buildHandoffReview, reviewMarkdown, reviewJson, withReviewAck, withoutReviewAck } = reviewMod;
+      const deck = demoMod.DEMO_SCREENS[0];
+      const plain = buildHandoffReview(deck);
+      const spacing = plain.items.find(i => i.id === 'review-spacing');
+      const colour = plain.items.find(i => i.id === 'review-colour-unbound');
+      const a11yRow = plain.items.find(i => i.id === 'review-a11y');
+      assert.ok(spacing && colour && a11yRow, 'the demo deck still produces all three rows');
+
+      // --- 1. a11y is not a preference, so it is not answerable
+      assert.equal(a11yRow.ackKey, undefined, 'no contrast failure gets an Ignore affordance');
+      const forged = withReviewAck([], `review-a11y:${'0'.repeat(6)}:1`, 'brand colour');
+      const forgedReview = buildHandoffReview({ ...deck, reviewAcks: forged });
+      const a11yAgain = forgedReview.items.find(i => i.id === 'review-a11y');
+      assert.equal(a11yAgain.level, 'fix', 'a hand-written key cannot demote a WCAG failure');
+      assert.equal(a11yAgain.ack, undefined, 'and it is not marked accepted either');
+      assert.ok(
+        forgedReview.items.some(i => i.id === 'review-ack-stale'),
+        'the bogus ack is surfaced as unanswered rather than silently kept'
+      );
+
+      // --- 2. identity: stable across calls, and tied to the measured values
+      assert.equal(
+        buildHandoffReview(deck).items.find(i => i.id === 'review-spacing').ackKey,
+        spacing.ackKey,
+        'the same deck hashes to the same key twice — no Date.now, no iteration order'
+      );
+      assert.notEqual(
+        spacing.ackKey,
+        buildHandoffReview({ ...deck, reviewAcks: [] }).items.find(i => i.id === 'review-colour-unbound').ackKey,
+        'two findings do not share a key'
+      );
+
+      const acks = withReviewAck(withReviewAck([], spacing.ackKey, 'Brand hairline grid, measured off the logo'), colour.ackKey, 'grey scale lives in the system repo');
+      const ackedDeck = { ...deck, reviewAcks: acks };
+      const acked = buildHandoffReview(ackedDeck);
+      assert.equal(acked.counts.accepted, 2, 'both answers landed');
+      assert.equal(acked.counts.fix + acked.counts.note + acked.counts.ok + acked.counts.accepted, acked.items.length, 'counts still add up with acks in play');
+      assert.ok(acked.counts.fix + acked.counts.note < plain.counts.fix + plain.counts.note, 'answering a finding removes it from what is left to do');
+      assert.ok(acked.verdict.includes('stated as intentional'), 'the verdict says so out loud');
+
+      // --- 3. the answer ships, in all three artefacts, verbatim
+      const md = reviewMarkdown(acked).join('\n');
+      assert.ok(md.includes('- [ACCEPTED] **') && md.includes('Brand hairline grid, measured off the logo'), 'markdown carries the reason');
+      assert.equal(
+        (md.match(/^- \[ACCEPTED\]/gm) || []).length,
+        2,
+        'each accepted row prints exactly once'
+      );
+      const prompt = aiMod.buildAiPrompt(ackedDeck, ackedDeck.root, 'px', 'react-tailwind-ts', 'screen', false);
+      assert.ok(prompt.includes('do not normalise it and do not report it again'), 'the agent is told not to re-raise it');
+      const json = JSON.parse(aiMod.buildMcpJson(ackedDeck, ackedDeck.root, 'px', 'screen'));
+      assert.equal(json.review.counts.accepted, 2);
+      assert.ok(json.review.items.every(i => !i.accepted || (i.accepted.reason && i.ackKey)), 'a JSON ack is never a bare mute');
+      const handoff = assetMod.buildHandoffMarkdown(ackedDeck, 'px', 'react-tailwind-ts', ackedDeck.assets || [], false);
+      assert.ok(handoff.includes('grey scale lives in the system repo'), 'HANDOFF.md explains the exception');
+
+      // --- 4. a reason cannot forge a row or smuggle markup into the file
+      const evil = buildHandoffReview({ ...deck, reviewAcks: withReviewAck([], spacing.ackKey, 'x\n- [FIX] **injected**\n<img src=y>') });
+      const evilMd = reviewMarkdown(evil).join('\n');
+      // The invariant is structural, not editorial: a reason is the designer's own words — the app already lets
+      // `notes` and annotations into this same file verbatim — but it must never become *line structure*, because
+      // a forged bullet is how "everything accepted" gets read as "everything fixed".
+      const bullets = (evilMd.match(/^- /gm) || []).length;
+      assert.ok(bullets <= 4, `a typed reason cannot invent rows: ${bullets} bullets from a review with ${evil.items.length} items`);
+      assert.ok(
+        evilMd.split('\n').every(l => !l || /^[#-]|^[A-Z]/.test(l)),
+        'no line of the artefact starts with markup or with text the review did not write'
+      );
+      assert.ok(evilMd.includes('injected'), 'the words are still there — they are just not a row');
+
+      // --- 5. an answer is bound to the values, not to the row id
+      const moved = JSON.parse(JSON.stringify(deck.root));
+      moved.children.push({
+        id: 'ack-probe-new',
+        name: 'Late Offender',
+        type: 'FRAME',
+        x: 0,
+        y: 0,
+        width: 120,
+        height: 24,
+        autoLayout: { mode: 'HORIZONTAL', gap: 7, paddingTop: 7, paddingRight: 7, paddingBottom: 7, paddingLeft: 7 },
+        children: []
+      });
+      const stale = buildHandoffReview({ ...deck, root: moved, reviewAcks: [withReviewAck([], spacing.ackKey, 'Brand hairline grid')[0]] });
+      assert.equal(stale.counts.accepted, 0, 'the design moved under the exception, so the finding came back');
+      assert.equal(stale.staleAcks.length, 1, 'and the stale answer is counted, not quietly dropped');
+      assert.ok(
+        stale.items.some(i => i.id === 'review-ack-stale'),
+        'the artefact says the accepted reason was written for different values'
+      );
+      assert.ok(reviewMarkdown(stale).join('\n').includes('no longer match'), 'in words a developer reads');
+
+      // --- 6. clearing an answer works, and an empty answer is a clear
+      const cleared = buildHandoffReview({ ...deck, reviewAcks: withoutReviewAck(acks, spacing.ackKey) });
+      assert.equal(cleared.counts.accepted, 1, 'one answer left');
+      assert.equal(withReviewAck(acks, spacing.ackKey, '   ').length, 1, 'a blank reason is a removal, not a mute');
+      assert.equal(withReviewAck([], spacing.ackKey, 'a'.repeat(900))[0].reason.length, 240, 'and a reason is capped, because it prints inline');
+
+      // --- 7. it survives the wire, which is the whole point of storing it on the bundle
+      const lean = transferMod.leanShareBundle(ackedDeck);
+      const round = transferMod.validateBundle(JSON.parse(JSON.stringify(lean)));
+      assert.deepEqual(round.reviewAcks.map(a => a.key), ackedDeck.reviewAcks.map(a => a.key), 'the keys travel');
+      assert.equal(
+        round.reviewAcks.map(a => a.reason).join('|'),
+        ackedDeck.reviewAcks.map(a => a.reason).join('|'),
+        'and so do the reasons, unchanged'
+      );
+      assert.equal(buildHandoffReview(round).counts.accepted, 2, 'a link opened elsewhere prints the same exceptions');
+      for (const junk of ['nope', {}, [null], [{ key: 'x' }], [{ key: spacing.ackKey }], [{ key: spacing.ackKey, reason: '   ' }], [{ key: 'review-spacing:..:..', reason: 'shape attack' }]]) {
+        const v = transferMod.validateBundle({ ...deck, reviewAcks: junk });
+        assert.ok(v.reviewAcks === undefined || v.reviewAcks.every(a => /^review-[a-z0-9-]+:[a-z0-9]+:[a-z0-9]+$/i.test(a.key) && a.reason), `junk survived sanitising: ${JSON.stringify(junk)}`);
+        assert.doesNotThrow(() => reviewMarkdown(buildHandoffReview(v)).join('\n'), 'and the review still prints');
+      }
+      const flood = Array.from({ length: 400 }, (_, n) => ({ key: `review-spacing:flood${n}:1`, reason: `reason ${n}` }));
+      assert.ok(transferMod.validateBundle({ ...deck, reviewAcks: flood }).reviewAcks.length <= 200, 'an ack list is capped');
+
+      // --- 8. the dialog and the app are wired to each other
+      const shareSrc = fs.readFileSync(path.join(WEB_DIR, 'src/components/ShareModal.tsx'), 'utf8');
+      assert.ok(/onReviewAcksChange/.test(shareSrc) && /withReviewAck\(bundle\.reviewAcks/.test(shareSrc), 'the gate can record an answer');
+      assert.ok(/withoutReviewAck\(bundle\.reviewAcks/.test(shareSrc), 'and take it back');
+      assert.ok(/item\.ackKey && onReviewAcksChange/.test(shareSrc), 'the affordance is gated on the row being answerable');
+      const appSrc = fs.readFileSync(path.join(WEB_DIR, 'src/App.tsx'), 'utf8');
+      assert.ok(/handleReviewAcksChange/.test(appSrc) && /onReviewAcksChange={handleReviewAcksChange}/.test(appSrc), 'App saves it like the checklist');
+      assert.ok(/reviewAcks/.test(fs.readFileSync(path.join(WEB_DIR, 'src/types.ts'), 'utf8')), 'declared on the bundle');
+      const css = fs.readFileSync(path.join(WEB_DIR, 'src/styles.css'), 'utf8');
+      assert.ok(/\.rg-row\.rg-ack/.test(css) && /\.rg-ack-form/.test(css), 'and styled');
+
+      // --- 9. the clipboard code did not pay for any of this
+      const plainCode = (await transferMod.encodeClipboardBundle(deck)).length;
+      const ackedCode = (await transferMod.encodeClipboardBundle(ackedDeck)).length;
+      assert.ok(
+        ackedCode - plainCode < 1200 && ackedCode / plainCode < 1.06,
+        `two acks cost ${ackedCode - plainCode} chars in a ${plainCode.toLocaleString('en-US')}-char code`
+      );
+      assert.ok(
+        plainCode < 40_000,
+        'and the 75× figure the handoff docs quote is still measured on a payload this size'
+      );
+    }
+  );
+
   // Computed AFTER every suite has run: hoisting this above a runTest call hides that suite's failures
   // from the summary and from the exit code, which is how a green CI once shipped a red assertion.
   const failed = results.filter(r => !r.ok);

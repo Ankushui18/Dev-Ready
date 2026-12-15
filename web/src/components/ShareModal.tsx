@@ -18,7 +18,7 @@ import {
   Users,
   X
 } from 'lucide-react';
-import type { DevReadyBundle } from '../types';
+import type { DevReadyBundle, ReviewAck } from '../types';
 import {
   createEncryptedShareLink,
   encodeClipboardBundle,
@@ -29,7 +29,7 @@ import {
   type SavedShareLink,
   type ShareLinkAuditSummary
 } from '../lib/transfer';
-import { buildHandoffReview, reviewMarkdown } from '../lib/review';
+import { buildHandoffReview, reviewMarkdown, withReviewAck, withoutReviewAck } from '../lib/review';
 import { buildStandaloneHtml } from '../lib/codegen';
 import { buildDevStarterPackZip, triggerBlobDownload } from '../lib/assetExport';
 import { fmtMod } from '../lib/platform';
@@ -44,9 +44,20 @@ interface ShareModalProps {
    * live row several people can keep editing. Users pick wrong here constantly, so both are offered side by side.
    */
   onOpenTeamWorkspace?: () => void;
+  /**
+   * Recording an exception. Optional because the dialog is also mounted from paths that cannot write (a read-only
+   * shared view), and a review that cannot save must still show its findings.
+   */
+  onReviewAcksChange?: (acks: ReviewAck[]) => void;
 }
 
-export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotify, onOpenTeamWorkspace }) => {
+export const ShareModal: React.FC<ShareModalProps> = ({
+  bundle,
+  onClose,
+  onNotify,
+  onOpenTeamWorkspace,
+  onReviewAcksChange
+}) => {
   const modalRef = useRef<HTMLDivElement>(null);
   useFocusTrap(modalRef, onClose);
   const [shareUrl, setShareUrl] = useState<string | null>(null);
@@ -98,6 +109,10 @@ export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotif
    * on every keystroke of the name field.
    */
   const review = useMemo(() => buildHandoffReview(bundle), [bundle]);
+  // Which row's reason is being written, and the draft. Kept in the dialog rather than in a prompt() because a
+  // reason typed into a browser chrome dialog is a reason nobody writes.
+  const [ackFor, setAckFor] = useState<string | null>(null);
+  const [ackDraft, setAckDraft] = useState('');
 
   const copyText = async (text: string): Promise<boolean> => {
     try {
@@ -315,15 +330,81 @@ export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotif
               </button>
             </div>
             <p className="rg-verdict">{review.verdict}</p>
-            {review.items.some(item => item.level !== 'ok') ? (
+            {review.items.some(item => item.level !== 'ok' || item.ack) ? (
               <ul className="rg-list">
                 {review.items
-                  .filter(item => item.level !== 'ok')
+                  .filter(item => item.level !== 'ok' || item.ack)
                   .slice(0, 4)
                   .map(item => (
-                    <li key={item.id} className={`rg-row rg-${item.level}`}>
-                      <span className="rg-chip mono">{item.level}</span>
+                    <li key={item.id} className={`rg-row ${item.ack ? 'rg-ack' : `rg-${item.level}`}`}>
+                      <span className="rg-chip mono">{item.ack ? 'ok' : item.level}</span>
                       <span className="rg-label">{item.label}</span>
+                      {/*
+                       * `ackKey` is present only on rows the review allows to be answered. A contrast failure has
+                       * no Ignore button, on purpose: WCAG is not a style preference, and a gate that can be
+                       * muted on the two findings that hurt people is not a gate.
+                       */}
+                      {item.ack ? (
+                        <span className="rg-ack-note" title={item.ack.reason}>
+                          &ldquo;{item.ack.reason}&rdquo;
+                          {onReviewAcksChange ? (
+                            <button
+                              type="button"
+                              className="rg-ack-undo"
+                              onClick={() => {
+                                onReviewAcksChange(withoutReviewAck(bundle.reviewAcks, item.ackKey || ''));
+                                onNotify('Exception cleared — the finding is back');
+                              }}
+                            >
+                              undo
+                            </button>
+                          ) : null}
+                        </span>
+                      ) : item.ackKey && onReviewAcksChange ? (
+                        <button
+                          type="button"
+                          className="rg-ack-open"
+                          onClick={() => {
+                            setAckFor(item.ackKey || null);
+                            setAckDraft('');
+                          }}
+                        >
+                          intentional?
+                        </button>
+                      ) : null}
+                      {ackFor && item.ackKey === ackFor ? (
+                        <span className="rg-ack-form">
+                          <input
+                            className="fig-input rg-ack-input"
+                            autoFocus
+                            value={ackDraft}
+                            maxLength={240}
+                            placeholder="Why is this on purpose? It goes into HANDOFF.md."
+                            onChange={e => setAckDraft(e.target.value)}
+                            onKeyDown={e => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                const next = withReviewAck(bundle.reviewAcks, ackFor, ackDraft);
+                                onReviewAcksChange?.(next);
+                                setAckFor(null);
+                                onNotify(ackDraft.trim() ? 'Recorded as intentional' : 'Nothing recorded — a reason is required');
+                              }
+                              if (e.key === 'Escape') setAckFor(null);
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="fig-btn-ghost"
+                            onClick={() => {
+                              onReviewAcksChange?.(withReviewAck(bundle.reviewAcks, ackFor, ackDraft));
+                              setAckFor(null);
+                              onNotify(ackDraft.trim() ? 'Recorded as intentional' : 'Nothing recorded — a reason is required');
+                            }}
+                          >
+                            Save
+                          </button>
+                        </span>
+                      ) : null}
                     </li>
                   ))}
               </ul>

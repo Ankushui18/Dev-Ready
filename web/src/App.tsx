@@ -19,6 +19,7 @@ import type {
   DevResource,
   InspectLayer,
   LayerAnnotation,
+  ReviewAck,
   ScreenStatus,
   UnitMode
 } from './types';
@@ -1415,6 +1416,17 @@ export const App: React.FC = () => {
     setScreens(prev => prev.map(s => (s.id === activeScreen.id ? updated : s)));
   };
 
+  /**
+   * Accepted review exceptions, saved the way the dev checklist is: onto the screen, into IndexedDB, and back
+   * through state so the share dialog re-derives the review with the exception in place. The artefact is the
+   * product here — an ack that only lived in this dialog would still print the complaint on the next export.
+   */
+  const handleReviewAcksChange = async (reviewAcks: ReviewAck[]) => {
+    const updated: DevReadyBundle = { ...activeScreen, reviewAcks, updatedAt: new Date().toISOString() };
+    await saveScreen(updated);
+    setScreens(prev => prev.map(s => (s.id === activeScreen.id ? updated : s)));
+  };
+
   const handleAnnotationsChange = async (annotations: LayerAnnotation[]) => {
     const updated: DevReadyBundle = { ...activeScreen, annotations, updatedAt: new Date().toISOString() };
     await saveScreen(updated);
@@ -1942,6 +1954,7 @@ export const App: React.FC = () => {
             onClose={() => setShowShare(false)}
             onNotify={notify}
             onOpenTeamWorkspace={() => setShowTeamWorkspace(true)}
+            onReviewAcksChange={handleReviewAcksChange}
           />
         )}
         {showTeamWorkspace && (

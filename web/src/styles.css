@@ -9833,3 +9833,52 @@ button:focus-visible,
   background: rgba(245, 158, 11, 0.16);
   color: var(--amber);
 }
+
+/* Accepted review exceptions. An acked row is deliberately *not* green: it is a decision on the record, and the
+ * reason is the useful part, so the row keeps its width for the sentence rather than for a tick. */
+.rg-row.rg-ack {
+  color: var(--text-3);
+}
+.rg-row.rg-ack .rg-chip {
+  background: var(--dev-green-soft);
+  color: var(--dev-green);
+}
+.rg-row.rg-ack .rg-label {
+  text-decoration: line-through;
+  text-decoration-color: rgba(255, 255, 255, 0.28);
+}
+.rg-ack-open,
+.rg-ack-undo {
+  flex: none;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--text-3);
+  font-size: 9.5px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.rg-ack-open:hover,
+.rg-ack-undo:hover {
+  color: var(--text-1);
+}
+.rg-ack-note {
+  flex: 1 1 100%;
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 10px;
+  line-height: 1.4;
+  color: var(--text-3);
+}
+.rg-ack-form {
+  flex: 1 1 100%;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 3px;
+}
+.rg-ack-input {
+  flex: 1;
+  font-size: 10.5px;
+}

@@ -31,6 +31,9 @@ const SAFE_LOCAL_REF_RE = /^#[A-Za-z0-9_-]+$/;
 const UNSAFE_URL_VAL_RE = /url\(\s*["']?(?!#)/i;
 const UNSAFE_SCHEME_RE = /(?:javascript|vbscript|data):/i;
 
+/** An ack is a sentence, not a document; 200 of them is already a review nobody read. */
+const MAX_REVIEW_ACKS = 200;
+
 function sanitizeSvgRegexFallback(svg: string): string {
   return svg
     .replace(/<(script|foreignObject|iframe|object|embed|style|set|animate|animateTransform|animateMotion|handler|a|image)[\s\S]*?<\/\1>/gi, '')
@@ -430,6 +433,10 @@ export function validateBundle(raw: unknown): DevReadyBundle {
       : [],
     notes: typeof obj.notes === 'string' ? obj.notes : undefined,
     checklist: Array.isArray(obj.checklist) ? (obj.checklist as DevReadyBundle['checklist']) : undefined,
+    // Accepted review findings travel, because the artefact is what carries them: a link opened on a stranger's
+    // laptop has to print "accepted as intentional: <reason>" and not the complaint that was already answered.
+    // Sanitised like every other string that arrives from a paste — the reason lands in a markdown file.
+    reviewAcks: sanitizeReviewAcks(obj.reviewAcks),
     annotations: Array.isArray(obj.annotations) ? (obj.annotations as DevReadyBundle['annotations']) : undefined,
     devResources: Array.isArray(obj.devResources)
       ? (obj.devResources as DevReadyBundle['devResources'])!.filter(
@@ -442,6 +449,31 @@ export function validateBundle(raw: unknown): DevReadyBundle {
       ? (obj.measurements as DevReadyBundle['measurements'])
       : undefined
   };
+}
+
+/**
+ * `reviewAcks` were the field this function had no opinion about, which is how a paste gets to decide what the
+ * app writes into `HANDOFF.md`: an ack list of 40,000 entries, or a reason string holding markup, or a key that
+ * is not a review key. Same caps on both ends of the wire — see `withReviewAck` in `lib/review.ts`, which
+ * produces what this accepts.
+ */
+function sanitizeReviewAcks(raw: unknown): DevReadyBundle['reviewAcks'] {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const out: NonNullable<DevReadyBundle['reviewAcks']> = [];
+  for (const item of raw.slice(0, MAX_REVIEW_ACKS)) {
+    if (!item || typeof item !== 'object') continue;
+    const a = item as Record<string, unknown>;
+    const key = typeof a.key === 'string' ? a.key.slice(0, 160) : '';
+    // A key is `review-<name>:<hash>`: shape-checked rather than matched against a list, so a review row can be
+    // renamed here without orphaning every ack ever pasted.
+    if (!/^review-[a-z0-9-]+:[a-z0-9]+:[a-z0-9]+$/i.test(key) || seen.has(key)) continue;
+    const reason = typeof a.reason === 'string' ? a.reason.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240) : '';
+    if (!reason) continue;
+    seen.add(key);
+    out.push({ key, reason, at: typeof a.at === 'string' ? a.at.slice(0, 40) : undefined });
+  }
+  return out.length ? out : undefined;
 }
 
 /** Validate either a single DevReadyBundle or a multi-artboard devready-pack payload */

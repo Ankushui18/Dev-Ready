@@ -13,10 +13,18 @@
  * So the review answers the one question neither of them asks: how much of this design is *named*, and which
  * values are outside the scale the file itself uses.
  *
+ * A finding can be **answered** — `bundle.reviewAcks`, recorded from the share dialog with a reason. Two rules
+ * make that safe rather than a mute button. An ack is keyed on the finding's id *hashed with the values it
+ * measured* (`ackKeyFor`, FNV-1a: stable across reloads, machines and pastes, which rules out `Date.now`, a
+ * label hash, and object order), so a design that changes under an accepted exception brings the finding back on
+ * its own and the artefact says the reason no longer matches. And an answered row is never hidden: it prints as
+ * `[ACCEPTED] … decided as intentional: "<reason>"`, because the developer still has to know the 9px was decided.
+ * Contrast and tap-target findings get no key at all — accessibility is not a style preference.
+ *
  * Like `preflight.ts`, it has to be total: the share dialog calls it on whatever is in the workspace, and a
  * review that throws is a share button that does nothing. A malformed deck gets an empty review, never a crash.
  */
-import type { DevReadyBundle } from '../types';
+import type { DevReadyBundle, ReviewAck } from '../types';
 import { runA11yAudit } from './a11y';
 import { runDesignLint } from './lint';
 import { runPreflight } from './preflight';
@@ -35,6 +43,15 @@ export interface ReviewItem {
   detail: string;
   /** What the receiving agent should do with it — an agent cannot edit the Figma file, so this is not `detail`. */
   agent?: string;
+  /**
+   * What the finding was measured from, before hashing (`gap 3px, gap 9px`). Kept on the item because a designer
+   * being asked "why is this intentional?" deserves to see the number they are answering for.
+   */
+  stamp?: string;
+  /** The identity an ack is recorded against: `id` + a hash of `stamp`. Empty for rows that cannot be ignored. */
+  ackKey?: string;
+  /** Set when the deck carries an ack for `ackKey`. The row does not disappear — it becomes a stated exception. */
+  ack?: ReviewAck;
 }
 
 export interface ReviewStats {
@@ -57,10 +74,16 @@ export interface ReviewStats {
 export interface HandoffReview {
   verdict: string;
   items: ReviewItem[];
-  counts: { fix: number; note: number; ok: number };
+  counts: { fix: number; note: number; ok: number; accepted: number };
   stats: ReviewStats;
-  /** Nothing to report: the artefact prints one line instead of a section. */
+  /** Nothing left to fix: every remaining finding is either a pass or a stated exception. */
   clean: boolean;
+  /**
+   * Acks the deck carries that no longer match anything measured — because the value changed, or because the
+   * finding was fixed and the note was left behind. Printed as one row, never as a list: it is a prompt to
+   * re-read the review, not a finding in itself.
+   */
+  staleAcks: ReviewAck[];
 }
 
 const EMPTY_STATS: ReviewStats = {
@@ -97,6 +120,42 @@ function andList(parts: string[]): string {
 /** How many hexes are worth naming before the line stops being readable. */
 const HEX_PREVIEW = 4;
 
+/**
+ * FNV-1a, in base36. An ack outlives a session, so its identity has to be stable across reloads and machines —
+ * which rules out `Math.random`, `Date.now`, object iteration order of a parsed paste, and a JSON string of the
+ * whole item (a reworded label would orphan every ack in every saved deck). A hash of the *measured values* is
+ * the only thing that is both stable and meaningful.
+ */
+function fingerprint(parts: string[]): string {
+  const text = parts.filter(Boolean).sort().join('|');
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return text ? `${h.toString(36)}:${text.length.toString(36)}` : '';
+}
+
+/** The key an ack is stored under. Empty string means "this row cannot be ignored". */
+function ackKeyFor(id: string, stamp: string): string {
+  const fp = fingerprint(stamp.split(',').map(x => x.trim()));
+  return fp ? `${id}:${fp}` : '';
+}
+
+/**
+ * A designer's answer, normalised. The reason is the payload — an ack with no reason is the same finding
+ * silently muted, which is the failure mode this whole feature exists to avoid — so an empty one removes the ack.
+ */
+export function withReviewAck(acks: ReviewAck[] | undefined, key: string, reason: string): ReviewAck[] {
+  const text = (reason || '').replace(/\s+/g, ' ').trim().slice(0, 240);
+  const rest = (acks || []).filter(a => a.key !== key);
+  return text ? [...rest, { key, reason: text, at: new Date().toISOString() }] : rest;
+}
+
+export function withoutReviewAck(acks: ReviewAck[] | undefined, key: string): ReviewAck[] {
+  return (acks || []).filter(a => a.key !== key);
+}
+
 export function buildHandoffReview(bundle: DevReadyBundle, screens?: DevReadyBundle[]): HandoffReview {
   const items: ReviewItem[] = [];
   const stats: ReviewStats = { ...EMPTY_STATS };
@@ -105,7 +164,7 @@ export function buildHandoffReview(bundle: DevReadyBundle, screens?: DevReadyBun
   // still hand off when one of them does not.
   try {
     const root = bundle?.root;
-    if (!root) return finish(items, stats);
+    if (!root) return finish(items, stats, bundle?.reviewAcks);
 
     const counted = (node: { children?: unknown[] }, acc: { n: number }): void => {
       acc.n++;
@@ -151,6 +210,7 @@ export function buildHandoffReview(bundle: DevReadyBundle, screens?: DevReadyBun
         category: 'colour',
         label: `${unnamed.length} of ${guide.colors.length} palette colours are unnamed`,
         detail: `${preview}${unnamed.length > HEX_PREVIEW ? ` and ${unnamed.length - HEX_PREVIEW} more` : ''} are painted without a token.`,
+        stamp: unnamed.map(c => c.hex).join(', '),
         agent: 'Treat those hexes as literals — do not invent token names for them, and do not assume the file has a theme.'
       });
     }
@@ -179,6 +239,7 @@ export function buildHandoffReview(bundle: DevReadyBundle, screens?: DevReadyBun
         category: 'spacing',
         label: `${stats.offGridValues} spacing ${stats.offGridValues === 1 ? 'value is' : 'values are'} off the ${stats.gridBase}px scale this file uses`,
         detail: worst,
+        stamp: `${stats.gridBase}px: ${[...byValue.keys()].join(', ')}`,
         agent: 'The step was inferred from the deck, not from a rule book: keep the values as measured, and mention the odd ones rather than rounding them to a scale the file does not use.'
       });
     } else if (stats.layers > 0) {
@@ -199,6 +260,7 @@ export function buildHandoffReview(bundle: DevReadyBundle, screens?: DevReadyBun
         category: 'type',
         label: `${stats.typeStyles - stats.typeTokens} of ${stats.typeStyles} painted text styles are not in the guide`,
         detail: `${stats.typeStyles} distinct styles are painted; the file names ${stats.typeTokens}.`,
+        stamp: guide.typography.map(t => `${t.fontFamily} ${t.fontWeight} ${t.fontSize}/${t.lineHeight}`).join(', '),
         agent: 'Use the named styles where they exist; elsewhere copy the literal size, line height and tracking printed per layer.'
       });
     }
@@ -228,36 +290,80 @@ export function buildHandoffReview(bundle: DevReadyBundle, screens?: DevReadyBun
         category: 'colour',
         label: `${stats.unboundColourLayers} layers are painted in a colour no token names`,
         detail: 'Per-layer rows are in the Design Lint panel.',
+        // The layer names, not the count: rename a layer and the exception you accepted for it should not be
+        // silently inherited by whatever new layer happens to keep the total at 16.
+        stamp: lint.issues
+          .filter(i => i.category === 'token')
+          .map(i => `${i.layerName}:${i.layerId}`)
+          .join(', '),
         agent: 'Those colours are literals in the design too — emit them as literals rather than guessing a variable name.'
       });
     }
 
-    return finish(items, stats);
+    return finish(items, stats, bundle.reviewAcks);
   } catch {
-    return finish(items, stats);
+    return finish(items, stats, bundle?.reviewAcks);
   }
 }
 
-function finish(items: ReviewItem[], stats: ReviewStats): HandoffReview {
-  const rank: Record<ReviewLevel, number> = { fix: 0, note: 1, ok: 2 };
-  const ordered = [...items].sort((a, b) => rank[a.level] - rank[b.level] || a.id.localeCompare(b.id));
+function finish(items: ReviewItem[], stats: ReviewStats, acks?: ReviewAck[]): HandoffReview {
+  // Applying the acks is a *match*, not a filter: an ack only lands on a row whose measured values still hash to
+  // the same key. That is what makes the feature safe to keep on a deck for a week — the design moving under an
+  // accepted exception brings the finding back on its own.
+  const byKey = new Map<string, ReviewAck>();
+  for (const a of acks || []) {
+    if (a && typeof a.key === 'string' && typeof a.reason === 'string' && a.reason.trim()) byKey.set(a.key, a);
+  }
+  const matched = new Set<string>();
+  const stamped = items.map(item => {
+    const key = item.stamp ? ackKeyFor(item.id, item.stamp) : '';
+    const ack = key ? byKey.get(key) : undefined;
+    if (ack) matched.add(key);
+    return { ...item, ackKey: key || undefined, ack };
+  });
+  const staleAcks = [...byKey.values()].filter(a => !matched.has(a.key));
+
+  // fix, then note, then accepted, then the passes. An accepted row stays visible on purpose: the developer
+  // needs to know the 9px was decided, not that it was never found.
+  const rank = (i: ReviewItem): number => (i.ack ? 2 : i.level === 'fix' ? 0 : i.level === 'note' ? 1 : 3);
+  const ordered = [...stamped].sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id));
   const counts = {
-    fix: ordered.filter(i => i.level === 'fix').length,
-    note: ordered.filter(i => i.level === 'note').length,
-    ok: ordered.filter(i => i.level === 'ok').length
+    fix: ordered.filter(i => i.level === 'fix' && !i.ack).length,
+    note: ordered.filter(i => i.level === 'note' && !i.ack).length,
+    ok: ordered.filter(i => i.level === 'ok' && !i.ack).length,
+    accepted: ordered.filter(i => i.ack).length
   };
-  const clean = counts.fix === 0 && counts.note === 0;
+  let clean = counts.fix === 0 && counts.note === 0;
+  // A stale ack whose finding vanished is dead weight; one whose finding is still on the page is a lie in the
+  // artefact, and gets said out loud.
+  const stillPrinted = new Set(ordered.filter(i => !i.ack).map(i => i.id));
+  const staleChanged = staleAcks.filter(a => stillPrinted.has(a.key.split(':')[0]));
+  if (staleChanged.length) {
+    ordered.unshift({
+      id: 'review-ack-stale',
+      level: 'note',
+      category: 'structure',
+      label: `${staleChanged.length} accepted ${staleChanged.length === 1 ? 'exception no longer matches' : 'exceptions no longer match'} what this file measures`,
+      detail: 'The values changed under them. Read them again before sharing, or clear them.',
+      // Deliberately unstamped: the prompt to re-read an exception is not itself something you can accept.
+      ackKey: undefined,
+      ack: undefined,
+      agent: 'Treat these as unreviewed: the accepted reason was written for different values than the ones below.'
+    });
+    counts.note += 1;
+    clean = false;
+  }
+
   const verdict = ordered.length
     ? clean
       ? `Nothing off-system across ${list(stats.layers, 'layer')}.`
-      : `${counts.fix ? `${counts.fix} to fix, ` : ''}${counts.note} to note across ${list(
-          stats.layers,
-          'layer'
-        )} · spacing measured against the ${stats.gridBase}px scale this file uses · ${stats.namedColours}/${
-          stats.colours
-        } colours named`
+      : `${counts.fix ? `${counts.fix} to fix, ` : ''}${counts.note} to note${
+          counts.accepted ? `, ${counts.accepted} stated as intentional` : ''
+        } across ${list(stats.layers, 'layer')} · spacing measured against the ${stats.gridBase}px scale this file uses · ${
+          stats.namedColours
+        }/${stats.colours} colours named`
     : 'Nothing to review — no layers were found.';
-  return { verdict, items: ordered, counts, stats, clean };
+  return { verdict, items: ordered, counts, stats, clean, staleAcks };
 }
 
 /**
@@ -282,11 +388,20 @@ export function reviewMarkdown(review: HandoffReview): string[] {
     return lines;
   }
   for (const item of review.items) {
-    if (item.level === 'ok') continue;
+    if (item.level === 'ok' && !item.ack) continue;
+    if (item.ack) {
+      // The exception, in the designer's own words. This is the line that makes the artefact better than the
+      // finding it replaces: a developer reading it knows the value was decided, so they ship it instead of
+      // "helpfully" rounding it, and an agent reading it stops re-reporting it.
+      lines.push(
+        `- [ACCEPTED] **${item.label}** — decided as intentional: "${item.ack.reason}" Keep it exactly as measured; do not normalise it and do not report it again.`
+      );
+      continue;
+    }
     const said = item.detail ? `${/[.!?]$/.test(item.detail) ? item.detail : `${item.detail}.`} ` : '';
     lines.push(`- [${item.level.toUpperCase()}] **${item.label}** — ${said}${item.agent || ''}`);
   }
-  const passes = review.items.filter(i => i.level === 'ok');
+  const passes = review.items.filter(i => i.level === 'ok' && !i.ack);
   if (passes.length) lines.push(`- Checked and clean: ${passes.map(p => p.label.toLowerCase()).join('; ')}.`);
   return lines;
 }
@@ -297,7 +412,19 @@ export function reviewJson(review: HandoffReview) {
     verdict: review.verdict,
     clean: review.clean,
     counts: review.counts,
+    accepted: review.counts.accepted,
     stats: review.stats,
-    items: review.items.map(i => ({ id: i.id, level: i.level, category: i.category, label: i.label, detail: i.detail || undefined, agent: i.agent || undefined }))
+    items: review.items.map(i => ({
+      id: i.id,
+      level: i.level,
+      category: i.category,
+      label: i.label,
+      detail: i.detail || undefined,
+      agent: i.agent || undefined,
+      // An agent needs to know a row was decided, and needs the key to write a new ack back with.
+      ackKey: i.ackKey || undefined,
+      accepted: i.ack ? { reason: i.ack.reason, at: i.ack.at } : undefined
+    })),
+    staleAcks: review.staleAcks.length ? review.staleAcks.map(a => ({ key: a.key, reason: a.reason })) : undefined
   };
 }
