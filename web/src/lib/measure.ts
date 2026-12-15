@@ -57,9 +57,15 @@ export function toArtboardLocalRect(layer: InspectLayer, root?: InspectLayer | n
 }
 
 export function formatUnit(px: number, unit: UnitMode, baseFont = 16): string {
+  // Every codegen target and every redline label runs its numbers through here, and they arrive from
+  // `layer.width`, percentage maths and `?? 0` fallbacks. A missing length used to print `NaNpx` into the CSS
+  // somebody pastes into their app; a zero is the honest answer to "how wide is the thing nobody measured".
+  if (typeof px !== 'number' || !Number.isFinite(px)) return unit === 'rem' ? '0rem' : '0px';
   const rounded = Math.round(px * 100) / 100;
   if (unit === 'rem') {
-    const rem = Math.round((rounded / baseFont) * 1000) / 1000;
+    // A caller that passes 0 as the root font size is not asking for `Infinityrem`.
+    const base = Number.isFinite(baseFont) && baseFont > 0 ? baseFont : 16;
+    const rem = Math.round((rounded / base) * 1000) / 1000;
     return `${rem}rem`;
   }
   return `${Number.isInteger(rounded) ? rounded : rounded.toFixed(1)}px`;
@@ -340,6 +346,62 @@ export function computeGapOverlays(layer: InspectLayer): GapOverlay[] {
   const visible = layer.children.filter(c => c.visible !== false);
   if (visible.length < 2) return [];
 
+  // A wrapped stack is not one line. Figma lays its children into rows (or columns) and puts a space between
+  // those bands too, and the old code sorted every child by the main axis and measured consecutive pairs — so on
+  // a 2x2 grid it drew one gap out of four, spanned both rows with the band, and never reported the row spacing
+  // at all. `flex-wrap` in the generated code does not say what that spacing is either, so this overlay was the
+  // only place a developer could have read it.
+  if (al.wrap) {
+    const horizontal = al.direction === 'HORIZONTAL';
+    const main = (l: InspectLayer) => (horizontal ? l.x : l.y) || 0;
+    const cross = (l: InspectLayer) => (horizontal ? l.y : l.x) || 0;
+    const mainSize = (l: InspectLayer) => Math.max(0, (horizontal ? l.width : l.height) || 0);
+    const crossSize = (l: InspectLayer) => Math.max(0, (horizontal ? l.height : l.width) || 0);
+    // Cluster by overlapping cross-axis bands rather than by an equal offset: Figma centres the items inside a
+    // row, and then the children of one row no longer share a coordinate.
+    const bands: InspectLayer[][] = [];
+    let bandEnd = -Infinity;
+    for (const c of [...visible].sort((a, b) => cross(a) - cross(b))) {
+      const last = bands[bands.length - 1];
+      if (last && cross(c) <= bandEnd) last.push(c);
+      else bands.push([c]);
+      bandEnd = Math.max(bands[bands.length - 1] === last ? bandEnd : -Infinity, cross(c) + crossSize(c));
+    }
+    const wrapped: GapOverlay[] = [];
+    const round1 = (v: number) => Math.round(v * 10) / 10;
+    bands.forEach((band, bi) => {
+      const inBand = [...band].sort((a, b) => main(a) - main(b));
+      for (let i = 0; i < inBand.length - 1; i++) {
+        const cur = inBand[i];
+        const next = inBand[i + 1];
+        const start = main(cur) + mainSize(cur);
+        const dist = main(next) - start;
+        if (dist <= 0.5) continue;
+        const lo = Math.min(cross(cur), cross(next));
+        const hi = Math.max(cross(cur) + crossSize(cur), cross(next) + crossSize(next));
+        wrapped.push(
+          horizontal
+            ? { id: `gap-h-${bi}-${i}`, x: start, y: lo, width: dist, height: Math.max(8, hi - lo), value: round1(dist) }
+            : { id: `gap-v-${bi}-${i}`, x: lo, y: start, width: Math.max(8, hi - lo), height: dist, value: round1(dist) }
+        );
+      }
+      const below = bands[bi + 1];
+      if (!below) return;
+      const bandFinish = (g: InspectLayer[]) => Math.max(...g.map(c => cross(c) + crossSize(c)));
+      const dist = Math.min(...below.map(cross)) - bandFinish(band);
+      if (dist <= 0.5) return;
+      const all = [...band, ...below];
+      const spanLo = Math.min(...all.map(main));
+      const spanHi = Math.max(...all.map(c => main(c) + mainSize(c)));
+      wrapped.push(
+        horizontal
+          ? { id: `gap-row-${bi}`, x: spanLo, y: bandFinish(band), width: Math.max(8, spanHi - spanLo), height: dist, value: round1(dist) }
+          : { id: `gap-col-${bi}`, x: bandFinish(band), y: spanLo, width: dist, height: Math.max(8, spanHi - spanLo), value: round1(dist) }
+      );
+    });
+    return wrapped;
+  }
+
   const sorted = [...visible].sort((a, b) =>
     al.direction === 'HORIZONTAL' ? a.x - b.x : a.y - b.y
   );
@@ -440,7 +502,12 @@ export function findParentMap(root: InspectLayer): Map<string, InspectLayer> {
 /** Hit-test full layer stack [root, ..., leaf] at artboard coordinates (ax, ay) */
 export function hitTestLayerStack(root: InspectLayer, ax: number, ay: number): InspectLayer[] {
   if (root.visible === false) return [];
-  const inside = ax >= root.x && ax <= root.x + root.width && ay >= root.y && ay <= root.y + root.height;
+  // A layer with no area contains exactly one point (ax === root.x) and used to win the hit test there, so
+  // clicking an icon that Figma reports as 0×0 selected nothing painted — and painted things are the only
+  // thing a developer can click in the design.
+  const w = root.width || 0;
+  const h = root.height || 0;
+  const inside = w > 0 && h > 0 && ax >= root.x && ax <= root.x + w && ay >= root.y && ay <= root.y + h;
   if (!inside && root.clipsContent) return [];
 
   if (root.children) {

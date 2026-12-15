@@ -395,6 +395,9 @@ export function layerToCssMap(
       props.push(['justify-content', map[al.justifyContent]]);
     }
     if (al.gap > 0) props.push(['gap', formatUnit(al.gap, unit)]);
+    // Figma lets a wrapped stack hold a different space between rows than between columns. Printing one number
+    // for both is what `gap` does, so the rows come out tight — this only fires when the file really said two.
+    if (al.wrap && al.rowGap && al.rowGap !== al.gap) props.push(['row-gap', formatUnit(al.rowGap, unit)]);
     // `wrap` is the designer's own instruction and always ships; fluid mode adds the rows that a
     // narrow screen has to wrap even though nobody ticked the box.
     if (al.wrap || (responsive && isWrapRow(layer))) props.push(['flex-wrap', 'wrap']);
@@ -627,6 +630,7 @@ export function layerToTailwind(
     else if (al.justifyContent === 'END') cls.push('justify-end');
 
     if (al.gap > 0) cls.push(`gap-${pxToTwSpacing(al.gap)}`);
+    if (al.wrap && al.rowGap && al.rowGap !== al.gap) cls.push(`gap-y-[${al.rowGap}px]`);
     const { paddingTop: pt, paddingRight: pr, paddingBottom: pb, paddingLeft: pl } = al;
     if (responsive && (pr > 16 || pl > 16) && (isRoot || fillsParentWidth(layer, parent))) {
       if (pt > 0) cls.push(`pt-${pxToTwSpacing(pt)}`);
@@ -1149,6 +1153,7 @@ function layerToReactNativeStyle(layer: InspectLayer, parent: InspectLayer | nul
   if (al) {
     p.push(['flexDirection', al.direction === 'HORIZONTAL' ? "'row'" : "'column'"]);
     if (al.gap) p.push(['gap', num(al.gap)]);
+    if (al.wrap && al.rowGap && al.rowGap !== al.gap) p.push(['rowGap', num(al.rowGap)]);
     if (al.paddingTop || al.paddingBottom) p.push(['paddingVertical', num(al.paddingTop || al.paddingBottom)]);
     if (al.paddingLeft || al.paddingRight) p.push(['paddingHorizontal', num(al.paddingLeft || al.paddingRight)]);
     const ai: Record<string, string> = { START: "'flex-start'", CENTER: "'center'", END: "'flex-end'", STRETCH: "'stretch'" };

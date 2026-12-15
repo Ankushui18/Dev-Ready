@@ -86,6 +86,7 @@ interface FigmaNode {
   primaryAxisAlignItems?: 'MIN' | 'CENTER' | 'MAX' | 'SPACE_BETWEEN';
   counterAxisAlignItems?: 'MIN' | 'CENTER' | 'MAX' | 'BASELINE';
   layoutWrap?: 'WRAP' | 'NO_WRAP';
+  counterAxisSpacing?: number;
   characters?: string;
   style?: {
     fontFamily?: string;
@@ -294,7 +295,8 @@ function convertEffects(effects?: FigmaEffect[]): EffectSpec[] | undefined {
   return out.length > 0 ? out : undefined;
 }
 
-function convertAutoLayout(node: FigmaNode): AutoLayoutSpec | undefined {
+/** Exported because the plugin and this importer have to agree on the same two fields, and that agreement is a test, not a hope. */
+export function convertAutoLayout(node: FigmaNode): AutoLayoutSpec | undefined {
   if (node.layoutMode !== 'HORIZONTAL' && node.layoutMode !== 'VERTICAL') return undefined;
   const alignMap: Record<string, AutoLayoutSpec['alignItems']> = {
     MIN: 'START',
@@ -317,7 +319,8 @@ function convertAutoLayout(node: FigmaNode): AutoLayoutSpec | undefined {
     paddingLeft: Math.round(node.paddingLeft || 0),
     alignItems: node.counterAxisAlignItems ? alignMap[node.counterAxisAlignItems] : 'START',
     justifyContent: node.primaryAxisAlignItems ? justifyMap[node.primaryAxisAlignItems] : 'START',
-    wrap: node.layoutWrap === 'WRAP' ? true : undefined
+    wrap: node.layoutWrap === 'WRAP' ? true : undefined,
+    rowGap: Number(node.counterAxisSpacing) > 0 ? Math.round(Number(node.counterAxisSpacing)) : undefined
   };
 }
 

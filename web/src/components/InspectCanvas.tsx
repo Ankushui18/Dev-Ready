@@ -1658,7 +1658,7 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
                 />
               ))}
 
-              {/* Canvas Design Lint Overlays (Contrast / Hardcoded Color / Off 4px Grid) */}
+              {/* Canvas Design Lint Overlays (Contrast / Hardcoded Color / Off-grid Spacing) */}
               {visibleLintIssues.map(issue => {
                 const color = LINT_COLORS[issue.category];
                 return (

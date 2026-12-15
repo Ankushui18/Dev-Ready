@@ -6,6 +6,7 @@
  * vectors on its *layers* and none in its asset list) is data, and data deserves a test instead of a screenshot.
  */
 import type { AssetEntry, DevReadyBundle, InspectLayer } from '../types';
+import { colorsInCss, paletteKey } from './color';
 
 export interface StyleColorEntry {
   hex: string;
@@ -19,6 +20,10 @@ export interface StyleTypeEntry {
   fontWeight: number;
   fontSize: number;
   lineHeight: number;
+  /** Tracking is part of the style, and a developer cannot copy what the guide never printed. */
+  letterSpacing?: number;
+  italic?: boolean;
+  textTransform?: string;
   sample: string;
   count: number;
 }
@@ -64,8 +69,11 @@ export function buildStyleguide(screens: DevReadyBundle[], query = ''): Stylegui
 
   for (const sc of screens) {
     for (const tok of sc.tokens || []) {
-      if (tok.category === 'color' && /^#[0-9a-f]{3,8}$/i.test(tok.value)) {
-        const hex = tok.value.toUpperCase();
+      if (tok.category === 'color') {
+        // Not a hex-only test: a token whose value came from a raw payload reads `rgb(13, 153, 255)`, and a
+        // guide that prints only `#` values loses the colour nobody can then name.
+        const hex = paletteKey(tok.value);
+        if (!hex) continue;
         const cur = colorMap.get(hex) || { tokenName: tok.name, screenIds: new Set<string>() };
         if (!cur.tokenName) cur.tokenName = tok.name;
         cur.screenIds.add(sc.id);
@@ -82,22 +90,32 @@ export function buildStyleguide(screens: DevReadyBundle[], query = ''): Stylegui
     }
 
     const inlineAssets: StyleAssetEntry[] = [];
+    const addColor = (hex: string | null, token?: string) => {
+      if (!hex) return;
+      const cleanTok = token ? token.replace(/^--/, '') : undefined;
+      const cur = colorMap.get(hex) || { tokenName: cleanTok, screenIds: new Set<string>() };
+      if (!cur.tokenName && cleanTok) cur.tokenName = cleanTok;
+      cur.screenIds.add(sc.id);
+      colorMap.set(hex, cur);
+    };
     walkLayers(sc.root, layer => {
-      if (layer.fills) {
-        for (const f of layer.fills) {
-          if (f.type === 'SOLID' && f.color) {
-            const hex = f.color.toUpperCase();
-            const cleanTok = f.token ? f.token.replace(/^--/, '') : undefined;
-            const cur = colorMap.get(hex) || { tokenName: cleanTok, screenIds: new Set<string>() };
-            if (!cur.tokenName && cleanTok) cur.tokenName = cleanTok;
-            cur.screenIds.add(sc.id);
-            colorMap.set(hex, cur);
-          }
-        }
+      // A developer's palette question is "what colours does this product use", and the answer is not only the
+      // solid fills: a border colour, a gradient stop and a shadow tint are all values that have to be picked
+      // again in code. Reading only `f.color` also lost the fill's own `opacity`, so a 50% blue printed as an
+      // opaque one — a swatch that shows the wrong colour is worse than no swatch.
+      for (const f of layer.fills || []) {
+        if (f.type === 'SOLID' && f.color) addColor(paletteKey(f.color, f.opacity ?? 1), f.token);
+        else if (f.gradient) for (const stop of colorsInCss(f.gradient)) addColor(paletteKey(stop), f.token);
+      }
+      for (const st of layer.strokes || []) addColor(paletteKey(st.color, layer.opacity ?? 1), st.token);
+      for (const ef of layer.effects || []) {
+        for (const shadow of colorsInCss(ef.color)) addColor(paletteKey(shadow), ef.token);
       }
       if (layer.typography) {
         const t = layer.typography;
-        const k = `${t.fontFamily}|${t.fontWeight}|${t.fontSize}|${t.lineHeight}`;
+        // Two styles that differ only by tracking are two styles; the row has to carry the value codegen and a
+        // human both need, and the key has to keep them apart.
+        const k = `${t.fontFamily}|${t.fontWeight}|${t.fontSize}|${t.lineHeight}|${t.letterSpacing ?? 0}|${t.italic ? 'i' : ''}|${t.textTransform || 'NONE'}`;
         const prev = typeMap.get(k);
         if (prev) {
           prev.count++;
@@ -108,6 +126,9 @@ export function buildStyleguide(screens: DevReadyBundle[], query = ''): Stylegui
             fontWeight: t.fontWeight,
             fontSize: t.fontSize,
             lineHeight: t.lineHeight,
+            letterSpacing: t.letterSpacing,
+            italic: t.italic,
+            textTransform: t.textTransform,
             sample: (layer.text || 'The quick brown fox').slice(0, 48),
             count: 1
           });

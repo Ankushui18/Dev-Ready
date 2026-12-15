@@ -198,6 +198,47 @@ export function canonicalColor(input: unknown): CanonicalColor | null {
   };
 }
 
+/**
+ * One comparable key for a colour, whatever spelling it arrived in: upper-case `#RRGGBB` when opaque,
+ * `#RRGGBBAA` when not.
+ *
+ * This exists because a colour value reaches the app as four different strings. Figma's own `#RRGGBB` is what
+ * gets stored for a token, while a raw payload carries `rgb(13, 153, 255)` — a Zeplin or Supernova export may
+ * carry `rgb(13 153 255 / 50%)`, and `opacity` sits on the fill rather than inside the colour. Compare raw
+ * strings and every one of those looks like a *different* colour, which is how a palette grows to 40 swatches
+ * for a file with 12 colours. `null` means "not a colour", so callers can filter rather than guess.
+ */
+export function paletteKey(input: unknown, opacity = 1): string | null {
+  const c = canonicalColor(input);
+  if (!c) return null;
+  // Expanded from the channels rather than taken from `c.hex`, because `canonicalColor` deliberately keeps the
+  // spelling a colour arrived in (`#fff` stays `#fff`) and a *key* must not: `#fff` and `#FFFFFF` are the same
+  // white and belong on one swatch.
+  const rgb = `${hex2(c.r)}${hex2(c.g)}${hex2(c.b)}`.toUpperCase();
+  const a = Number.isFinite(opacity) ? c.a * opacity : c.a;
+  // An opacity of 0 (or a nonsense negative) is treated as "no opacity was recorded", which is what the guide
+  // did before this function existed — a fill that paints nothing is not a colour a developer can pick.
+  if (!(a < 1) || a <= 0) return `#${rgb}`;
+  return `#${rgb}${hex2(a * 255).toUpperCase()}`;
+}
+
+/**
+ * Every colour written inside a CSS string — a gradient, a shadow, anything else that is not a single value.
+ *
+ * A `LINEAR_GRADIENT` fill holds one colour per stop in a single string, so the styleguide cannot find the
+ * palette by looking at `fill.color` alone: gradients were the one fill type whose colours went missing from
+ * the guide entirely. The regex only *finds candidates*; `canonicalColor` decides what is really a colour.
+ */
+export function colorsInCss(value: unknown): string[] {
+  const raw = String(value ?? '');
+  if (!raw) return [];
+  const found: string[] = [];
+  for (const m of raw.match(/#[0-9a-fA-F]{3,8}\b|rgba?\([^)]*\)/g) || []) {
+    if (paletteKey(m)) found.push(m);
+  }
+  return found;
+}
+
 /** 0-100 for a Tailwind `/NN` opacity modifier, or 100 when the colour is opaque. */
 export function colorAlphaPercent(c: CanonicalColor, extraOpacity = 1): number {
   return Math.round(clamp1(c.a * extraOpacity) * 100);

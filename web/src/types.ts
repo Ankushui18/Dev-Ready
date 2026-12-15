@@ -82,6 +82,12 @@ export interface AutoLayoutSpec {
   alignItems?: 'START' | 'CENTER' | 'END' | 'STRETCH';
   justifyContent?: 'START' | 'CENTER' | 'END' | 'SPACE_BETWEEN';
   wrap?: boolean;
+  /**
+   * Figma's `counterAxisSpacing`: the gap *between the rows* of a wrapped stack. Since 2024 the two numbers are
+   * independent, and a deck that only reports `gap` loses the row spacing — the developer's grid wraps, and its
+   * rows touch. Absent when the file never wrapped anything (an older plugin, or a container that does not wrap).
+   */
+  rowGap?: number;
   gapToken?: string;
   paddingToken?: string;
 }
