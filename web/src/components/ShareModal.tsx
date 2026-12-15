@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -13,6 +13,7 @@ import {
   Lock,
   Package,
   Share2,
+  ShieldCheck,
   Trash2,
   Users,
   X
@@ -28,6 +29,7 @@ import {
   type SavedShareLink,
   type ShareLinkAuditSummary
 } from '../lib/transfer';
+import { buildHandoffReview, reviewMarkdown } from '../lib/review';
 import { buildStandaloneHtml } from '../lib/codegen';
 import { buildDevStarterPackZip, triggerBlobDownload } from '../lib/assetExport';
 import { fmtMod } from '../lib/platform';
@@ -90,6 +92,13 @@ export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotif
    * write (permission, focus, a document that is not focused because the modal owns it), the toast lied,
    * and ⌘V pasted whatever was there before. The fallback selects the text instead, so ⌘C still works.
    */
+  /**
+   * The pre-handoff review of exactly the payload about to leave this dialog. Memoised on the bundle because
+   * `buildHandoffReview` walks the tree four times (lint, styleguide, a11y, preflight) and this modal re-renders
+   * on every keystroke of the name field.
+   */
+  const review = useMemo(() => buildHandoffReview(bundle), [bundle]);
+
   const copyText = async (text: string): Promise<boolean> => {
     try {
       await navigator.clipboard.writeText(text);
@@ -281,6 +290,44 @@ export const ShareModal: React.FC<ShareModalProps> = ({ bundle, onClose, onNotif
                     : 'Opens full interactive inspection, redlines & codegen in any browser'}
               </div>
             </div>
+          </div>
+
+          {/*
+           * The review gate, in the one moment a designer is about to hand work over. This is not a second opinion
+           * invented here: it is the *same* function whose output goes into HANDOFF.md and into the agent context,
+           * so the number read in this dialog is the number the developer receives. Sharing never stops on a fail —
+           * an 8px tap target is sometimes exactly the spec — but it can no longer be invisible.
+           */}
+          <div className="rg-gate" data-rg-state={review.counts.fix ? 'fix' : review.counts.note ? 'note' : 'clean'}>
+            <div className="rg-head">
+              <ShieldCheck size={13} aria-hidden="true" />
+              <span className="rg-title">Before you share</span>
+              <button
+                type="button"
+                className="fig-btn-ghost"
+                onClick={() =>
+                  copyText(reviewMarkdown(review).join('\n')).then(ok =>
+                    onNotify(ok ? 'Review copied — paste it into the ticket' : 'Clipboard blocked — copy the rows by hand')
+                  )
+                }
+              >
+                Copy review
+              </button>
+            </div>
+            <p className="rg-verdict">{review.verdict}</p>
+            {review.items.some(item => item.level !== 'ok') ? (
+              <ul className="rg-list">
+                {review.items
+                  .filter(item => item.level !== 'ok')
+                  .slice(0, 4)
+                  .map(item => (
+                    <li key={item.id} className={`rg-row rg-${item.level}`}>
+                      <span className="rg-chip mono">{item.level}</span>
+                      <span className="rg-label">{item.label}</span>
+                    </li>
+                  ))}
+              </ul>
+            ) : null}
           </div>
 
           {!shareUrl ? (

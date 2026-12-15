@@ -5,6 +5,7 @@ import { formatRadius, formatUnit } from './measure';
 import { buildGoogleFontsHrefs, missingFontFamilies, planFonts, resolveFontFamily, stackFor } from './googleFonts';
 import { runDesignLint } from './lint';
 import { runPreflight } from './preflight';
+import { buildHandoffReview, reviewJson, reviewMarkdown } from './review';
 
 export type AiExportScope = 'layer' | 'screen';
 
@@ -187,6 +188,18 @@ export function buildAiPrompt(
     }
   }
 
+  // Does the design follow its own system? Answered here, before the conversion check, because it is the one
+  // question neither the a11y rows nor the conversion rows ask: how much of this file is *named*, and which
+  // values sit off the scale the file itself uses. Same function the share dialog shows, so the panel and the
+  // artefact cannot disagree — and it travels with the code, which is the point: a review a designer never
+  // opens is still a review the developer receives.
+  const review = buildHandoffReview(bundle);
+  lines.push('');
+  for (const line of reviewMarkdown(review)) lines.push(line);
+  if (scope === 'layer') {
+    lines.push('_The review is for the whole screen; only the selected layer is written out below._');
+  }
+
   // The pack is a faithful copy of the design, and a design can be authored in ways that *look* like intent to
   // a model: coordinates that read as margins, a layer name that reads as copy, a tree that stops mid-screen.
   // This is the Inspector's own conversion check, addressed to the agent instead of the designer: what not to
@@ -281,6 +294,9 @@ export function buildMcpJson(
     f => f.severity !== 'pass' && (scope === 'screen' || f.layerId === targetNode.id)
   );
   const preflightForJson = runPreflight(targetNode, runDesignLint(bundle));
+  // The same pure review the prompt and the share dialog print — recomputed rather than passed in, because an
+  // agent reading JSON and a human reading the panel must never be shown two different numbers.
+  const reviewForJson = buildHandoffReview(bundle);
 
   const payload = {
     schema: 'devready.mcp.design-context/v1',
@@ -314,6 +330,9 @@ export function buildMcpJson(
           ? { [targetNode.componentName]: bundle.codeConnect[targetNode.componentName] }
           : {},
     accessibility: a11y,
+    // Additive like `preflight`: the design-system answer, so an agent can tell a literal from a token without
+    // being told the whole palette twice.
+    review: reviewJson(reviewForJson),
     // Additive, and the reason the schema stays at v1: an agent that only reads the tree gets told which of it
     // to distrust. Omitted by the server when a caller asks for one layer, because the score is for this subtree.
     preflight: {

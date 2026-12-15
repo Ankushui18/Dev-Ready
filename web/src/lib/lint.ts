@@ -21,6 +21,12 @@ export interface LintIssue {
 export interface DesignLintReport {
   issues: LintIssue[];
   counts: { all: number; a11y: number; token: number; grid: number };
+  /**
+   * The spacing step the deck was measured against (`detectGridBase`). It is part of the report because the
+   * number is meaningless without it: "3 off-grid values" from a panel is a complaint, "3 of 41 spacing values
+   * sit off this file's 8px scale" is a finding, and the pre-handoff review (`lib/review.ts`) prints the second.
+   */
+  gridBase: number;
 }
 
 function resolveBgHex(layer: InspectLayer, parentBg: string): string {
@@ -189,6 +195,7 @@ export function runDesignLint(bundle: DevReadyBundle): DesignLintReport {
 
   return {
     issues,
-    counts: { all: issues.length, a11y, token, grid }
+    counts: { all: issues.length, a11y, token, grid },
+    gridBase
   };
 }

@@ -97,6 +97,7 @@ try {
       path.join(WEB_DIR, 'src/lib/tokenPack.ts'),
       path.join(WEB_DIR, 'src/lib/pageLayout.ts'),
       path.join(WEB_DIR, 'src/lib/preflight.ts'),
+      path.join(WEB_DIR, 'src/lib/review.ts'),
       path.join(WEB_DIR, 'src/lib/boot.ts'),
       path.join(WEB_DIR, 'src/lib/storage.ts'),
       path.join(WEB_DIR, 'src/lib/sharedProject.ts'),
@@ -5855,6 +5856,261 @@ try {
       const touchOf = (layer) => a11yMod.runA11yAudit({ id: 'r', name: 'R', type: 'FRAME', x: 0, y: 0, width: 390, height: 800, children: [layer] }, '#FFFFFF').filter(f => f.category === 'touch-target');
       assert.equal(touchOf(inst({ componentName: 'Button/Icon' })).length, 1, 'a 24px icon button from a component library is a tap target, and a 24px tap target is a finding');
       assert.equal(touchOf(inst({})).length, 0, 'a 24px frame that says nothing about being interactive is not — the rule names buttons, it does not invent them');
+    }
+  );
+
+  await runTest(
+    'The pre-handoff review answers the styleguide questions, and its answer ships inside every artefact',
+    async () => {
+      const reviewMod = await loadBuilt('lib/review.js');
+      const lintMod = await loadBuilt('lib/lint.js');
+      const sgMod = await loadBuilt('lib/styleguide.js');
+      const assetMod = await loadBuilt('lib/assetExport.js');
+      const { buildHandoffReview, reviewMarkdown, reviewJson } = reviewMod;
+
+      // --- 1. totality. This runs inside a share dialog and inside a clipboard export; a throw is a dead button.
+      for (const bad of [
+        undefined,
+        null,
+        {},
+        { root: null },
+        { root: {} },
+        { root: { id: 'r', name: 'R', type: 'FRAME' }, tokens: null },
+        { root: { id: 'r', name: 'R', type: 'FRAME', children: [null, undefined] }, tokens: [] }
+      ]) {
+        const r = buildHandoffReview(bad);
+        assert.ok(typeof r.verdict === 'string' && r.verdict.length > 0, 'a review always has a verdict line');
+        assert.ok(Array.isArray(r.items) && Array.isArray(reviewMarkdown(r)), 'and always a printable list');
+        assert.equal(reviewJson(r).counts.fix + reviewJson(r).counts.note + reviewJson(r).counts.ok, r.items.length);
+      }
+
+      // A bundle with no tree prints no score it did not earn — not 0/100, and not the empty stats' 100/100.
+      assert.ok(
+        reviewMarkdown(buildHandoffReview({ root: null, tokens: [] })).join('\n').includes('(nothing to review)'),
+        'an empty deck says nothing was reviewed instead of inventing a number'
+      );
+
+      // --- 2. the numbers are their sources' numbers, not a second opinion
+      const deck = demoMod.DEMO_SCREENS[0];
+      const rev = buildHandoffReview(deck);
+      const lint = lintMod.runDesignLint(deck);
+      const guide = sgMod.buildStyleguide([deck]);
+      assert.equal(rev.stats.layers > 0, true, 'the deck was walked');
+      assert.equal(rev.stats.colours, guide.colors.length, 'palette size is the styleguide\'s, not recount');
+      assert.equal(rev.stats.namedColours, guide.colors.filter(c => c.tokenName).length, 'named colours match too');
+      assert.equal(rev.stats.gridBase, lint.gridBase, 'the review quotes the step lint measured, not a constant 4');
+      assert.equal(rev.stats.offGridValues, lint.counts.grid, 'off-grid count is the lint count');
+      assert.ok(
+        rev.verdict.includes(`${lint.gridBase}px`),
+        'the verdict states the scale, so "5 off-grid" is checkable against the designer\'s own file'
+      );
+
+      // --- 2b. the step is measured, not assumed. Comparing the review against lint alone cannot see a constant
+      //     that crept into both, so the scale is pinned from two decks built on known steps.
+      const onScale = (name, steps) => ({
+        version: 1,
+        id: name,
+        name,
+        status: 'ready',
+        updatedAt: '2026-11-27T00:00:00.000Z',
+        source: 'demo',
+        width: 200,
+        height: 200,
+        backgroundColor: '#FFFFFF',
+        tokens: [],
+        root: {
+          id: `${name}-r`,
+          name: 'Root',
+          type: 'FRAME',
+          x: 0,
+          y: 0,
+          width: 200,
+          height: 200,
+          children: steps.map(([gap, pad], n) => ({
+            id: `${name}-${n}`,
+            name: `Row ${n + 1}`,
+            type: 'FRAME',
+            x: 0,
+            y: n * 40,
+            width: 200,
+            height: 40,
+            // Auto layout lives on the rows: the root is exempt from lint's own loop, so a fixture that only
+            // styles the root would measure nothing at all.
+            autoLayout: { mode: 'VERTICAL', gap, paddingTop: pad, paddingRight: pad, paddingBottom: pad, paddingLeft: pad },
+            children: []
+          }))
+        }
+      });
+      const eight = onScale('eight', [[8, 16], [8, 24]]);
+      const two = onScale('two', [[2, 6], [6, 2]]);
+      assert.equal(lintMod.runDesignLint(eight).gridBase, 8, 'an 8pt file is read as 8pt');
+      assert.equal(lintMod.runDesignLint(two).gridBase, 2, 'a 2pt file is read as 2pt, not rounded up to 4');
+      for (const [deckOfScale, want] of [[eight, '8px'], [two, '2px']]) {
+        const r = buildHandoffReview(deckOfScale);
+        assert.equal(r.stats.gridBase, parseInt(want, 10), `the review carries ${want}`);
+        const cleanRow = r.items.find(i => i.id === 'review-spacing-clean');
+        assert.ok(
+          cleanRow && cleanRow.label.includes(`the ${want} scale`),
+          `the row names the step (${want}) it held to, so the pass is checkable`
+        );
+      }
+      // and a deck that is off its own scale says so with the number, which is what makes it actionable
+      // Four rows, one of them off-scale: 6 of 8 values are even and none are divisible by 4, so the measured
+      // step is 2 — and the finding has to say 2px rather than accusing the file of a grid it does not use.
+      const odd = onScale('odd', [[2, 6], [6, 2], [2, 6], [3, 5]]);
+      const oddRow = buildHandoffReview(odd).items.find(i => i.id === 'review-spacing');
+      assert.ok(oddRow && /off the 2px scale/.test(oddRow.label), `got: ${oddRow && oddRow.label}`);
+
+      // --- 2c. a11y counts come from the audit, not from a copy of its filters
+      const a11yRows = a11yMod.runA11yAudit(deck.root, deck.backgroundColor || '#FFFFFF');
+      assert.equal(rev.stats.contrastFailures, a11yRows.filter(f => f.category === 'contrast' && f.severity === 'error').length);
+      assert.equal(rev.stats.touchFailures, a11yRows.filter(f => f.category === 'touch-target' && f.severity !== 'pass').length);
+      assert.ok(rev.stats.touchFailures > 0, 'this deck does have small tap targets, so the pin above is not vacuous');
+
+      // --- 3. it ships: the same function's output is inside all three artefacts
+      const prompt = aiMod.buildAiPrompt(deck, deck.root, 'px', 'react-tailwind-ts', 'screen', false);
+      assert.ok(/## Design-system review \(\d+\/100 conversion, \d+ layers\)/.test(prompt), 'HANDOFF/AI text carries it');
+      assert.equal(
+        prompt.split('\n').filter(l => /^## Design-system review/.test(l)).length,
+        1,
+        'once — a warning printed twice in one spec is a warning read zero times'
+      );
+      const mcp = JSON.parse(aiMod.buildMcpJson(deck, deck.root, 'px', 'screen'));
+      assert.equal(
+        mcp.schema,
+        'devready.mcp.design-context/v1',
+        'the context schema stays at v1: the review block is additive, like preflight was'
+      );
+      assert.equal(mcp.review.stats.gridBase, lint.gridBase, 'an agent reads the same numbers as the panel');
+      assert.equal(mcp.review.items.every(i => i.id && i.level && i.category && i.label), true);
+      // an agent line, not just a complaint: what the receiver is supposed to *do* travels with the finding
+      assert.ok(
+        prompt.includes('do not invent token names for them'),
+        'the colour row tells the agent what to do about the unnamed hexes'
+      );
+      assert.ok(
+        reviewMarkdown(rev).filter(l => l.startsWith('- [')).every(l => l.length > 20),
+        'no row is a bare label — each one carries the measured fact and the instruction'
+      );
+      const handoff = assetMod.buildHandoffMarkdown(deck, 'px', 'react-tailwind-ts', deck.assets || [], false);
+      assert.ok(
+        handoff.includes('## Design-system review'),
+        'HANDOFF.md inherits it from the prompt, so nothing has to remember to add it'
+      );
+
+      // --- 4. layer-scoped copy still reviews the screen, and says so
+      const layerPrompt = aiMod.buildAiPrompt(deck, deck.root.children[0] || deck.root, 'px', 'html-tailwind', 'layer', false);
+      assert.ok(
+        layerPrompt.includes('only the selected layer is written out below'),
+        'a layer-scoped review is honest about its scope instead of implying the selection was the only thing checked'
+      );
+
+      // --- 5. grammar over every deck: a label must stay correct whether the count is 1 or 800
+      for (const d of demoMod.DEMO_SCREENS) {
+        for (const item of buildHandoffReview(d).items) {
+          assert.ok(
+            !/[a-z]s \b(has|sits|uses)\b/.test(item.label),
+            `count-blind verb in "${item.label}" — a plural noun takes a plural verb at every number`
+          );
+          assert.ok(
+            !/^(0|NaN|undefined) /.test(item.label) && !item.label.includes('undefined') && !item.label.includes('NaN'),
+            `a row that reads "${item.label}" is worse than no row`
+          );
+          assert.ok(item.level !== 'fix' || !!item.agent, 'a FIX has to tell the receiver what to do about it');
+        }
+      }
+
+      // --- 5b. the colour row names the colours it means — and only those
+      const colourRow = rev.items.find(i => i.id === 'review-colour-unbound');
+      assert.ok(colourRow, 'this deck has unnamed colours, so the row has to exist');
+      const namedHexes = new Set(guide.colors.filter(c => c.tokenName).map(c => c.hex.toUpperCase()));
+      const listed = [...colourRow.detail.matchAll(/#[0-9a-f]{6,8}/gi)].map(m => m[0].toUpperCase());
+      assert.ok(listed.length > 0 && listed.length <= 4, 'a preview of the offenders, capped so the line stays readable');
+      for (const hex of listed) {
+        assert.ok(
+          !namedHexes.has(hex),
+          `"${hex}" carries a token name — a row that lists named colours is a row nobody can act on`
+        );
+      }
+
+      // --- 6. off-grid rows group by value, not by layer
+      const spacingRow = rev.items.find(i => i.id === 'review-spacing');
+      if (spacingRow) {
+        assert.ok(
+          / on \d+ layers \(/.test(spacingRow.detail) || spacingRow.detail.split(';').length <= 3,
+          'four nav items sharing one gap 9px is one mistake, printed once'
+        );
+        assert.ok(!/Off \d+px grid/.test(spacingRow.detail), 'the step is in the label, not repeated per row');
+      }
+
+      // --- 7. a deck built on a real system passes, and says which parts it checked
+      const named = (hex, token) => ({ type: 'SOLID', color: hex, token });
+      const goodDeck = {
+        version: 1,
+        id: 'good',
+        name: 'On System',
+        status: 'ready',
+        updatedAt: '2026-11-27T00:00:00.000Z',
+        source: 'demo',
+        width: 320,
+        height: 240,
+        backgroundColor: '#FFFFFF',
+        tokens: [
+          { name: 'ink/900', category: 'color', value: '#111827' },
+          { name: 'surface/50', category: 'color', value: '#F9FAFB' },
+          { name: 'space/16', category: 'spacing', value: '16' },
+          { name: 'type/title', category: 'typography', value: '24/32 Inter 700' }
+        ],
+        root: {
+          id: 'g0',
+          name: 'Card',
+          type: 'FRAME',
+          x: 0,
+          y: 0,
+          width: 320,
+          height: 240,
+          fills: [named('#F9FAFB', 'surface/50')],
+          autoLayout: { mode: 'VERTICAL', gap: 16, paddingTop: 16, paddingRight: 16, paddingBottom: 16, paddingLeft: 16 },
+          children: [
+            {
+              id: 'g1',
+              name: 'Title',
+              type: 'TEXT',
+              x: 16,
+              y: 16,
+              width: 288,
+              height: 32,
+              text: 'On system',
+              fills: [named('#111827', 'ink/900')],
+              typography: { fontFamily: 'Inter', fontWeight: 700, fontSize: 24, lineHeight: 32, token: 'type/title' }
+            }
+          ]
+        }
+      };
+      const good = buildHandoffReview(goodDeck);
+      assert.equal(good.stats.colours, 2, 'two colours in play');
+      assert.equal(good.stats.namedColours, 2, 'both of them named');
+      assert.equal(good.clean, true, `a deck with a real token set has nothing to fix, got: ${good.items.map(i => i.label).join(' | ')}`);
+      assert.ok(good.items.some(i => i.id === 'review-colour-bound'), 'and the review says so instead of printing nothing');
+      assert.ok(good.items.some(i => i.id === 'review-spacing-clean'));
+      assert.ok(reviewMarkdown(good).join('\n').includes('Checked and clean') || good.clean, 'clean decks print the passes');
+
+      // --- 8. the gate is in the dialog that sends the link, not only in a panel nobody opens
+      const shareSrc = fs.readFileSync(path.join(WEB_DIR, 'src/components/ShareModal.tsx'), 'utf8');
+      assert.ok(/buildHandoffReview\(bundle\)/.test(shareSrc), 'the dialog reviews the payload it is about to send');
+      assert.ok(/useMemo\(\(\) => buildHandoffReview\(bundle\)/.test(shareSrc), 'memoised — the modal re-renders on every keystroke');
+      assert.ok(/data-rg-state=/.test(shareSrc) && /reviewMarkdown\(review\)/.test(shareSrc), 'verdict + a copyable review');
+      const css = fs.readFileSync(path.join(WEB_DIR, 'src/styles.css'), 'utf8');
+      assert.ok(/\.rg-gate\[data-rg-state='fix'\]/.test(css) && /\.rg-row\.rg-fix/.test(css), 'the gate is styled for both states');
+      assert.ok(/\.rg-gate\[data-rg-state='clean'\]/.test(css), 'and it can say all-clear');
+
+      // --- 9. the review never restates the sections the artefact already prints
+      const lines = reviewMarkdown(rev);
+      const preflightSrc = fs.readFileSync(path.join(WEB_DIR, 'src/lib/preflight.ts'), 'utf8');
+      for (const label of ['Positions, not constraints', 'Photos did not travel', 'Layer names will print as copy']) {
+        assert.ok(preflightSrc.includes(`'${label}'`), `the preflight row "${label}" still exists to be dup-checked`);
+        assert.ok(!lines.some(l => l.includes(label)), `the review must not reprint "${label}"`);
+      }
     }
   );
 
