@@ -16,6 +16,11 @@ export interface LintIssue {
   y: number;
   width: number;
   height: number;
+  /**
+   * The flagged layer's own turn, carried so the ring the canvas draws around the finding sits on the pixels the
+   * finding is about. An issue box without it frames a rotated layer's empty corners.
+   */
+  rotation?: number;
 }
 
 export interface DesignLintReport {
@@ -121,7 +126,8 @@ export function runDesignLint(bundle: DevReadyBundle): DesignLintReport {
             id: `lint-a11y-${l.id}`,
             layerId: l.id,
             layerName: l.name,
-            category: 'a11y',
+            rotation: l.rotation || 0,
+      category: 'a11y',
             severity: 'error',
             message: `Low contrast ${ratio.toFixed(2)}:1 (needs ${minRatio}:1 AA)`,
             x: l.x,
@@ -146,7 +152,8 @@ export function runDesignLint(bundle: DevReadyBundle): DesignLintReport {
         id: `lint-tok-${l.id}`,
         layerId: l.id,
         layerName: l.name,
-        category: 'token',
+            rotation: l.rotation || 0,
+      category: 'token',
         severity: 'warn',
         message: `Hardcoded ${unboundFill?.color ? 'fill' : 'border'} ${unbound} (no design token)`,
         x: l.x,
@@ -172,7 +179,8 @@ export function runDesignLint(bundle: DevReadyBundle): DesignLintReport {
           id: `lint-grid-${l.id}`,
           layerId: l.id,
           layerName: l.name,
-          category: 'grid',
+            rotation: l.rotation || 0,
+      category: 'grid',
           severity: 'warn',
           message: `Off ${gridBase}px grid (${badParts.join(', ')})`,
           x: l.x,

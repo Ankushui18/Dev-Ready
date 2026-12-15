@@ -37,6 +37,14 @@ export interface ArtboardLocalRect {
   y: number;
   width: number;
   height: number;
+  /**
+   * The layer's own rotation, in degrees. Since `rotationAwareBox` put the *true* size back on a rotated layer,
+   * an overlay drawn as an axis-aligned rect at (x, y, width, height) is a box the design never painted: a
+   * 240×60 plate turned 15° has a ring floating off three of its corners. Callers that paint into SVG or CSS
+   * rotate by this value about the centre — which is also where the label chip already sits, because a rotation
+   * about the centre does not move the centre.
+   */
+  rotation: number;
 }
 
 /**
@@ -52,8 +60,98 @@ export function toArtboardLocalRect(layer: InspectLayer, root?: InspectLayer | n
     x: (Number(layer.x) || 0) - ox,
     y: (Number(layer.y) || 0) - oy,
     width: Number(layer.width) || 0,
-    height: Number(layer.height) || 0
+    height: Number(layer.height) || 0,
+    rotation: Number(layer.rotation) || 0
   };
+}
+
+/** A box in absolute canvas space. */
+export interface Bounds {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  cx: number;
+  cy: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * The box a rotated layer actually paints, as an axis-aligned rectangle.
+ *
+ * `x/y/width/height` on an `InspectLayer` are the layer's own size (see `rotationAwareBox` in the bridge and the
+ * REST importer), so for a turned layer they describe the *inset* rectangle, not the pixels on screen. Redlines
+ * have to be measured against what is visible: Figma measures a rotated shape by its bounds, and a distance to a
+ * 240×60 plate turned 15° is worthless if it is computed from a box that is 44px shorter than the thing it is
+ * measuring. Rotation about the centre keeps the centre, which is why only the half-extents change here.
+ *
+ * The half-extent form (`w/2·|cos| + h/2·|sin|`) is used rather than transforming four corners because it is
+ * exact for a rectangle and does not need the corner arithmetic to be right in three call sites.
+ */
+export function visualBounds(layer: InspectLayer): Bounds {
+  const w = Number(layer.width) || 0;
+  const h = Number(layer.height) || 0;
+  const x = Number(layer.x) || 0;
+  const y = Number(layer.y) || 0;
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  const deg = Number(layer.rotation) || 0;
+  if (!deg) {
+    return { left: x, right: x + w, top: y, bottom: y + h, cx, cy, width: w, height: h };
+  }
+  const rad = (deg * Math.PI) / 180;
+  // JS trig on exact right angles returns 1.2e-16, not 0, which would make a layer turned 180° measure a
+  // different box from the same layer unturned — and print a redline that differs in the last decimal from the
+  // one above it. Snap the near-axis cases before they reach the arithmetic.
+  const snap = (v: number) => (v < 1e-9 ? 0 : Math.abs(v - 1) < 1e-9 ? 1 : v);
+  const c = snap(Math.abs(Math.cos(rad)));
+  const si = snap(Math.abs(Math.sin(rad)));
+  const hw = (w * c + h * si) / 2;
+  const hh = (w * si + h * c) / 2;
+  return { left: cx - hw, right: cx + hw, top: cy - hh, bottom: cy + hh, cx, cy, width: hw * 2, height: hh * 2 };
+}
+
+/**
+ * The SVG `transform` that puts an overlay on a turned layer, or `undefined` when there is nothing to turn.
+ *
+ * Every selection ring, hover box, padding band and gap band in the canvas is drawn as an axis-aligned rect from
+ * `x/y/width/height` — which since `rotationAwareBox` is the layer's *own* box, not the box it paints. Drawing an
+ * unturned ring over a 15° plate frames the wrong pixels, which reads as a bug in the tool rather than in the
+ * geometry. The label pills deliberately stay straight: a rotated number is a number nobody reads.
+ */
+export function svgTurn(layer: { x?: number; y?: number; width?: number; height?: number; rotation?: number }): string | undefined {
+  const deg = Number(layer.rotation) || 0;
+  if (Math.abs(deg) <= 0.01) return undefined;
+  const cx = (Number(layer.x) || 0) + (Number(layer.width) || 0) / 2;
+  const cy = (Number(layer.y) || 0) + (Number(layer.height) || 0) / 2;
+  return `rotate(${Math.round(deg * 100) / 100} ${cx} ${cy})`;
+}
+
+/**
+ * Is an artboard coordinate on the painted rectangle of a layer?
+ *
+ * The inverse rotation, not the bounds: a 400×8 rule turned 30° has a bounding box of ~353×208, and hit-testing
+ * against that would let a click 90px above the rule select it. So the point is rotated back into the layer's own
+ * frame about its centre and compared against the true box. Nested turns are deliberately not composed — a child
+ * of a rotated frame carries unrotated absolute coordinates, so composing here would double-count them.
+ */
+export function pointHitsLayer(layer: InspectLayer, ax: number, ay: number): boolean {
+  const w = Number(layer.width) || 0;
+  const h = Number(layer.height) || 0;
+  if (!(w > 0 && h > 0)) return false;
+  const deg = Number(layer.rotation) || 0;
+  const x = Number(layer.x) || 0;
+  const y = Number(layer.y) || 0;
+  if (!deg) return ax >= x && ax <= x + w && ay >= y && ay <= y + h;
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  const rad = (-deg * Math.PI) / 180;
+  const dx = ax - cx;
+  const dy = ay - cy;
+  const lx = cx + dx * Math.cos(rad) - dy * Math.sin(rad);
+  const ly = cy + dx * Math.sin(rad) + dy * Math.cos(rad);
+  return lx >= x && lx <= x + w && ly >= y && ly <= y + h;
 }
 
 export function formatUnit(px: number, unit: UnitMode, baseFont = 16): string {
@@ -93,23 +191,12 @@ export function computeMeasurements(
 ): RedlineSegment[] {
   if (selected.id === target.id) return [];
 
-  const a = {
-    left: selected.x,
-    right: selected.x + selected.width,
-    top: selected.y,
-    bottom: selected.y + selected.height,
-    cx: selected.x + selected.width / 2,
-    cy: selected.y + selected.height / 2
-  };
-
-  const b = {
-    left: target.x,
-    right: target.x + target.width,
-    top: target.y,
-    bottom: target.y + target.height,
-    cx: target.x + target.width / 2,
-    cy: target.y + target.height / 2
-  };
+  // Measured against what the layers paint, not what the wire calls their size. For an unrotated pair
+  // `visualBounds` returns the box unchanged, so every existing redline is bit-identical; for a turned layer the
+  // numbers now describe the thing on screen. This is the tail of row 32: the size was fixed at import, and the
+  // measurement was still reading the pre-fix rectangle.
+  const a = visualBounds(selected);
+  const b = visualBounds(target);
 
   const aInsideB = a.left >= b.left - 0.5 && a.right <= b.right + 0.5 && a.top >= b.top - 0.5 && a.bottom <= b.bottom + 0.5;
   const bInsideA = b.left >= a.left - 0.5 && b.right <= a.right + 0.5 && b.top >= a.top - 0.5 && b.bottom <= a.bottom + 0.5;
@@ -505,9 +592,9 @@ export function hitTestLayerStack(root: InspectLayer, ax: number, ay: number): I
   // A layer with no area contains exactly one point (ax === root.x) and used to win the hit test there, so
   // clicking an icon that Figma reports as 0×0 selected nothing painted — and painted things are the only
   // thing a developer can click in the design.
-  const w = root.width || 0;
-  const h = root.height || 0;
-  const inside = w > 0 && h > 0 && ax >= root.x && ax <= root.x + w && ay >= root.y && ay <= root.y + h;
+  // Rotated layers are hit against their own rectangle (the point is turned back into the layer's frame), so a
+  // 400×8 rule turned 30° is clickable along the rule and not across the ~208px tall box drawn around it.
+  const inside = pointHitsLayer(root, ax, ay);
   if (!inside && root.clipsContent) return [];
 
   if (root.children) {
