@@ -5,6 +5,18 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 ## [Unreleased]
 
 ### Added
+- **You can now answer a review finding, and the answer is what ships.** `reviewAcks` on the bundle records *"this
+  value is off-system on purpose, and here is why"* from the share dialog. The ack's key is the finding's id
+  hashed with the values it measured (FNV-1a — stable across reloads, machines and pastes, unlike a label hash or
+  a timestamp), so an answer cannot outlive the numbers it was written for: change the spacing under it and the
+  finding returns, with a row saying the accepted reason no longer matches. Accepted rows never disappear —
+  `HANDOFF.md`, the AI prompt and `get_design_context` print `[ACCEPTED] … decided as intentional: "<reason>"`,
+  which is what stops a developer normalising a deliberate 9px gap. Contrast and tap-target findings have no
+  ignore affordance at all: a WCAG failure is not a style preference. Reasons are capped (240 chars), newline-
+  collapsed so a typed reason cannot forge a bullet in a markdown artefact, key-shape-checked on import (a paste
+  cannot inject an ack the review would honour), capped at 200, and they ride the wire — `leanShareBundle`,
+  `validateBundle`, the portable `#b=` link, the cloud handoff and the team workspace all carry them. Suite 25
+  (25/25), **16/16 mutations red**, mount check 7/7 (typing a reason, saving it, undoing it), clipboard still 75×.
 - **The pre-handoff review, and it is a gate rather than a tab.** `web/src/lib/review.ts` answers the question
   Zeplin sells as "AI Design Review" — does this design follow its own system — with arithmetic over the layer
   tree instead of a model, a meter or an account: how much of the palette carries a token name, which spacing

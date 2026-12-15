@@ -167,6 +167,23 @@ export interface ChecklistItem {
   done: boolean;
 }
 
+/**
+ * A designer's answer to one pre-handoff review finding: this value is off-system **on purpose**, and this is
+ * why. Stored on the bundle rather than in a panel, because the artefact is the product — `HANDOFF.md` and the
+ * agent context print the exception instead of the complaint, which is the difference between a report someone
+ * dismisses and a spec that explains itself.
+ *
+ * `key` is `lib/review.ts`'s `ackKeyFor()`: the finding's id **joined with a hash of the values it measured**.
+ * That is the whole safety property. An ack recorded against "gap 9px, gap 3px" cannot silence the review the
+ * day a fifth off-grid value appears — the hash moves, the row comes back, and the stale ack is counted.
+ */
+export interface ReviewAck {
+  key: string;
+  /** The reason a human gave. Printed verbatim in the artefact, so it is capped and sanitised on import. */
+  reason: string;
+  at?: string;
+}
+
 export type AnnotationCategory = 'dev' | 'a11y' | 'interaction' | 'content';
 
 export interface LayerAnnotation {
@@ -269,6 +286,8 @@ export interface DevReadyBundle {
   assets?: AssetEntry[];
   notes?: string;
   checklist?: ChecklistItem[];
+  /** Accepted pre-handoff review findings — see `ReviewAck`. App-authored (like `checklist`), never sent by the plugin. */
+  reviewAcks?: ReviewAck[];
   annotations?: LayerAnnotation[];
   devResources?: DevResource[];
   codeConnect?: Record<string, CodeConnectEntry>;

@@ -129,7 +129,7 @@ const bundle = DEMO_SCREENS[0];
 const expected = buildHandoffReview(bundle);
 const notified = [];
 
-function render(over) {
+function render(over, onReviewAcksChange) {
   const el = w.document.createElement('div');
   w.document.body.appendChild(el);
   const root = createRoot(el);
@@ -139,11 +139,17 @@ function render(over) {
         bundle: over || bundle,
         onClose: () => {},
         onNotify: msg => notified.push(msg),
-        onOpenTeamWorkspace: () => {}
+        onOpenTeamWorkspace: () => {},
+        ...(onReviewAcksChange ? { onReviewAcksChange } : {})
       })
     );
   });
   return { el, root };
+}
+
+/** The read-only mount: a shared view that can display the review but has nowhere to write an answer. */
+function renderWithoutAckCallback() {
+  return render();
 }
 
 const { el } = render();
@@ -186,6 +192,73 @@ await check('Copy review puts the HANDOFF block on the clipboard', async () => {
     assert.ok(copied.includes(line), `the copied text is missing "${line}"`);
   }
   assert.ok(notified.some(m => /Review copied/.test(m)), 'and the user is told it worked');
+});
+
+await check('a finding the designer can answer shows the affordance, a11y never does', async () => {
+  // The base mount above has no save callback, and a control that cannot write is not rendered — so this check
+  // mounts its own, deliberately.
+  const { el: writable, root: answerRoot } = render(undefined, () => {});
+  const rows = [...writable.querySelectorAll('.rg-row')];
+  assert.ok(rows.length, 'the gate listed rows to answer');
+  const answerable = rows.filter(r => r.textContent.includes('intentional?'));
+  assert.ok(answerable.length >= 1, 'at least one row offers an answer');
+  for (const row of rows) {
+    if (row.textContent.includes('contrast failure') || row.textContent.includes('tap target')) {
+      assert.ok(!row.textContent.includes('intentional?'), 'a WCAG failure is not one click away from silence');
+    }
+  }
+  assert.ok(rows.length > writable.querySelectorAll('.rg-ack-open').length, 'so at least one row never offers an answer');
+  act(() => answerRoot.unmount());
+});
+
+await check('typing a reason records it, and undo takes it back', async () => {
+  const saved = [];
+  const { el: editable, root } = render(undefined, acks => saved.push(acks));
+  const opener = [...editable.querySelectorAll('.rg-ack-open')][0];
+  assert.ok(opener, 'the row opened a form');
+  await act(async () => {
+    opener.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+  });
+  const input = editable.querySelector('.rg-ack-input');
+  assert.ok(input, 'the reason is typed in the dialog, not into a browser prompt');
+  // React tracks the value through the node's own setter; assigning `input.value` alone would not be seen.
+  const setValue = Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype, 'value').set;
+  await act(async () => {
+    setValue.call(input, 'Brand hairline grid, measured off the logo');
+    input.dispatchEvent(new w.Event('input', { bubbles: true }));
+  });
+  const save = [...editable.querySelectorAll('button')].find(b => (b.textContent || '').trim() === 'Save');
+  await act(async () => {
+    save.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+  });
+  assert.ok(saved.length === 1, 'the dialog asked the app to save once');
+  const acks = saved[0];
+  assert.equal(acks.length, 1, 'one ack recorded');
+  assert.equal(acks[0].reason, 'Brand hairline grid, measured off the logo', 'the designer\'s words, verbatim');
+  assert.ok(/^review-[a-z0-9-]+:[a-z0-9]+:[a-z0-9]+$/.test(acks[0].key), `the key is the finding plus its values: ${acks[0].key}`);
+
+  // Re-render with that ack on the bundle: the row must come back as a stated exception.
+  const { el: second, root: root2 } = render({ ...bundle, reviewAcks: acks }, next => saved.push(next));
+  const ackRow = second.querySelector('.rg-row.rg-ack');
+  assert.ok(ackRow, 'the answered finding renders as accepted');
+  assert.ok((ackRow.textContent || '').includes('Brand hairline grid'), 'and prints the reason next to it');
+  const undo = [...second.querySelectorAll('.rg-ack-undo')][0];
+  assert.ok(undo, 'an exception can be withdrawn');
+  await act(async () => {
+    undo.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+  });
+  assert.equal(saved[saved.length - 1].length, 0, 'withdrawing it sends the empty list, not a mute');
+  act(() => {
+    root.unmount();
+    root2.unmount();
+  });
+});
+
+await check('a dialog with no save path shows findings but no controls', async () => {
+  const { el: readOnly, root } = renderWithoutAckCallback();
+  assert.ok(readOnly.querySelector('.rg-gate'), 'the verdict still renders');
+  assert.equal(readOnly.querySelectorAll('.rg-ack-open').length, 0, 'and it does not offer a button that cannot write');
+  act(() => root.unmount());
 });
 
 await check('the dialog opens for a deck with nothing in it', async () => {
