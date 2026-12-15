@@ -6754,13 +6754,16 @@ try {
         }
       };
       let starter;
+      let densityPack;
       try {
         starter = await assetMod.buildDevStarterPackZip(rasterDeck, { includePngs: true, pngScale: 2, rasterFormats: ['png', 'webp'] });
+        densityPack = await assetMod.buildAssetsOnlyZip(rasterDeck, 1, ['png', 'webp'], { rasterScales: [1, 2] });
       } finally {
         globalThis.document = prevDoc2;
         globalThis.Image = prevImg2;
       }
       assert.ok(starter.raster.ran, 'the pack believes it rasterised, because a canvas answered');
+      assert.deepEqual(starter.raster.scales, [2], 'a request that names one density writes one density — the legacy alias is not a licence to invent a 3×');
       const starterFiles = starter.raster.files.map(f => f.filename);
       assert.ok(starter.raster.files.length >= 2, `rasters landed in the pack: ${starterFiles.join(', ')}`);
       // The headline behaviour change: a JPEG photo is no longer re-encoded into PNG at every density.
@@ -6768,6 +6771,46 @@ try {
       assert.ok(starterFiles.includes('assets/webp/hero-photo@2x.webp'), 'with a modern sibling at the chosen density');
       assert.ok(!starterFiles.includes('assets/png/hero-photo@2x.png'), 'and NOT a lossless re-encode of a lossy photo');
       assert.ok(!starter.raster.failed.length, `none failed: ${starter.raster.failed.map(f => f.reason).join(' | ')}`);
+      // --- 6b2. the budget is a number someone chose. 20 icons asked for as PNG and WebP at three densities is
+      // 120 encodes, and a ZIP that hangs the tab for 120 canvas writes is worse than one that stops and says so.
+      const crowd = {
+        version: 1, id: 'cd', name: 'Crowd', status: 'ready', source: 'demo', updatedAt: '2026-12-16T00:00:00.000Z',
+        width: 24, height: 24, backgroundColor: '#FFF', tokens: [],
+        root: { id: 'r', name: 'r', type: 'FRAME', x: 0, y: 0, width: 24, height: 24, children: [] },
+        assets: Array.from({ length: 20 }, (_, i) => ({
+          id: `i${i}`, name: `Icon ${i}`, format: 'SVG', width: 24, height: 24,
+          svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M${i} 0H24"/></svg>`
+        }))
+      };
+      const crowded = planRasterJobs(crowd.assets, { scales: [1, 2, 3], formats: ['png', 'webp'], canEncode: () => true });
+      assert.equal(crowd.assets.length, 20, 'the fixture is as wide as the claim');
+      assert.ok(crowded.requested > assetMod.MAX_RASTER_JOBS, `the request must exceed the budget to prove anything: ${crowded.requested} vs ${assetMod.MAX_RASTER_JOBS}`);
+      assert.equal(crowded.jobs.length, assetMod.MAX_RASTER_JOBS, 'the plan stops at the budget it ships with');
+      assert.ok(
+        crowded.skipped.some(x => x.reason.includes(`${assetMod.MAX_RASTER_JOBS}-encode budget`)),
+        `and the overflow is explained with the real number: ${crowded.skipped.map(x => x.reason)[0]}`
+      );
+
+      // --- 6c. several densities in ONE zip, through the same canvas. The single `pngScale` the panel used to
+      // hand over is only the legacy alias of `rasterScales`, so this is the call the UI really makes.
+      const densityFiles = densityPack.raster.files.map(f => f.filename);
+      assert.deepEqual(densityPack.raster.scales, [1, 2], `the report names every density that ran: ${densityPack.raster.scales.join(', ')}`);
+      assert.ok(densityFiles.includes('webp/hero-photo.webp'), `1× takes no suffix: ${densityFiles.join(', ')}`);
+      assert.ok(densityFiles.includes('webp/hero-photo@2x.webp'), 'and the same asset also ships 2×');
+      // The two archives differ in layout on purpose — a starter pack nests its rasters, an assets pack is all
+      // rasters — so what proves multi-density is that BOTH paths come from the same report the artefacts read.
+      assert.ok(starterFiles.every(f => f.startsWith('assets/')), `the starter pack nests: ${starterFiles.join(', ')}`);
+      assert.ok(densityFiles.every(f => !f.startsWith('assets/')), 'the assets-only pack writes at the archive root');
+      assert.equal(new Set(densityFiles).size, densityFiles.length, `no filename is written twice: ${densityFiles.join(', ')}`);
+      assert.ok(!densityFiles.some(f => f.includes('hero-photo@2x.png')), 'the JPEG → PNG refusal holds at every density, not just the first');
+      assert.equal(
+        densityPack.raster.bytes,
+        densityPack.raster.files.reduce((sum, f) => sum + f.bytes, 0),
+        'the byte total the ZIP title quotes is the sum of the files it lists'
+      );
+      const densityManifest = assetMod.buildAssetsManifest(rasterDeck, deckAssets, densityPack.raster);
+      assert.ok(densityManifest.includes('webp/hero-photo@2x.webp'), 'the manifest itemises each density at the path that ZIP uses');
+      assert.ok(!/^.*\bwritten\b.*hero-photo@2x\.png.*$/m.test(densityManifest), 'and never lists a refused one as written');
       const zipText = new TextDecoder('latin1').decode(new Uint8Array(await starter.blob.arrayBuffer()));
       for (const wanted of ['assets/jpeg/hero-photo.jpg', 'assets/webp/hero-photo@2x.webp', 'assets/MANIFEST.md', 'HANDOFF.md']) {
         assert.ok(zipText.includes(wanted), `${wanted} is not in the ZIP that was built: ${starterFiles.join(', ')}`);
@@ -6822,11 +6865,21 @@ try {
       assert.ok(inspector.includes('canEncodeRasterFormat(f)'), 'the format chips ask the browser before offering a container');
       assert.ok(inspector.includes('disabled={!supported}'), 'AVIF is disabled, not silently ignored, when it cannot encode');
       assert.ok(inspector.includes('rasterFormats'), 'the chosen formats reach both ZIP builders');
-      assert.ok((inspector.match(/buildAssetsOnlyZip\(bundle, pngScale, rasterFormats\)/g) || []).length === 1);
+      assert.ok(
+        inspector.includes('buildAssetsOnlyZip(bundle, primaryScale, rasterFormats, { rasterScales: pngScales })'),
+        'the assets ZIP is handed the whole density set, not the last chip clicked'
+      );
+      assert.ok(inspector.includes('rasterScales: pngScales'), 'and so is the starter pack');
+      assert.ok(inspector.includes('useState<PngScale[]>([2])'), 'the default is the density the old single choice used, so nothing changes until a second one is turned on');
+      assert.ok(inspector.includes('prev.length > 1 ? prev.filter(x => x !== n) : prev'), 'the last density cannot be switched off');
+      assert.ok(inspector.includes('aria-label="Raster export densities"'), 'the group announces densities, not a PNG scale');
+      assert.ok(inspector.includes('${scaleLabel} ${rasterLabel} as ZIP'), 'the ZIP title lists every density it will write');
+      assert.ok(!/setPngScale\(/.test(inspector), 'no code path is left selecting a single density');
       assert.ok(inspector.includes('sourceFormat: sniffRasterSourceFormat(layer.imageUrl)'), 'the single-asset export sniffs too');
       assert.ok(inspector.includes('asset-format-note'), 'the panel states declared vs actual to the person exporting');
       const share = fs.readFileSync(path.join(WEB_DIR, 'src/components/ShareModal.tsx'), 'utf8');
       assert.ok(/rasterFormats: \['png', 'webp'\]/.test(share), 'the one-click pack carries the lossless master and the modern sibling');
+      assert.ok(/rasterScales: \[1, 2\] as const/.test(share), 'the share pack ships 1× and 2× together');
       assert.ok(share.includes('rasters'), 'and the toast reports how many it wrote');
       const css = fs.readFileSync(path.join(WEB_DIR, 'src/styles.css'), 'utf8');
       assert.ok(css.includes('.asset-format-note'), 'the note has a style');

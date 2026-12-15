@@ -287,7 +287,16 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   onRefreshTeamSync
 }) => {
   const [tab, setTab] = useState<'inspect' | 'code' | 'tokens' | 'assets' | 'a11y'>('inspect');
-  const [pngScale, setPngScale] = useState<PngScale>(2);
+  // Which densities an export may write, ascending and never empty. A set rather than one choice, because the plan
+  // clamps per asset: a photo whose source holds 120 pixels ships those pixels whatever density is asked for, and
+  // says so in MANIFEST.md, while the same ZIP still carries the real 3× icons.
+  const [pngScales, setPngScales] = useState<PngScale[]>([2]);
+  const primaryScale = pngScales[0] ?? 2;
+  const scaleLabel = `${pngScales.join('\u00d7/')}\u00d7`;
+  const toggleScale = (n: PngScale) =>
+    setPngScales(prev =>
+      prev.includes(n) ? (prev.length > 1 ? prev.filter(x => x !== n) : prev) : [...prev, n].sort((a, b) => a - b)
+    );
   const [lastRaster, setLastRaster] = useState<RasterReport | null>(null);
   // Which containers a ZIP may write. AVIF is listed only if this browser can really encode it — canvas answers
   // an unsupported type with PNG bytes and no error, so an AVIF button would be a promise to ship a lie.
@@ -811,7 +820,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
         responsive: sizingMode.responsive,
         activeMode: activeMode || undefined,
         includePngs: true,
-        pngScale,
+        rasterScales: pngScales,
         rasterFormats
       });
       triggerBlobDownload(blob, filename);
@@ -828,7 +837,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     if (exportingAssetsZip || screenAssets.length === 0) return;
     setExportingAssetsZip(true);
     try {
-      const { blob, filename, fileCount, raster } = await buildAssetsOnlyZip(bundle, pngScale, rasterFormats);
+      const { blob, filename, fileCount, raster } = await buildAssetsOnlyZip(bundle, primaryScale, rasterFormats, { rasterScales: pngScales });
       triggerBlobDownload(blob, filename);
       setLastRaster(raster);
       onNotify(`Downloaded ${filename} (${fileCount} files${describeRasterCount(raster)})`);
@@ -839,7 +848,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     }
   };
 
-  const handleExportAssetPng = async (asset: AssetEntry, scale: PngScale = pngScale) => {
+  const handleExportAssetPng = async (asset: AssetEntry, scale: PngScale = primaryScale) => {
     setExportingPngId(asset.id);
     try {
       const filename = await downloadAssetRaster(asset, primaryRaster, scale);
@@ -1136,15 +1145,15 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       type="button"
                       className="asset-act-btn"
                       disabled={exportingPngId === selectedLayerAsset.id}
-                      onClick={() => handleExportAssetPng(selectedLayerAsset, pngScale)}
-                      title={`Rasterize & download ${pngScale}× ${primaryRaster.toUpperCase()}`}
+                      onClick={() => handleExportAssetPng(selectedLayerAsset)}
+                      title={`Rasterize & download ${primaryScale}× ${primaryRaster.toUpperCase()}`}
                     >
                       {exportingPngId === selectedLayerAsset.id ? (
                         <Loader2 size={10} className="spin" />
                       ) : (
                         <Download size={10} />
                       )}
-                      <span>{pngScale}× {primaryRaster.toUpperCase()}</span>
+                      <span>{primaryScale}× {primaryRaster.toUpperCase()}</span>
                     </button>
                   </div>
                 </div>
@@ -2614,18 +2623,29 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       );
                     })}
                   </div>
-                  <div className="seg-inline" role="group" aria-label="PNG export scale">
-                    {([1, 2, 3] as const).map(s => (
-                      <button
-                        key={s}
-                        type="button"
-                        className={pngScale === s ? 'active' : ''}
-                        onClick={() => setPngScale(s)}
-                        title={`Export PNGs at ${s}× resolution`}
-                      >
-                        {s}×
-                      </button>
-                    ))}
+                  <div className="seg-inline" role="group" aria-label="Raster export densities">
+                    {([1, 2, 3] as const).map(s => {
+                      const on = pngScales.includes(s);
+                      return (
+                        <button
+                          key={s}
+                          type="button"
+                          className={on ? 'active' : ''}
+                          onClick={() => toggleScale(s)}
+                          // The last density cannot be switched off: a ZIP with no density holds no rasters at all,
+                          // and a control that silently empties the archive is worse than one that refuses.
+                          disabled={on && pngScales.length === 1}
+                          title={
+                            on && pngScales.length === 1
+                              ? `${s}× is the only density left — turn another one on before switching this off`
+                              : `Include ${s}× rasters in the exports (${pngScales.join('\u00d7/')}\u00d7 selected)`
+                          }
+                          aria-pressed={on}
+                        >
+                          {s}×
+                        </button>
+                      );
+                    })}
                   </div>
                   {screenAssets.length > 0 && (
                     <button
@@ -2633,7 +2653,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       className="text-action"
                       onClick={handleDownloadAssetsZip}
                       disabled={exportingAssetsZip}
-                      title={`Download all SVGs, React TSX icons & ${pngScale}× ${rasterLabel} as ZIP`}
+                      title={`Download all SVGs, React TSX icons & ${scaleLabel} ${rasterLabel} as ZIP`}
                     >
                       {exportingAssetsZip ? 'Packing…' : 'All .zip'}
                     </button>
@@ -2720,11 +2740,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                             type="button"
                             className="asset-act-btn"
                             disabled={isPngBusy}
-                            onClick={() => handleExportAssetPng(a, pngScale)}
-                            title={`Render & download ${a.name} at ${pngScale}× (${primaryRaster.toUpperCase()}) — ${a.width * pngScale}×${a.height * pngScale}px, or the source's own pixels if it holds fewer`}
+                            onClick={() => handleExportAssetPng(a)}
+                            title={`Render & download ${a.name} at ${primaryScale}× (${primaryRaster.toUpperCase()}) — ${a.width * primaryScale}×${a.height * primaryScale}px, or the source's own pixels if it holds fewer`}
                           >
                             {isPngBusy ? <Loader2 size={10} className="spin" /> : <Download size={10} />}
-                            <span>{pngScale}× {primaryRaster.toUpperCase()}</span>
+                            <span>{primaryScale}× {primaryRaster.toUpperCase()}</span>
                           </button>
                           {a.svg && (
                             <button
