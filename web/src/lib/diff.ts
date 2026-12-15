@@ -33,14 +33,20 @@ export interface DiffCodeCards {
   style: DiffCodeLine[];
 }
 
-function flattenTree(root: InspectLayer): Map<string, InspectLayer> {
+function flattenTree(root: InspectLayer, parents?: Map<string, InspectLayer>): Map<string, InspectLayer> {
   const map = new Map<string, InspectLayer>();
-  const walk = (n: InspectLayer) => {
+  const walk = (n: InspectLayer, parent?: InspectLayer) => {
     map.set(n.id, n);
-    n.children?.forEach(walk);
+    if (parent && parents) parents.set(n.id, parent);
+    n.children?.forEach(c => walk(c, n));
   };
   walk(root);
   return map;
+}
+
+/** A boolean Figma property reads better as "wraps / single line" than "true / undefined". */
+function onOff(v: unknown): string {
+  return v ? 'wrap' : 'single line';
 }
 
 function fmtNum(v: number, unit: UnitMode): string {
@@ -94,7 +100,8 @@ function primaryShadowValue(layer?: InspectLayer): string | undefined {
 export function diffLayerProperties(
   before: InspectLayer | undefined,
   after: InspectLayer | undefined,
-  unit: UnitMode = 'px'
+  unit: UnitMode = 'px',
+  parents?: { before?: InspectLayer; after?: InspectLayer }
 ): PropertyDiff[] {
   const diffs: PropertyDiff[] = [];
 
@@ -129,6 +136,26 @@ export function diffLayerProperties(
     if (before.autoLayout?.direction !== after.autoLayout?.direction) {
       push('layout', 'Direction', before.autoLayout?.direction, after.autoLayout?.direction);
     }
+    if (Boolean(before.autoLayout?.wrap) !== Boolean(after.autoLayout?.wrap)) {
+      push('layout', 'Wrap', onOff(before.autoLayout?.wrap), onOff(after.autoLayout?.wrap));
+    }
+    // Position is compared *relative to the parent*, and that is the whole reason it was missing. Every x/y in
+    // a deck is absolute, so when a card moves, the twelve layers inside it "move" too — a diff that reads raw
+    // coordinates turns one edit into twelve, which is why nobody trusted the number. What changes markup is a
+    // layer moving inside its parent; a parent carrying its children along is one edit, and it is now reported
+    // once, on the parent.
+    const offX = (l: InspectLayer, par?: InspectLayer) => l.x - (par ? par.x : 0);
+    const offY = (l: InspectLayer, par?: InspectLayer) => l.y - (par ? par.y : 0);
+    const bx = Math.round(offX(before, parents?.before));
+    const by = Math.round(offY(before, parents?.before));
+    const ax = Math.round(offX(after, parents?.after));
+    const ay = Math.round(offY(after, parents?.after));
+    if (bx !== ax || by !== ay) {
+      push('layout', 'Position', `${fmtNum(bx, unit)}, ${fmtNum(by, unit)}`, `${fmtNum(ax, unit)}, ${fmtNum(ay, unit)}`);
+    }
+    const bRot = Math.abs(before.rotation || 0) > 0.1 ? `${Math.round((before.rotation || 0) * 10) / 10}°` : '';
+    const aRot = Math.abs(after.rotation || 0) > 0.1 ? `${Math.round((after.rotation || 0) * 10) / 10}°` : '';
+    push('layout', 'Rotation', bRot, aRot);
 
     const bf = primaryFillValue(before);
     const af = primaryFillValue(after);
@@ -206,14 +233,19 @@ export function diffLayerTrees(
   afterRoot: InspectLayer,
   unit: UnitMode = 'px'
 ): LayerDiffEntry[] {
-  const beforeMap = flattenTree(beforeRoot);
-  const afterMap = flattenTree(afterRoot);
+  // Parents matter for the diff for one reason: a layer's x/y is absolute, so a card that moves takes all of
+  // its children's coordinates with it. Comparing those raw numbers reports one edit as a dozen.
+  const beforeParents = new Map<string, InspectLayer>();
+  const afterParents = new Map<string, InspectLayer>();
+  const beforeMap = flattenTree(beforeRoot, beforeParents);
+  const afterMap = flattenTree(afterRoot, afterParents);
   const seen = new Set<string>();
   const entries: LayerDiffEntry[] = [];
 
   for (const [id, afterLayer] of afterMap.entries()) {
     seen.add(id);
     const beforeLayer = beforeMap.get(id);
+    const parentPair = { before: beforeParents.get(id), after: afterParents.get(id) };
     if (!beforeLayer) {
       entries.push({
         id,
@@ -224,7 +256,7 @@ export function diffLayerTrees(
         changes: diffLayerProperties(undefined, afterLayer, unit)
       });
     } else {
-      const changes = diffLayerProperties(beforeLayer, afterLayer, unit);
+      const changes = diffLayerProperties(beforeLayer, afterLayer, unit, parentPair);
       entries.push({
         id,
         name: afterLayer.name,

@@ -325,7 +325,8 @@ function pushPadding(
   props: Array<[string, string]>,
   pad: [number, number, number, number],
   unit: UnitMode,
-  fluid: boolean
+  fluid: boolean,
+  token?: string
 ): void {
   const [pt, pr, pb, pl] = pad.map(v => v || 0) as [number, number, number, number];
   if (!pt && !pr && !pb && !pl) return;
@@ -339,7 +340,9 @@ function pushPadding(
     }
     return;
   }
-  if (pt === pr && pr === pb && pb === pl) props.push(['padding', formatUnit(pt, unit)]);
+  // One token for four sides only means something when the four sides are one value; a 16/24/16/24 box bound to
+  // a single variable still gets the literal, because the variable is not the whole answer.
+  if (pt === pr && pr === pb && pb === pl) props.push(['padding', withToken(formatUnit(pt, unit), token)]);
   else if (pt === pb && pl === pr) props.push(['padding', `${formatUnit(pt, unit)} ${formatUnit(pr, unit)}`]);
   else props.push(['padding', `${formatUnit(pt, unit)} ${formatUnit(pr, unit)} ${formatUnit(pb, unit)} ${formatUnit(pl, unit)}`]);
 }
@@ -394,14 +397,14 @@ export function layerToCssMap(
       const map = { START: 'flex-start', CENTER: 'center', END: 'flex-end', SPACE_BETWEEN: 'space-between' };
       props.push(['justify-content', map[al.justifyContent]]);
     }
-    if (al.gap > 0) props.push(['gap', formatUnit(al.gap, unit)]);
+    if (al.gap > 0) props.push(['gap', withToken(formatUnit(al.gap, unit), al.gapToken)]);
     // Figma lets a wrapped stack hold a different space between rows than between columns. Printing one number
     // for both is what `gap` does, so the rows come out tight — this only fires when the file really said two.
     if (al.wrap && al.rowGap && al.rowGap !== al.gap) props.push(['row-gap', formatUnit(al.rowGap, unit)]);
     // `wrap` is the designer's own instruction and always ships; fluid mode adds the rows that a
     // narrow screen has to wrap even though nobody ticked the box.
     if (al.wrap || (responsive && isWrapRow(layer))) props.push(['flex-wrap', 'wrap']);
-    pushPadding(props, [al.paddingTop, al.paddingRight, al.paddingBottom, al.paddingLeft], unit, responsive && edgeToEdge);
+    pushPadding(props, [al.paddingTop, al.paddingRight, al.paddingBottom, al.paddingLeft], unit, responsive && edgeToEdge, al.paddingToken);
   }
 
   if (responsive) {

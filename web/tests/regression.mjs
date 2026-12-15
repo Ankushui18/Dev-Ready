@@ -1362,7 +1362,13 @@ try {
         // emits. `counterAxisSpacing` is Figma's second gap (between rows), unread until now.
         bridgeCode.includes("node.layoutWrap === 'WRAP'") &&
         bridgeCode.includes('node.counterAxisSpacing') &&
-        bridgeCode.includes("pluginVersion: '2.4.8'")
+        bridgeCode.includes("pluginVersion: '2.4.9'") &&
+        // 2.4.9: the sweep that finds this class of bug is "declared in types.ts → who writes it → who reads
+        // it". rotation / dashPattern / the spacing+radius variables were all read by real consumers and filled
+        // only by the REST importer or the demo fixture, so a pasted deck quietly lost them.
+        bridgeCode.includes('node.rotation') &&
+        bridgeCode.includes('node.dashPattern') &&
+        bridgeCode.includes("boundToken(node, ['itemSpacing']")
     );
 
     // An `IMAGE` fill is marked before it is ever carried: `{ type: 'IMAGE', scaleMode, imageHash }` is what lets
@@ -5742,6 +5748,113 @@ try {
       assert.ok(rnOut.includes("flexWrap: 'wrap'") && rnOut.includes('rowGap: 12'), 'and React Native does too');
       // Same numbers in both axes must not print a redundant declaration — `gap` already covers it.
       assert.ok(!/row-gap/.test(String(codegenMod.generateCode(grid({ rowGap: 20 }), 'css', 'px'))), 'row-gap is only emitted when the file actually said two different numbers');
+    }
+  );
+
+  await runTest(
+    'The fields only the demo deck filled: rotation, dashes, and the spacing variables the receiver already reads',
+    async () => {
+      // The sweep that finds this class of bug is mechanical: a field is declared in types.ts, some consumer
+      // reads it, and the question that decides whether the feature exists is *who writes it*. For these four
+      // the answer was "the demo fixture and the REST importer" — never the plugin, which is how almost every
+      // deck arrives. So the code was correct about a design it had never actually been given.
+      const bridgeCode = fs.readFileSync(path.join(WEB_DIR, 'figma-bridge-plugin/code.js'), 'utf8');
+      const fnSrc = (name) => {
+        const m = bridgeCode.match(new RegExp('function ' + name + '\\([\\s\\S]*?\\n\\}'));
+        assert.ok(m, `the plugin must keep ${name}() a top-level function so the suite can run it, not just read it`);
+        return m[0];
+      };
+      const names = ['round', 'rgbToHex', 'slugToken', 'boundToken', 'extractStrokes', 'extractAutoLayout', 'extractRadiusToken'];
+      const plug = new Function(names.map(fnSrc).join('\n') + `\nreturn {${names.join(',')}};`)();
+      // Names arrive out of slugToken() in the plugin, so a Figma collection path `Space/MD` reaches the wire as
+      // `space-md` — the fixture has to look like what the map actually holds, or the pins prove nothing.
+      const vars = new Map([
+        ['V:sp', { tokenName: 'space-md' }],
+        ['V:sp2', { tokenName: 'space-lg' }],
+        ['V:rad', { tokenName: 'radius-card' }]
+      ]);
+      const strokeNode = (extra) => ({
+        strokes: [{ type: 'SOLID', color: { r: 1, g: 0, b: 0 }, visible: true }],
+        strokeWeight: 1,
+        strokeAlign: 'INSIDE',
+        ...extra
+      });
+      assert.deepEqual(
+        plug.extractStrokes(strokeNode({ dashPattern: [4, 2] }), new Map())[0].dash,
+        [4, 2],
+        'a dashed border survives the trip — four codegen targets turn it into border-dashed'
+      );
+      assert.equal(
+        plug.extractStrokes(strokeNode({ dashPattern: [] }), new Map())[0].dash,
+        undefined,
+        'and an empty pattern is no dash, not dash:[]'
+      );
+      const padded = (bindings) => ({ layoutMode: 'HORIZONTAL', itemSpacing: 16, paddingTop: 16, paddingRight: 16, paddingBottom: 16, paddingLeft: 16, boundVariables: bindings });
+      const al1 = plug.extractAutoLayout(padded({ itemSpacing: { id: 'V:sp' }, paddingTop: { id: 'V:sp' }, paddingRight: { id: 'V:sp' }, paddingBottom: { id: 'V:sp' }, paddingLeft: { id: 'V:sp' } }), vars);
+      assert.deepEqual({ gapToken: al1.gapToken, paddingToken: al1.paddingToken }, { gapToken: '--space-md', paddingToken: '--space-md' }, 'a wrapped-up spacing scale arrives named, not as bare numbers');
+      assert.equal(
+        plug.extractAutoLayout(padded({ itemSpacing: { id: 'V:sp' }, paddingLeft: { id: 'V:sp2' } }), vars).paddingToken,
+        undefined,
+        'four sides on two different variables are not one padding token, and the plugin must not pick a favourite'
+      );
+      assert.ok(
+        !/gapToken|paddingToken/.test(JSON.stringify(plug.extractAutoLayout({ layoutMode: 'VERTICAL', itemSpacing: 8 }, vars))),
+        'an unbound value serialises to nothing rather than null — every auto-layout node pays for the keys it carries'
+      );
+      assert.equal(plug.extractRadiusToken({ boundVariables: { cornerRadius: { id: 'V:rad' } } }, vars), '--radius-card', 'a unified corner reports its variable');
+      assert.equal(
+        plug.extractRadiusToken({ boundVariables: { topLeftRadius: { id: 'V:rad' }, topRightRadius: { id: 'V:rad' }, bottomLeftRadius: { id: 'V:rad' }, bottomRightRadius: { id: 'V:rad' } } }, vars),
+        '--radius-card',
+        'so do four corners that agree'
+      );
+      assert.equal(plug.extractRadiusToken({ boundVariables: { topLeftRadius: { id: 'V:rad' }, topRightRadius: { id: 'V:sp' } } }, vars), null, 'four corners that disagree report nothing');
+      assert.ok(/rotation: Math\.abs\(node\.rotation \|\| 0\) > 0\.1/.test(bridgeCode), 'the plugin reads Figma’s bounding-box rotation, which five consumers already apply as rotate()');
+
+      // ...and the reader half: the tokens have to end up in the file a developer pastes.
+      const tokLayer = (over) => ({
+        id: 'card', name: 'Card', type: 'FRAME', x: 0, y: 0, width: 320, height: 120, children: [],
+        autoLayout: { direction: 'HORIZONTAL', gap: 16, paddingTop: 16, paddingRight: 16, paddingBottom: 16, paddingLeft: 16, ...over },
+        radius: 16, radiusToken: '--radius-card'
+      });
+      const cssTok = String(codegenMod.generateCode(tokLayer({ gapToken: '--space-md', paddingToken: '--space-md' }), 'css', 'px'));
+      assert.ok(/gap: var\(--space-md, 16px\)/.test(cssTok), 'gap is emitted as the variable the designer bound, with the px value as the fallback');
+      assert.ok(/padding: var\(--space-md, 16px\)/.test(cssTok), 'and so is padding');
+      assert.ok(/border-radius: var\(--radius-card, 16px\)/.test(cssTok), 'and the corner');
+      const cssPlain = String(codegenMod.generateCode(tokLayer({}), 'css', 'px'));
+      assert.ok(/gap: 16px/.test(cssPlain) && !/var\(--space/.test(cssPlain), 'a file that bound nothing still gets the literal — no invented tokens');
+      // Sides that differ cannot be named by one token, however the file was bound.
+      const mixed = { ...tokLayer({}), autoLayout: { direction: 'HORIZONTAL', gap: 16, paddingTop: 16, paddingRight: 24, paddingBottom: 16, paddingLeft: 24, paddingToken: '--space-md' } };
+      assert.ok(!/padding: var\(--space-md/.test(String(codegenMod.generateCode(mixed, 'css', 'px'))), 'one token over 16/24/16/24 would be a lie, so the literal ships');
+
+      // Version diff could not see a layer move: width, height, padding, gap, fills and radius were compared and
+      // x/y were not — while every coordinate in a deck is absolute, so a naive fix reports one edit as twelve.
+      const tree = (mut) => {
+        const t = { id: 'r', name: 'Root', type: 'FRAME', x: 0, y: 0, width: 390, height: 800, children: [
+          { id: 'card', name: 'Card', type: 'FRAME', x: 16, y: 24, width: 358, height: 120, children: [
+            { id: 'ttl', name: 'Title', type: 'TEXT', x: 32, y: 40, width: 120, height: 20, text: 'Hi', children: [] }
+          ] }
+        ] };
+        if (mut) mut(t);
+        return t;
+      };
+      const edited = (a, b) => diffMod.diffLayerTrees(a, b, 'px').filter(n => n.status !== 'unchanged').map(n => `${n.name}:${n.status}(${(n.changes || []).map(c => c.property).join('+')})`);
+      assert.deepEqual(edited(tree(), tree()), [], 'a design against itself is an empty changelog');
+      assert.deepEqual(edited(tree(), tree(t => { t.children[0].children[0].x = 40; })), ['Title:edited(Position)'], 'a layer that moved inside its parent is reported, with the property named');
+      const carried = edited(tree(), tree(t => { t.children[0].x += 8; t.children[0].children[0].x += 8; }));
+      assert.deepEqual(carried, ['Card:edited(Position)'], 'a card that moves carries its children: one edit, reported once on the thing that moved');
+      assert.deepEqual(edited(tree(), tree(t => { t.children[0].rotation = 12; })), ['Card:edited(Rotation)'], 'a turn is a change a developer has to reproduce');
+      assert.deepEqual(edited(tree(), tree(t => { t.children[0].rotation = 0.02; })), [], 'and Figma’s float noise under a tenth of a degree is not');
+      assert.ok(
+        edited(tree(), tree(t => { t.children[0].autoLayout = { direction: 'HORIZONTAL', gap: 8, paddingTop: 0, paddingRight: 0, paddingBottom: 0, paddingLeft: 0, wrap: true }; })).some(s => s.includes('Wrap')),
+        'wrap is a layout decision, so toggling it shows up next to 2.4.8 finally carrying it'
+      );
+
+      // The touch-target rule had a name test and nothing else: a component instance is named `Instance 42`,
+      // and the name that says what it IS lives in componentName.
+      const inst = (over) => ({ id: 'i1', name: 'Instance 42', type: 'FRAME', x: 0, y: 0, width: 24, height: 24, children: [], ...over });
+      const touchOf = (layer) => a11yMod.runA11yAudit({ id: 'r', name: 'R', type: 'FRAME', x: 0, y: 0, width: 390, height: 800, children: [layer] }, '#FFFFFF').filter(f => f.category === 'touch-target');
+      assert.equal(touchOf(inst({ componentName: 'Button/Icon' })).length, 1, 'a 24px icon button from a component library is a tap target, and a 24px tap target is a finding');
+      assert.equal(touchOf(inst({})).length, 0, 'a 24px frame that says nothing about being interactive is not — the rule names buttons, it does not invent them');
     }
   );
 
