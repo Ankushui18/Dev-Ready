@@ -1357,7 +1357,12 @@ try {
         bridgeCode.includes('isPureIconContainer') &&
         bridgeCode.includes('collectPageArtboards') &&
         bridgeCode.includes('resolveExtractionTargets') &&
-        bridgeCode.includes("pluginVersion: '2.4.7'")
+        // 2.4.8: the plugin is the path almost every deck takes, and it was the one path that never asked Figma
+        // for `layoutWrap` — so a pasted wrapping grid lost the wrap its own type declares and its own codegen
+        // emits. `counterAxisSpacing` is Figma's second gap (between rows), unread until now.
+        bridgeCode.includes("node.layoutWrap === 'WRAP'") &&
+        bridgeCode.includes('node.counterAxisSpacing') &&
+        bridgeCode.includes("pluginVersion: '2.4.8'")
     );
 
     // An `IMAGE` fill is marked before it is ever carried: `{ type: 'IMAGE', scaleMode, imageHash }` is what lets
@@ -5590,6 +5595,153 @@ try {
         /SMALL_MARKER_MAX_SIDE = 96/.test(renderSrc) && /SMALL_MARKERS_TOLERATED = 6/.test(renderSrc),
         'the raster fallback is decided by how big the loss is, not by whether any loss exists'
       );
+    }
+  );
+
+  await runTest(
+    'Colour is one value not four spellings, and the design review measures the scale the file actually uses',
+    async () => {
+      const cMod = await loadBuilt('lib/color.js');
+      const mMod = await loadBuilt('lib/measure.js');
+      const { paletteKey, colorsInCss } = cMod;
+      // The same blue reaches the app four different ways: Figma's raw payload sends `rgb(13, 153, 255)`, a
+      // token in a .devready.json sends `#0d99ff`, a Zeplin/Supernova export sends `rgb(13 153 255)`, and a
+      // human types `#0D99FF`. Every comparison that uses the raw string instead of the colour treats them as
+      // four colours, which is how a 12-colour file ends up with a 40-swatch palette and 40 fake lint warnings.
+      const blue = ['#0d99ff', '#0D99FF', 'rgb(13, 153, 255)', 'rgb(13 153 255)'];
+      assert.deepEqual([...new Set(blue.map(b => paletteKey(b)))], ['#0D99FF'], 'four spellings, one key');
+      assert.equal(paletteKey('hsl(210, 100%, 50%)'), '#0080FF', 'and a colour nobody writes in hex still canonicalises');
+      assert.equal(paletteKey('#fff'), '#FFFFFF', 'the short form is expanded, or #fff and #FFFFFF sit on two swatches');
+      assert.equal(paletteKey('rgba(10 20 30 / .5)'), '#0A141E80', 'CSS4 slash syntax keeps its alpha in the key');
+      assert.equal(paletteKey('rgba(10, 20, 30, 0.5)'), '#0A141E80', 'the same translucent colour in the older grammar is the same swatch');
+      assert.equal(paletteKey('#0D99FF', 0.5), '#0D99FF80', 'a fill opacity that lives outside the colour is folded into it');
+      assert.equal(paletteKey('#0D99FF', 0), '#0D99FF', 'an opacity of 0 is missing data, not full transparency');
+      assert.equal(paletteKey('not-a-colour'), null, 'and a value that is not a colour is null, so callers filter instead of guessing');
+      assert.equal(paletteKey(undefined), null, 'including nothing at all');
+      // The scanner for colours that hide inside CSS strings — a gradient is one string with one colour per stop.
+      assert.deepEqual(colorsInCss('linear-gradient(180deg, #0A0A0A 0%, rgb(240 240 240) 100%)').length, 2, 'a gradient contributes its stops');
+      assert.deepEqual(colorsInCss('0px 1px 2px rgba(15, 23, 42, 0.18)'), ['rgba(15, 23, 42, 0.18)'], 'a shadow contributes its tint');
+      assert.deepEqual(colorsInCss('url(#noise) 12px solid'), [], 'a string with no colour in it yields none');
+      assert.deepEqual(colorsInCss('rgba(999, 0, 0)'), [], 'and a broken colour is rejected rather than passed through');
+
+      const richDeck = {
+        id: 'rich',
+        name: 'Rich',
+        tokens: [{ name: 'brand', category: 'color', value: 'rgb(13 153 255)' }],
+        assets: [],
+        root: {
+          id: 'r', type: 'FRAME', x: 0, y: 0, width: 390, height: 800, children: [
+            {
+              id: 'card', name: 'Card', type: 'FRAME', x: 0, y: 0, width: 340, height: 200, children: [],
+              strokes: [{ color: '#14171F', width: 1 }],
+              fills: [{ type: 'GRADIENT_LINEAR', gradient: 'linear-gradient(180deg, #0A0A0A, rgb(240 240 240))' }],
+              effects: [{ type: 'DROP_SHADOW', color: 'rgba(15, 23, 42, 0.18)' }]
+            },
+            { id: 'tint', name: 'Tint', type: 'RECT', x: 0, y: 0, width: 24, height: 24, children: [], fills: [{ type: 'SOLID', color: '#0D99FF', opacity: 0.5 }] },
+            { id: 'same', name: 'Same', type: 'RECT', x: 0, y: 0, width: 24, height: 24, children: [], fills: [{ type: 'SOLID', color: 'rgb(13, 153, 255)' }] },
+            { id: 'bogus', name: 'Bogus', type: 'RECT', x: 0, y: 0, width: 24, height: 24, children: [], fills: [{ type: 'SOLID', color: 'var(--ink)' }] }
+          ]
+        }
+      };
+      const guide = styleguideMod.buildStyleguide([richDeck]);
+      const palette = guide.colors.map(c => c.hex);
+      // A developer picks colours out of this list, so a colour that is painted but absent is a colour they will
+      // hard-code. Borders, gradient stops and shadow tints are all painted.
+      assert.ok(palette.includes('#14171F'), 'a border colour belongs in the palette');
+      assert.ok(palette.includes('#0A0A0A') && palette.includes('#F0F0F0'), 'both gradient stops belong in it');
+      assert.ok(palette.includes('#0F172A2E'), 'and so does the shadow tint, alpha and all');
+      assert.ok(palette.includes('#0D99FF80'), 'a 50% fill is shown as the translucent colour it is');
+      assert.equal(palette.filter(h => h === '#0D99FF').length, 1, 'the token and the identically-coloured fill are one swatch');
+      assert.ok(!palette.includes('VAR(--INK)'), 'a CSS variable name is not a colour and is not printed as one');
+      assert.equal(guide.colors.find(c => c.hex === '#0D99FF').tokenName, 'brand', 'the swatch keeps the token name that came from the other spelling');
+
+      const trackedDeck = {
+        id: 'ty', name: 'Ty', tokens: [], assets: [],
+        root: {
+          id: 'r', type: 'FRAME', x: 0, y: 0, width: 390, height: 800, children: [
+            { id: 'a', name: 'Kicker', type: 'TEXT', x: 0, y: 0, width: 60, height: 16, text: 'Kicker', children: [], typography: { fontFamily: 'Inter', fontWeight: 700, fontSize: 12, lineHeight: 16, letterSpacing: -0.2 } },
+            { id: 'b', name: 'Body', type: 'TEXT', x: 0, y: 0, width: 60, height: 16, text: 'Body', children: [], typography: { fontFamily: 'Inter', fontWeight: 700, fontSize: 12, lineHeight: 16, letterSpacing: 0 } },
+            { id: 'c', name: 'Upper', type: 'TEXT', x: 0, y: 0, width: 60, height: 16, text: 'Upper', children: [], typography: { fontFamily: 'Inter', fontWeight: 700, fontSize: 12, lineHeight: 16, letterSpacing: 0, textTransform: 'UPPERCASE' } }
+          ]
+        }
+      };
+      const typeRows = styleguideMod.buildStyleguide([trackedDeck]).typography;
+      assert.equal(typeRows.length, 3, 'tracking and casing are part of a text style, so three styles print three rows');
+      assert.equal(typeRows[0].letterSpacing, -0.2, 'and the row carries the value a developer has to copy');
+      assert.equal(typeRows[2].textTransform, 'UPPERCASE', 'including the one that changes what the words look like');
+
+      const lintDeck = (name, tokens, children) => ({ id: name, name, tokens, backgroundColor: '#ffffff', root: { id: 'r', type: 'FRAME', x: 0, y: 0, width: 390, height: 800, children } });
+      const spelled = lintMod.runDesignLint(lintDeck('spelled', [
+        { name: '--brand', category: 'color', value: '#0D99FF' }
+      ], [
+        { id: 'btn', name: 'Primary button', type: 'RECT', x: 0, y: 0, width: 120, height: 44, children: [], fills: [{ type: 'SOLID', color: 'rgb(13, 153, 255)' }] },
+        { id: 'off', name: 'One-off', type: 'RECT', x: 0, y: 0, width: 120, height: 44, children: [], strokes: [{ color: '#FF5500', width: 1 }] }
+      ]));
+      const spelledMsgs = spelled.issues.map(i => i.message);
+      assert.ok(!spelledMsgs.some(m => m.includes('rgb(13, 153, 255)')), 'a fill that IS the token is no longer called hardcoded — a rule that cries wolf is a rule nobody reads');
+      assert.ok(spelledMsgs.some(m => m.startsWith('Hardcoded border')), 'a border colour is checked too, not only fills');
+      // A file built on 2px hairlines is not a file built on 4px: the old hardcoded step flagged every row in it.
+      const twoPoint = lintMod.runDesignLint(lintDeck('2pt', [{ name: '--gap', category: 'spacing', value: '2' }],
+        [1, 2, 3, 4].map(i => ({ id: 'l' + i, name: 'Row ' + i, type: 'FRAME', x: 0, y: 0, width: 100, height: 20, children: [], autoLayout: { direction: 'HORIZONTAL', gap: 2 * i + 2, paddingTop: 6, paddingRight: 10, paddingBottom: 6, paddingLeft: 10 } }))));
+      assert.equal(twoPoint.counts.grid, 0, 'spacing on the scale the file uses is not a finding');
+      const sides = lintMod.runDesignLint(lintDeck('sides', [{ name: '--sp', category: 'spacing', value: '16' }],
+        [{ id: 'x', name: 'Promo input', type: 'FRAME', x: 0, y: 0, width: 300, height: 44, children: [], autoLayout: { direction: 'HORIZONTAL', gap: 15, paddingTop: 15, paddingRight: 14, paddingBottom: 15, paddingLeft: 14 } }]));
+      const sideMsg = sides.issues.find(i => i.category === 'grid').message;
+      assert.ok(sideMsg.includes('padding-top') && sideMsg.includes('padding-left'), 'every off-scale side is named, not the first one — fixing one padding of four leaves the rest in the CSS');
+      assert.ok(sideMsg.includes('4px grid'), 'and the message quotes the step it measured against');
+      const lintSrc = fs.readFileSync(path.join(WEB_DIR, 'src/lib/lint.ts'), 'utf8');
+      assert.ok(!lintSrc.includes('Off 4px grid ('), 'no hardcoded 4 remains in the grid message');
+      assert.ok(/detectGridBase\(layers\)/.test(lintSrc), 'the step is inferred from the deck before any layer is judged');
+
+      // Two guards on the number formatter, because 56 call sites feed it from `layer.width`, percentage maths
+      // and `?? 0` fallbacks, and its output goes into files people paste into production.
+      assert.equal(mMod.formatUnit(NaN, 'px'), '0px', 'a missing length prints 0px, never NaNpx');
+      assert.equal(mMod.formatUnit(Infinity, 'px'), '0px', 'an Infinity from a bad percentage never reaches the clipboard');
+      assert.equal(mMod.formatUnit(12, 'rem', 0), '0.75rem', 'a root font size of 0 falls back to 16 instead of being divided by');
+      assert.equal(mMod.formatUnit(12, 'rem', 16), '0.75rem', 'and the normal path is untouched');
+      assert.equal(mMod.formatUnit(12, 'rem'), '0.75rem', 'the default base is still 16');
+      // A layer with no area contains exactly one point, so the old hit test let an invisible 0x0 node swallow the
+      // click that the painted layer under it needed. Paint order decides: the last sibling is on top.
+      const stackRoot = {
+        id: 'root', type: 'FRAME', x: 0, y: 0, width: 300, height: 300, children: [
+          { id: 'real', type: 'RECT', x: 0, y: 0, width: 100, height: 100, children: [] },
+          { id: 'zero', type: 'RECT', x: 50, y: 50, width: 0, height: 0, children: [] }
+        ]
+      };
+      assert.equal(mMod.hitTestLayer(stackRoot, 50, 50).id, 'real', 'a zero-area layer does not steal the click from what is painted');
+      assert.equal(mMod.hitTestLayer(stackRoot, 150, 150).id, 'root', 'and a frame with an empty middle is still clickable');
+
+      // A wrapped stack is a grid, not a line. DevReady's own type declares `wrap`, the REST importer reads
+      // Figma's `layoutWrap`, and three codegen targets emit `flex-wrap` from it — but the bridge plugin, which
+      // is how almost every deck arrives, never asked Figma for the property. So the whole family of wrap output
+      // was silently dead for pasted designs, and the canvas drew one gap of four.
+      const chips = [[0, 0], [40, 0], [0, 70], [40, 70]].map((p, i) => ({ id: 'c' + i, name: 'Chip ' + i, type: 'RECT', x: p[0], y: p[1], width: 20, height: 50, children: [] }));
+      const wrapAl = { direction: 'HORIZONTAL', gap: 20, rowGap: 12, wrap: true, paddingTop: 0, paddingRight: 0, paddingBottom: 0, paddingLeft: 0 };
+      const grid = (over) => ({ id: 'g', name: 'Chip grid', type: 'FRAME', x: 0, y: 0, width: 100, height: 150, children: chips, autoLayout: { ...wrapAl, ...over } });
+      const wrapGaps = mMod.computeGapOverlays(grid({}));
+      assert.equal(wrapGaps.length, 3, 'a 2x2 wrap grid has three spaces between neighbours: two in the rows, one between them');
+      assert.ok(wrapGaps.some(g => g.id.startsWith('gap-row-')), 'the space between the two rows gets its own band');
+      const rowBand = wrapGaps.find(g => g.id.startsWith('gap-row-'));
+      assert.equal(rowBand.value, 70 - 50, 'measured from the painted geometry, not from whatever gap the container claims');
+      assert.ok(rowBand.width >= 60, 'and the band spans the two rows it sits between');
+      assert.equal(wrapGaps.filter(g => /^gap-h-/.test(g.id)).length, 2, 'each row keeps its own in-row gaps');
+      assert.equal(mMod.computeGapOverlays(grid({ wrap: false })).length, 1, 'a stack that does not wrap keeps the single-line answer it always gave');
+      const apiMod = await loadBuilt('lib/figmaApi.js');
+      assert.deepEqual(
+        { wrap: apiMod.convertAutoLayout({ layoutMode: 'HORIZONTAL', itemSpacing: 20, layoutWrap: 'WRAP', counterAxisSpacing: 12, paddingTop: 0, paddingRight: 0, paddingBottom: 0, paddingLeft: 0 }).wrap,
+          rowGap: apiMod.convertAutoLayout({ layoutMode: 'HORIZONTAL', itemSpacing: 20, layoutWrap: 'WRAP', counterAxisSpacing: 12 }).rowGap },
+        { wrap: true, rowGap: 12 }, 'the REST importer maps both Figma properties onto the spec');
+      assert.equal(apiMod.convertAutoLayout({ layoutMode: 'HORIZONTAL', itemSpacing: 20, layoutWrap: 'NO_WRAP' }).rowGap, undefined, 'a single-line stack reports no row spacing');
+      const codegenMod = await loadBuilt('lib/codegen.js');
+      const cssTxt = String(codegenMod.generateCode(grid({}), 'css', 'px'));
+      assert.ok(/flex-wrap: wrap/.test(cssTxt), 'CSS ships the wrap the designer asked for');
+      assert.ok(/row-gap: 12px/.test(cssTxt), 'and the row spacing, which `gap: 20px` alone would print as 20');
+      const twOut = String(codegenMod.generateCode(grid({}), 'react-tailwind-ts', 'px'));
+      assert.ok(twOut.includes('flex-wrap') && twOut.includes('gap-y-[12px]'), 'Tailwind gets the same two numbers');
+      const rnOut = String(codegenMod.generateCode(grid({}), 'react-native', 'px'));
+      assert.ok(rnOut.includes("flexWrap: 'wrap'") && rnOut.includes('rowGap: 12'), 'and React Native does too');
+      // Same numbers in both axes must not print a redundant declaration — `gap` already covers it.
+      assert.ok(!/row-gap/.test(String(codegenMod.generateCode(grid({ rowGap: 20 }), 'css', 'px'))), 'row-gap is only emitted when the file actually said two different numbers');
     }
   );
 

@@ -434,6 +434,58 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   last `runTest`, so failures in a suite appended after it never reached the summary or the exit code. Bridge is
   `2.4.7`. **Still not exercised in a real Figma Desktop session** — `figma.com` is unreachable from this sandbox.
 
+### Fixed — a Zeplin-parity pass (colours, the design review, and the wrap nobody could see)
+- **One colour is now one value, whatever spelling it arrived in.** A colour reaches the app as four strings:
+  `#0d99ff` from a token, `rgb(13, 153, 255)` from a raw Figma payload, `rgb(13 153 255)` from a Zeplin or
+  Supernova export, `hsl(210, 100%, 50%)` from a hand-typed fill. `canonicalColor` deliberately keeps the
+  spelling a colour arrived in — right for codegen, wrong as a comparison key — so every place that compared
+  colours by string treated them as different. New `paletteKey(input, opacity)` in `web/src/lib/color.ts`
+  returns upper-case `#RRGGBB` / `#RRGGBBAA` expanded from the channels (`#fff` and `#FFFFFF` are one swatch),
+  folding a fill's `opacity` into the key; `colorsInCss(value)` pulls every colour out of a `linear-gradient()`
+  or a shadow string, filtered through `canonicalColor` so junk is rejected instead of passed through.
+- **The styleguide was missing most of the palette.** `buildStyleguide()` read only `type === 'SOLID'` fills and
+  ignored their `opacity`, so border colours, gradient stops and shadow tints — all of them values a developer
+  ends up hard-coding — never reached the guide, a 50% blue printed as opaque, and a token whose value was
+  `rgb(13 153 255)` was skipped outright by a hex-only regex. The fill loop is now one `addColor` collector fed
+  by fills (with opacity), gradient stops, strokes and effect colours; a deck of six differently-spelled blues
+  prints one swatch. Typography rows merged styles that differed only by tracking (`Inter|400|14|20`), so the
+  `-0.2px` a developer had to guess at was nowhere; the key and the entry now carry `letterSpacing`, `italic` and
+  `textTransform`, and 14/20 at −0.2 / 0 / UPPERCASE is three rows instead of one.
+- **The design lint stopped crying wolf, and started finishing its sentences.** `runDesignLint` compared a fill
+  against the token list with `f.color.trim().toLowerCase()`, so *every* pasted fill was reported as
+  "Hardcoded fill rgb(13, 153, 255) (no design token)" — including the one that **is** the `#0D99FF` token; a
+  panel that says that is a panel nobody reads. Both sides now go through `paletteKey`, borders are checked as
+  well as fills, and the off-grid rule infers the step the file actually uses (`detectGridBase`, 8 → 4 → 2 at a
+  70% majority) instead of hardcoding 4: a deck built on 2px hairlines used to produce four false findings and
+  now produces none, the demo analytics deck went from ten grid findings to six and every remaining one is an
+  odd value, and a `15/14/15/14` input now names all four sides where the old code printed the first (`padding
+  14px`) and left the rest in the CSS.
+- **A wrapping grid lost its wrap on the path almost everyone takes.** `AutoLayoutSpec.wrap` exists in
+  `web/src/types.ts`, the REST importer maps Figma's `layoutWrap` onto it, and three codegen targets already
+  emit `flex-wrap` from it — but the bridge plugin's `extractAutoLayout` never read `layoutWrap`, so a pasted
+  chip gallery arrived as a single line and generated CSS that overflowed. The plugin now sends
+  `wrap` plus `rowGap` (Figma's `counterAxisSpacing`, the gap *between rows*, which had no field at all before:
+  one number printed for both axes made the rows come out tight), `convertAutoLayout` maps both, and codegen
+  emits `row-gap` / `gap-y-[Npx]` / `rowGap` only when the file really said two different numbers. The canvas
+  agreed: `computeGapOverlays` sorted every child by the main axis and measured consecutive pairs, so a 2×2 wrap
+  grid drew **one of its four** gaps and never showed the row spacing — it now clusters children into rows by
+  overlapping cross-axis bands (Figma centres items, so an equal offset is not a safe test) and reports both the
+  in-row gaps and the band between rows, measured from painted geometry.
+- **Two number bugs that ended up in files people paste into production.** `formatUnit` feeds 56 call sites and
+  took its numbers from `layer.width`, percentage maths and `?? 0` fallbacks: a missing length printed `NaNpx`
+  into generated CSS and a root font size of 0 printed `Infinityrem`. Both are guarded, and the normal paths are
+  byte-identical. `hitTestLayerStack` treated a 0×0 layer as containing exactly one point (the coordinate it
+  starts at), so clicking a Figma-reported zero-size node selected nothing painted and stole the click from the
+  layer under it; a node with no area can no longer win a hit test.
+- New suite, **22/22**, and **35 mutations all red** (22 over the colour/lint/measure changes, 13 over the wrap
+  work), including one that failed for a better reason than the assertion: a test that only compares *counts*
+  hid a fix and an addition that cancelled out — the diff has to be over the messages.
+  Clipboard code unchanged at **1,085,540 → 14,426 chars (75×)**: all of this is derived on the receiver, and
+  the two new plugin fields are ~10 bytes per auto-layout node. Root suite 165/165, `lint OK — 15 files`,
+  `tsc --noEmit` clean, build clean, **13/13** mount-level boot checks. Bridge is **`2.4.8`** — the plugin ZIP
+  has to be reinstalled and decks **re-imported** for `wrap`/`rowGap` to exist. Still not exercised in a real
+  Figma Desktop session: `figma.com` is unreachable from this sandbox.
+
 ## [2.0.0] — 2026-11-22
 
 ### Breaking changes

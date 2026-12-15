@@ -210,7 +210,13 @@ function extractAutoLayout(node) {
     paddingBottom: round(node.paddingBottom || 0),
     paddingLeft: round(node.paddingLeft || 0),
     alignItems: alignMap[node.counterAxisAlignItems] || 'START',
-    justifyContent: alignMap[node.primaryAxisAlignItems] || 'START'
+    justifyContent: alignMap[node.primaryAxisAlignItems] || 'START',
+    // A wrapping stack used to arrive as if it were a single line: `wrap` is in DevReady's own AutoLayoutSpec,
+    // the REST importer reads it and codegen emits `flex-wrap` from it, but the plugin — the path almost every
+    // deck takes — never asked Figma for `layoutWrap`. So a pasted gallery lost its wrap and the generated CSS
+    // overflowed. `counterAxisSpacing` is the gap *between rows*, a second number Figma added later.
+    wrap: node.layoutWrap === 'WRAP' ? true : undefined,
+    rowGap: node.counterAxisSpacing > 0 ? round(node.counterAxisSpacing) : undefined
   };
 }
 
@@ -946,7 +952,7 @@ figma.ui.onmessage = async function (msg) {
           status: 'ready',
           updatedAt: nowIso,
           source: 'figma-plugin',
-          pluginVersion: '2.4.7',
+          pluginVersion: '2.4.8',
           canvasX: round(rootBox.x),
           canvasY: round(rootBox.y),
           width: Math.max(1, round(rootBox.width)),

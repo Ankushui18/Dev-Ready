@@ -1,6 +1,7 @@
 import type { DevReadyBundle, InspectLayer } from '../types';
 import { contrastRatio } from './a11y';
 import { flattenLayers } from './measure';
+import { paletteKey } from './color';
 
 export type LintCategory = 'a11y' | 'token' | 'grid';
 
@@ -27,9 +28,33 @@ function resolveBgHex(layer: InspectLayer, parentBg: string): string {
   return f?.color || parentBg;
 }
 
-function isOnGrid(val: number, step = 4): boolean {
-  const rounded = Math.round(val);
-  return rounded % step === 0;
+function isOnGrid(val: number, step: number): boolean {
+  return Math.round(val) % step === 0;
+}
+
+/**
+ * The spacing scale the file was actually built on, instead of a hardcoded 4.
+ *
+ * A hardcoded step is wrong twice over: an 8pt file gets told its 16px padding is off-grid the moment one 2px
+ * hairline shows up, and a 2pt file passes everything because every even number is "on the 4px grid". So the
+ * step is inferred from the spacing the design uses — 8 if 70% of values sit on it, then 4, then 2 — and the
+ * message quotes the number back, because "off *your* 8px grid" is actionable and "off 4px" is not.
+ */
+function detectGridBase(layers: InspectLayer[]): number {
+  const values: number[] = [];
+  for (const l of layers) {
+    const al = l.autoLayout;
+    if (!al) continue;
+    for (const v of [al.gap, al.paddingTop, al.paddingRight, al.paddingBottom, al.paddingLeft]) {
+      if (typeof v === 'number' && v > 0) values.push(Math.round(v));
+    }
+  }
+  if (!values.length) return 4;
+  for (const base of [8, 4, 2]) {
+    const onScale = values.filter(v => v % base === 0).length;
+    if (onScale / values.length >= 0.7) return base;
+  }
+  return 4;
 }
 
 /**
@@ -40,9 +65,19 @@ function isOnGrid(val: number, step = 4): boolean {
  */
 export function runDesignLint(bundle: DevReadyBundle): DesignLintReport {
   const issues: LintIssue[] = [];
+  // Both sides of this comparison are text, and the same colour reaches the app as `#0d99ff`, `#0D99FF`,
+  // `rgb(13, 153, 255)` and `rgb(13 153 255)`. Comparing strings called every pasted fill "hardcoded" —
+  // including the ones that *are* the token — and a panel that cries wolf is a panel nobody reads.
   const tokenHexes = new Set(
-    bundle.tokens.filter(t => t.category === 'color').map(t => t.value.trim().toLowerCase())
+    bundle.tokens
+      .filter(t => t.category === 'color')
+      .map(t => paletteKey(t.value))
+      .filter((k): k is string => !!k)
   );
+  const colourIsNamed = (raw: unknown, opacity = 1) => {
+    const key = paletteKey(raw, opacity);
+    return !!key && tokenHexes.has(key);
+  };
 
   // Build effective background map top-down
   const bgMap = new Map<string, string>();
@@ -58,6 +93,7 @@ export function runDesignLint(bundle: DevReadyBundle): DesignLintReport {
   const MAX_SCAN = 1200;
   const MAX_ISSUES = 120;
   const layers = flattenLayers(bundle.root);
+  const gridBase = detectGridBase(layers);
   let scanned = 0;
   for (const l of layers) {
     if (scanned >= MAX_SCAN || issues.length >= MAX_ISSUES) break;
@@ -91,22 +127,22 @@ export function runDesignLint(bundle: DevReadyBundle): DesignLintReport {
       }
     }
 
-    // 2. Hardcoded (unbound) solid color check
+    // 2. Hardcoded (unbound) color check — a border colour is as unbound as a fill colour is
     const unboundFill = l.fills?.find(
-      f =>
-        f.type === 'SOLID' &&
-        f.color &&
-        !f.token &&
-        !tokenHexes.has(f.color.trim().toLowerCase())
+      f => f.type === 'SOLID' && f.color && !f.token && !colourIsNamed(f.color, f.opacity ?? 1)
     );
-    if (unboundFill?.color) {
+    const unboundStroke = unboundFill?.color
+      ? undefined
+      : l.strokes?.find(st => st.color && !st.token && !colourIsNamed(st.color, l.opacity ?? 1));
+    const unbound = unboundFill?.color || unboundStroke?.color;
+    if (unbound) {
       issues.push({
         id: `lint-tok-${l.id}`,
         layerId: l.id,
         layerName: l.name,
         category: 'token',
         severity: 'warn',
-        message: `Hardcoded fill ${unboundFill.color} (no design token)`,
+        message: `Hardcoded ${unboundFill?.color ? 'fill' : 'border'} ${unbound} (no design token)`,
         x: l.x,
         y: l.y,
         width: l.width,
@@ -114,14 +150,17 @@ export function runDesignLint(bundle: DevReadyBundle): DesignLintReport {
       });
     }
 
-    // 3. Off-4px-grid spacing check (auto-layout gap/padding)
+    // 3. Off-grid spacing check (auto-layout gap/padding)
     if (l.autoLayout) {
       const al = l.autoLayout;
       const badParts: string[] = [];
-      if (al.gap > 0 && !isOnGrid(al.gap)) badParts.push(`gap ${al.gap}px`);
-      const pads = [al.paddingTop, al.paddingRight, al.paddingBottom, al.paddingLeft].filter(p => p > 0);
-      const badPad = pads.find(p => !isOnGrid(p));
-      if (badPad !== undefined) badParts.push(`padding ${badPad}px`);
+      if (al.gap > 0 && !isOnGrid(al.gap, gridBase)) badParts.push(`gap ${al.gap}px`);
+      // Every side, not the first one: an input with 15/14/15/14 padding is one mistake reported twice, and
+      // fixing only the padding the panel named leaves the other one in the CSS.
+      for (const side of ['top', 'right', 'bottom', 'left'] as const) {
+        const v = al[`padding${side[0].toUpperCase()}${side.slice(1)}` as 'paddingTop'];
+        if (v > 0 && !isOnGrid(v, gridBase)) badParts.push(`padding-${side} ${v}px`);
+      }
       if (badParts.length > 0) {
         issues.push({
           id: `lint-grid-${l.id}`,
@@ -129,7 +168,7 @@ export function runDesignLint(bundle: DevReadyBundle): DesignLintReport {
           layerName: l.name,
           category: 'grid',
           severity: 'warn',
-          message: `Off 4px grid (${badParts.join(', ')})`,
+          message: `Off ${gridBase}px grid (${badParts.join(', ')})`,
           x: l.x,
           y: l.y,
           width: l.width,
