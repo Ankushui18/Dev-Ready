@@ -9,7 +9,7 @@ import type {
   TokenEntry,
   TypographySpec
 } from '../types';
-import { sanitizeSvg, validateBundle } from './transfer';
+import { dropLocalPhotos, sanitizeSvg, validateBundle } from './transfer';
 import { buildFigmaAuthHeader } from './figmaAuth';
 import { usableImageUrl } from './imageFill';
 import { bucketImageNodes, type ImageNode } from './imageResolution';
@@ -1077,7 +1077,7 @@ export async function fetchFigmaBundle(opts: {
         summary: `Imported "${doc.name || 'Frame'}" via Figma URL`,
         status: 'ready',
         timestamp: now,
-        rootSnapshot: root
+        rootSnapshot: dropLocalPhotos(root)
       }
     ]
   };

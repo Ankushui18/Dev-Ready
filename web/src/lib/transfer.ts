@@ -491,7 +491,7 @@ export function leanShareBundle(bundle: DevReadyBundle, opts: { dropScreenshot?:
  * ride along, because a url costs ~120 characters. A deck *file* (`.devready.json`, the project ZIP) keeps every
  * byte: a file may be a megabyte, a code may not.
  */
-function dropLocalPhotos(layer: InspectLayer): InspectLayer {
+export function dropLocalPhotos(layer: InspectLayer): InspectLayer {
   let next = layer;
   if (typeof layer.imageUrl === 'string' && /^data:image\//i.test(layer.imageUrl)) {
     next = { ...layer };
