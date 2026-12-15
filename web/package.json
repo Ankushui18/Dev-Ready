@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "test": "node tests/regression.mjs",
     "smoke": "node scripts/smoke.mjs",
-    "check:reload": "node scripts/reload-boot-check.mjs"
+    "check:reload": "node scripts/reload-boot-check.mjs",
+    "check:share": "node scripts/share-gate-check.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.469.0",

@@ -5,6 +5,20 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 ## [Unreleased]
 
 ### Added
+- **The pre-handoff review, and it is a gate rather than a tab.** `web/src/lib/review.ts` answers the question
+  Zeplin sells as "AI Design Review" — does this design follow its own system — with arithmetic over the layer
+  tree instead of a model, a meter or an account: how much of the palette carries a token name, which spacing
+  values sit off the scale *this file* uses, how many painted text styles are absent from the guide, and how many
+  contrast and tap-target failures the screen holds. It composes the four modules that already knew these answers
+  (`lint`, `styleguide`, `a11y`, `preflight`) and deliberately reprints none of their rows, because a spec that
+  states a warning twice is a spec that stops being read. Off-grid rows are grouped by value rather than by layer
+  — four nav items sharing one `gap 9px` is one mistake, printed once. The output goes to three places at once:
+  the share dialog ("Before you share", with a Copy review button), `buildAiPrompt`/`HANDOFF.md`, and a new
+  additive `review` object in `devready.mcp.design-context/v1` (the schema string stays at v1). Totality is the
+  contract, like `preflight.ts`: the review runs inside a share path, so a malformed deck yields an empty review
+  and never a dead button. Suite 24 (24/24) pins the numbers against their sources, the artefact plumbing, count
+  agreement across every deck, and 17 mutations of the module — all red. `npm --prefix web run check:share` mounts
+  the real dialog in jsdom (4/4) to prove the gate renders and its Copy button carries the same text as the pack.
 - **The conversion check, and it ships with the pack.** A new pure module (`web/src/lib/preflight.ts`) scores the
   subtree the Copy button will actually emit — stacks committed to Auto Layout vs held by x/y, text layers whose
   string never reached the bundle, vectors that inline vs those that ship as an Assets-tab stub, the 600-node

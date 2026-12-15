@@ -9758,3 +9758,78 @@ button:focus-visible,
   background: var(--blue);
   animation: team-pulse 1.1s ease-in-out infinite;
 }
+
+/*
+ * The share dialog's review gate. Deliberately its own block rather than a reuse of `.pf-*`: the panel in the
+ * inspector is a working surface (score, penalties, every row), this one is a last look before a link leaves the
+ * building — one verdict line, up to four rows, and a button that puts the whole review on the clipboard.
+ */
+.rg-gate {
+  margin: 10px 0 2px;
+  padding: 8px 9px 7px;
+  border: 1px solid var(--border);
+  border-left: 2px solid var(--text-3);
+  border-radius: 7px;
+  background: var(--bg-surface-2);
+}
+.rg-gate[data-rg-state='fix'] {
+  border-left-color: var(--redline);
+}
+.rg-gate[data-rg-state='note'] {
+  border-left-color: var(--amber);
+}
+.rg-gate[data-rg-state='clean'] {
+  border-left-color: var(--dev-green);
+}
+.rg-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+}
+.rg-title {
+  flex: 1;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+.rg-verdict {
+  margin: 4px 0 0;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--text-3);
+}
+.rg-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.rg-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--text-2);
+}
+.rg-chip {
+  flex: none;
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-size: 8.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  background: var(--bg-surface);
+  color: var(--text-3);
+}
+.rg-row.rg-fix .rg-chip {
+  background: rgba(242, 72, 34, 0.16);
+  color: var(--err-text);
+}
+.rg-row.rg-note .rg-chip {
+  background: rgba(245, 158, 11, 0.16);
+  color: var(--amber);
+}
