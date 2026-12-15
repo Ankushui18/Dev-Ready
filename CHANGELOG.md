@@ -15,7 +15,7 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   travel, and a raster is never stretched past `naturalWidth` — and `executeRasterPlan()` runs it, recording
   failures instead of swallowing them. New: WebP output behind a real capability probe (canvas answers an
   unsupported type with **PNG bytes and no error**, so `canEncodeRasterFormat()` reads the MIME back and
-  `encodeMatchesType()` checks the blob a second time — AVIF is disabled in the UI, never faked), multi-density
+  `encodeMatchesType()` checks the blob a second time — AVIF is offered in the UI only when the probe says yes, never faked), multi-density
   ZIPs (`1×/2×/3×` together, budgeted by *encodes* rather than a silent `slice(0, 30)`), and an
   `assets/MANIFEST.md` that lists what was written, what was clamped and what was deliberately not written.
 - **SVGs are tidied on the way out, everywhere they go.** New `lib/svgTidy.ts` (its own module: `assetExport.ts`
