@@ -3046,8 +3046,16 @@ try {
       // 5. Overlay rings / hit targets share one artboard-local rect helper
       assert.deepEqual(
         measureMod.toArtboardLocalRect({ x: 1464, y: -280, width: 271, height: 36 }, { x: 1440, y: -320 }),
-        { x: 24, y: 40, width: 271, height: 36 },
+        { x: 24, y: 40, width: 271, height: 36, rotation: 0 },
         'Diff rings must subtract the snapshot root origin'
+      );
+      // …and the ring has to carry the turn, because a 240×60 plate rotated 15° paints outside the axis-aligned
+      // box drawn over it. The helper is the only place the canvas can learn the angle without re-reading types.
+      assert.equal(
+        measureMod.toArtboardLocalRect({ x: 100, y: 50, width: 240, height: 60, rotation: 15 }, { x: 0, y: 0 })
+          .rotation,
+        15,
+        'a ring knows the layer it frames is turned'
       );
 
       // 6. Live Preview: LAYER_BLUR, unreadable-text fallback, SVG containment, no duplicate display
@@ -6257,6 +6265,133 @@ try {
       assert.ok(
         plainCode < 40_000,
         'and the 75× figure the handoff docs quote is still measured on a payload this size'
+      );
+    }
+  );
+
+  await runTest(
+    'A rotated layer is measured, clicked and ringed where it paints — not where its unturned box says',
+    async () => {
+      const m = await loadBuilt('lib/measure.js');
+      const lintM = await loadBuilt('lib/lint.js');
+      const { visualBounds, pointHitsLayer, svgTurn, computeMeasurements, hitTestLayerStack } = m;
+      const L = (o) => ({ id: o.id || 'l', name: o.name || 'L', type: 'FRAME', x: 0, y: 0, width: 100, height: 40, children: [], ...o });
+
+      // --- 1. the bounds are exact at the angles a design actually uses
+      for (const deg of [0, 90, 180, 270, 360, -90, 450]) {
+        const v = visualBounds(L({ width: 240, height: 60, rotation: deg }));
+        const want = Math.abs(deg % 180) === 90 ? [60, 240] : [240, 60];
+        assert.ok(
+          Math.abs(v.width - want[0]) < 1e-6 && Math.abs(v.height - want[1]) < 1e-6,
+          `${deg}° must land on exact integers, got ${v.width}x${v.height} — JS trig returns 1.2e-16, not 0`
+        );
+      }
+      assert.equal(
+        JSON.stringify(visualBounds(L({ width: 240, height: 60, rotation: 180 }))),
+        JSON.stringify(visualBounds(L({ width: 240, height: 60, rotation: 0 }))),
+        'a plate turned half-way is the plate'
+      );
+      const sq = visualBounds(L({ width: 80, height: 80, rotation: 45 }));
+      assert.ok(Math.abs(sq.width - 80 * Math.SQRT2) < 1e-6, 'a square turned 45° bounds to its diagonal');
+      // rotation is about the centre, which is why the label chip never has to move
+      const turned = visualBounds(L({ x: 40, y: 200, width: 240, height: 60, rotation: 15 }));
+      assert.ok(Math.abs(turned.cx - 160) < 1e-9 && Math.abs(turned.cy - 230) < 1e-9, 'the centre survives the turn');
+
+      // --- 2. an unrotated pair measures exactly what it always did (this is the regression guard, not a demo)
+      const card = L({ id: 'card', width: 320, height: 240 });
+      const still = L({ id: 'still', x: 40, y: 200, width: 240, height: 60 });
+      const before = computeMeasurements(card, still).map(sg => `${sg.id}:${Math.round(sg.distance * 100) / 100}`);
+      assert.deepEqual(before, computeMeasurements(card, { ...still, rotation: 0 }).map(sg => `${sg.id}:${Math.round(sg.distance * 100) / 100}`), 'rotation:0 is the same code path');
+      assert.ok(before.length > 0 && before.every(b => !/NaN/.test(b)), 'and those numbers are numbers');
+
+      // --- 3. the number a designer reads describes the pixels
+      const turned2 = { ...still, rotation: 15 };
+      const segsT = computeMeasurements(card, turned2);
+      const v = visualBounds(turned2);
+      const offsetY = segsT.find(sg => sg.id === 'offset-y' || sg.id === 'inset-top');
+      assert.ok(offsetY, 'the rotated bar still gets a vertical measure');
+      assert.ok(
+        Math.abs(offsetY.distance - (v.top - card.y)) < 1e-6,
+        'the distance is to the painted top edge, not to the unturned one'
+      );
+      assert.ok(
+        Math.abs(offsetY.distance - (still.y - card.y)) > 8,
+        'and that is a different number than the axis-aligned one had — 200 vs ~170, which is the bug'
+      );
+      // hand-computed: a 40px square turned 45° has half-extent 40·√2/2, so its top edge is 20 px lower-minus
+      const outer = L({ id: 'p', width: 200, height: 100 });
+      const diamond = L({ id: 'd', x: 20, y: 20, width: 40, height: 40, rotation: 45 });
+      const insets = computeMeasurements(outer, diamond);
+      const insetTop = insets.find(sg => sg.id === 'inset-top');
+      assert.ok(insetTop, 'a turned child inside a parent reports its insets');
+      assert.ok(Math.abs(insetTop.distance - (40 - 20 * Math.SQRT2)) < 1e-6, `inset-top ${insetTop.distance} ≠ 40−20√2`);
+
+      // --- 4. clicks land on the painted rectangle
+      const rule = L({ id: 'rule', width: 400, height: 8, rotation: 30 });
+      assert.ok(pointHitsLayer(rule, 200, 4), 'the centre of the rule is on the rule');
+      assert.ok(!pointHitsLayer(rule, 200, -86), 'a point 90px above the centre is inside the bounding box and outside the rule');
+      assert.ok(pointHitsLayer(rule, 373, 104), 'the far tip is on the rule');
+      assert.ok(!pointHitsLayer(rule, 399, 104), 'and not one pixel beyond it');
+      assert.ok(pointHitsLayer(rule, 200, 0.5) && pointHitsLayer(rule, 200, 7.5), 'the unturned box still hits at 30° too');
+      const zeroArea = L({ id: 'z', width: 0, height: 0, rotation: 30 });
+      assert.ok(!pointHitsLayer(zeroArea, 0, 0), 'a layer with no area still contains nothing — the old fix holds');
+
+      // --- 5. and the stack follows: a rotated child is selected by its tip, not by its shadow
+      const kid = L({ id: 'kid', name: 'Rule', x: 0, y: 0, width: 400, height: 8, rotation: 30 });
+      const tree = L({ id: 'root', name: 'Frame', x: 0, y: 0, width: 400, height: 200, children: [kid] });
+      assert.equal(hitTestLayerStack(tree, 373, 104).slice(-1)[0].id, 'kid', 'tip click selects the rule');
+      assert.equal(hitTestLayerStack(tree, 200, -86).length, 0, 'a click above the frame selects nothing at all, let alone the rule');
+      assert.equal(hitTestLayerStack(tree, 200, 150).slice(-1)[0].id, 'root', 'the frame body still answers');
+
+      // --- 6. the ring transform the canvas draws
+      assert.equal(svgTurn(L({ x: 0, y: 0, width: 100, height: 40, rotation: 0 })), undefined, 'straight layers get no attribute at all');
+      assert.equal(svgTurn(L({ x: 10, y: 20, width: 100, height: 40, rotation: 12.3456 })), 'rotate(12.35 60 40)', 'about the centre, rounded to what a screen can show');
+      assert.ok(svgTurn({ x: 0, y: 0, width: 10, height: 10, rotation: -45 }).startsWith('rotate(-45'), 'negative turns included');
+
+      // --- 7. lint findings carry the turn so their rings can use it
+      // Three separate issue literals in `runDesignLint` (a11y, token, grid), each of which has to carry the
+      // turn — so the deck is built to trigger all three, and the expectation is read back off the tree rather
+      // than restated, which is what makes a dropped field in any one of the three fail.
+      const turnedBadge = L({ id: 'bad', name: 'Turned Badge', x: 30, y: 30, width: 120, height: 40, rotation: 22, fills: [{ type: 'SOLID', color: '#123456' }] });
+      const turnedText = L({
+        id: 'txt', name: 'Turned Caption', type: 'TEXT', x: 30, y: 90, width: 120, height: 20, rotation: 22,
+        text: 'faint', fills: [{ type: 'SOLID', color: '#EEEEEE' }],
+        typography: { fontFamily: 'Inter', fontWeight: 400, fontSize: 12, lineHeight: 16 }
+      });
+      const turnedRow = L({
+        id: 'row', name: 'Turned Row', x: 10, y: 130, width: 160, height: 40, rotation: 7,
+        autoLayout: { mode: 'HORIZONTAL', gap: 9, paddingTop: 9, paddingRight: 9, paddingBottom: 9, paddingLeft: 9 },
+        children: []
+      });
+      const rotDeck = {
+        version: 1, id: 'rd', name: 'Turned', status: 'ready', source: 'demo', updatedAt: '2026-12-15T00:00:00.000Z',
+        width: 200, height: 200, backgroundColor: '#FFFFFF', tokens: [],
+        root: L({ id: 'r', width: 200, height: 200, children: [turnedBadge, turnedText, turnedRow] })
+      };
+      const turns = { bad: 22, txt: 22, row: 7 };
+      const rotIssues = lintM.runDesignLint(rotDeck).issues.filter(i => turns[i.layerId] !== undefined);
+      assert.ok(rotIssues.length >= 3, `all three finding kinds appear (got ${rotIssues.map(i => i.category + ':' + i.layerId).join(', ')})`);
+      assert.ok(new Set(rotIssues.map(i => i.category)).size === 3, 'a11y, token and grid findings are each represented');
+      for (const issue of rotIssues) {
+        assert.equal(issue.rotation, turns[issue.layerId], `the ${issue.category} finding on ${issue.layerId} lost its turn`);
+      }
+
+      // --- 8. the render sites actually use it (a helper nobody calls is the bug class, not the fix)
+      const canvas = fs.readFileSync(path.join(WEB_DIR, 'src/components/InspectCanvas.tsx'), 'utf8');
+      for (const ring of ['selectedLayer', 'hoveredLayer', 'lockedCompareLayer', 'measureFromLayer']) {
+        assert.ok(canvas.includes(`transform={svgTurn(${ring})}`), `the ${ring} ring must turn`);
+      }
+      assert.ok(/transform={svgTurn\(l\)}/.test(canvas), 'the outline overlay turns');
+      assert.ok(/transform={svgTurn\(issue\)}/.test(canvas), 'the lint rings turn');
+      assert.ok((canvas.match(/transform={autoLayoutTurn}/g) || []).length === 2, 'padding and gap bands ride with their parent');
+      const cmp = fs.readFileSync(path.join(WEB_DIR, 'src/components/CompareChangesModal.tsx'), 'utf8');
+      assert.ok(/rect.rotation \? \{ transform:/.test(cmp), 'the diff ring turns too');
+      const standalone = codegenMod.buildStandaloneHtml({ ...rotDeck, root: rotDeck.root });
+      assert.ok(standalone.includes("d.style.transform = 'rotate('"), 'the portable hit overlay turns with the layer it frames');
+      assert.ok(standalone.includes('Rotation'), 'and the portable inspector prints the angle');
+      assert.ok(
+        standalone.includes("css.push('transform: rotate('"),
+        'the CSS the portable inspector prints carries the turn, so the developer copies it'
       );
     }
   );

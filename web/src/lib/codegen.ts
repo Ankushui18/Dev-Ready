@@ -1831,7 +1831,10 @@ function renderHits(){
     const d = document.createElement('div');
     d.className = 'hit' + (sel && sel.id === l.id ? ' sel' : '');
     d.style.left = (l.x - ORIGIN_X) + 'px'; d.style.top = (l.y - ORIGIN_Y) + 'px'; d.style.width = l.width + 'px'; d.style.height = l.height + 'px';
-    d.title = l.name + ' (' + Math.round(l.width) + '×' + Math.round(l.height) + ')';
+    // A rotated layer paints rotated about its centre (the .board art above), so its hit box has to turn with it:
+    // an axis-aligned box over a 30° rule would highlight the wrong pixels and swallow clicks 90px away.
+    if (l.rotation && Math.abs(l.rotation) > 0.01) d.style.transform = 'rotate(' + (Math.round(l.rotation * 10) / 10) + 'deg)';
+    d.title = l.name + ' (' + Math.round(l.width) + '×' + Math.round(l.height) + ')' + (l.rotation ? ' · ' + (Math.round(l.rotation * 10) / 10) + '°' : '');
     d.onclick = (e) => { e.stopPropagation(); sel = l; renderHits(); renderInsp(); };
     board.appendChild(d);
   });
@@ -1841,10 +1844,12 @@ function renderInsp(){
   const css = ['width: '+Math.round(l.width)+'px;', 'height: '+Math.round(l.height)+'px;'];
   if(l.fills && l.fills[0] && l.fills[0].color) css.push((l.type==='TEXT'?'color: ':'background: ')+l.fills[0].color+';');
   if(l.radius) css.push('border-radius: '+l.radius+'px;');
+  if(l.rotation && Math.abs(l.rotation) > 0.01) css.push('transform: rotate('+(Math.round(l.rotation*10)/10)+'deg); transform-origin: center;');
   if(l.typography) css.push('font: '+l.typography.fontWeight+' '+l.typography.fontSize+'px/'+l.typography.lineHeight+'px "'+l.typography.fontFamily+'";');
   insp.innerHTML = '<div style="font-size:15px;font-weight:600">'+esc(l.name)+'</div><div style="color:#9ca3af;margin-top:2px">'+esc(l.type)+'</div>'
     + '<div class="meta"><div class="kv"><span>Width × Height</span><b>'+Math.round(l.width)+' × '+Math.round(l.height)+'px</b></div><div class="kv"><span>Position</span><b>X '+Math.round(l.x)+' · Y '+Math.round(l.y)+'</b></div></div>'
     + (l.text ? '<h3>Text Content</h3><pre>'+esc(l.text)+'</pre>' : '')
+    + (l.rotation && Math.abs(l.rotation) > 0.01 ? '<div class=\"meta\"><div class=\"kv\"><span>Rotation</span><b>'+(Math.round(l.rotation*10)/10)+'°</b></div></div>' : '')
     + '<h3>CSS</h3><pre>'+esc(css.join('\\n'))+'</pre>'
     + '<h3>Design Tokens</h3><pre>'+esc(TOKENS_CSS)+'</pre>';
 }

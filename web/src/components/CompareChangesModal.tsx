@@ -199,7 +199,10 @@ export const CompareChangesModal: React.FC<CompareChangesModalProps> = ({
           left: Math.round(rect.x * renderScale),
           top: Math.round(rect.y * renderScale),
           width: Math.max(4, Math.round(rect.width * renderScale)),
-          height: Math.max(4, Math.round(rect.height * renderScale))
+          height: Math.max(4, Math.round(rect.height * renderScale)),
+          // The diff snapshot paints the layer turned, so the ring that marks "this changed" has to turn with it —
+          // otherwise a rotated plate's edit highlight sits over blank canvas and the change reads as missing.
+          ...(rect.rotation ? { transform: `rotate(${rect.rotation}deg)`, transformOrigin: 'center' } : {})
         }}
       />
     );

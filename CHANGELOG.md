@@ -5,6 +5,17 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 ## [Unreleased]
 
 ### Added
+- **Redlines, clicks and rings now follow a rotated layer's pixels.** `rotationAwareBox` (2.4.9) put the layer's own
+  size back on the wire, which quietly made `x/y/width/height` *not* the box on screen: a 240×60 plate turned 15°
+  paints a 247×120 one. `measure.ts` now derives `visualBounds()` from it (half-extents over the centre, trig
+  snapped at exact right angles so a half-turned plate measures integer-identical to an unturned one),
+  `computeMeasurements` measures to the painted edge — a bar's inset reads ~170 instead of 200 — and
+  `pointHitsLayer()` rotates the click back into the layer's frame, so a 400×8 rule at 30° is clickable along the
+  rule rather than across its 350×207 shadow. Every overlay turns with it: selection, hover, locked compare,
+  measure-from, outlines, lint rings, padding/gap bands (one transform on the auto-layout parent), the diff ring,
+  and the standalone page's hit boxes, which now also print the angle and its CSS. Distances for an unrotated pair
+  are bit-identical, pinned first. Suite 26 (26/26), 19/19 mutations red — including the turn dropped from each of
+  `runDesignLint`'s three issue literals separately.
 - **You can now answer a review finding, and the answer is what ships.** `reviewAcks` on the bundle records *"this
   value is off-system on purpose, and here is why"* from the share dialog. The ack's key is the finding's id
   hashed with the values it measured (FNV-1a — stable across reloads, machines and pastes, unlike a label hash or

@@ -36,6 +36,7 @@ import type {
 } from '../types';
 import {
   computeGapOverlays,
+  svgTurn,
   computeMeasurements,
   computePaddingOverlays,
   findLayerById,
@@ -459,6 +460,10 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
     }
     return null;
   }, [viewMode, showPadding, highlightPadSide, canvasDeselected, isRootSelected, selectedLayer, hoveredLayer, parentMap, altDown]);
+
+  // The padding and gap bands are painted in the parent's own coordinates, so a parent that is turned has to
+  // take its bands with it. One transform on each group, rather than turning every rect inside it.
+  const autoLayoutTurn = autoLayoutTarget ? svgTurn(autoLayoutTarget) : undefined;
 
   const paddingOverlays = useMemo(() => {
     if (!autoLayoutTarget) return [];
@@ -1648,6 +1653,7 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
               {allOutlines.map(l => (
                 <rect
                   key={`out-${l.id}`}
+                  transform={svgTurn(l)}
                   x={l.x}
                   y={l.y}
                   width={l.width}
@@ -1664,6 +1670,7 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
                 return (
                   <g key={issue.id}>
                     <rect
+                      transform={svgTurn(issue)}
                       x={issue.x}
                       y={issue.y}
                       width={issue.width}
@@ -1692,6 +1699,7 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
               {/* Shift+Click Locked 2nd Layer Highlight */}
               {lockedCompareLayer && (
                 <rect
+                  transform={svgTurn(lockedCompareLayer)}
                   x={lockedCompareLayer.x}
                   y={lockedCompareLayer.y}
                   width={lockedCompareLayer.width}
@@ -1712,7 +1720,7 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
                 const pillW = Math.max(20, label.length * 5.8 + 8) * inv;
                 const pillH = 14 * inv;
                 return (
-                  <g key={`pad-${p.side}`} opacity={dimmed ? 0.2 : 1}>
+                  <g key={`pad-${p.side}`} opacity={dimmed ? 0.2 : 1} transform={autoLayoutTurn}>
                     <rect
                       x={p.x}
                       y={p.y}
@@ -1756,7 +1764,7 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
                   const pillW = Math.max(20, label.length * 5.8 + 8) * inv;
                   const pillH = 14 * inv;
                   return (
-                    <g key={g.id}>
+                    <g key={g.id} transform={autoLayoutTurn}>
                       <rect
                         x={g.x}
                         y={g.y}
@@ -1791,6 +1799,7 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
               {/* Hovered Layer Hairline — authentic Figma colors (purple comp, blue layer, green annotate, coral measure) */}
               {hoveredLayer && hoveredLayer.id !== selectedLayer.id && (
                 <rect
+                  transform={svgTurn(hoveredLayer)}
                   x={hoveredLayer.x}
                   y={hoveredLayer.y}
                   width={hoveredLayer.width}
@@ -1812,6 +1821,7 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
               {/* Selected Layer Bounding Box — pure Dev Mode hairline (no Design Mode corner resize boxes!) */}
               {!canvasDeselected && (
                 <rect
+                  transform={svgTurn(selectedLayer)}
                   x={selectedLayer.x}
                   y={selectedLayer.y}
                   width={selectedLayer.width}
@@ -1855,6 +1865,7 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
               {/* Measure Tool Anchor Ring */}
               {tool === 'measure' && measureFromLayer && (
                 <rect
+                  transform={svgTurn(measureFromLayer)}
                   x={measureFromLayer.x}
                   y={measureFromLayer.y}
                   width={measureFromLayer.width}
