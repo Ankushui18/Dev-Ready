@@ -44,13 +44,7 @@ import {
   togglePinScreen,
   touchRecentScreen
 } from './lib/storage';
-import {
-  decodeClipboardOrJsonMany,
-  decodeHashBundles,
-  isPasteable,
-  loadCloudShareLinks,
-  workspaceJoinIdFromLink
-} from './lib/transfer';
+import { decodeClipboardOrJsonMany, decodeHashBundles, dropLocalPhotos, isPasteable, loadCloudShareLinks, workspaceJoinIdFromLink } from './lib/transfer';
 import {
   bundleImageKey,
   fetchFigmaBundle,
@@ -123,7 +117,7 @@ function hasIncomingUrlBundle(): boolean {
 }
 
 /** Plugin builds whose payload the app understands without the "re-download" nag. */
-const LATEST_PLUGIN_VERSIONS = ['2.2.0', '2.3.0', '2.4.0', '2.4.1', '2.4.2', '2.4.3', '2.4.4', '2.4.5'];
+const LATEST_PLUGIN_VERSIONS = ['2.2.0', '2.3.0', '2.4.0', '2.4.1', '2.4.2', '2.4.3', '2.4.4', '2.4.5', '2.4.6'];
 
 /**
  * The first-paint decision, computed once and shared by every useState initializer below. It is memoised
@@ -698,7 +692,7 @@ export const App: React.FC = () => {
             summary: `Previous snapshot before re-import`,
             status: existing.status,
             timestamp: existing.updatedAt,
-            rootSnapshot: existing.root
+            rootSnapshot: dropLocalPhotos(existing.root)
           };
           const mergedHistory = [
             {
@@ -706,7 +700,7 @@ export const App: React.FC = () => {
               summary: `Updated "${bundle.name}" from ${bundle.source}`,
               status: bundle.status,
               timestamp: bundle.updatedAt,
-              rootSnapshot: bundle.root
+              rootSnapshot: dropLocalPhotos(bundle.root)
             },
             prevEntry,
             ...(existing.history || [])

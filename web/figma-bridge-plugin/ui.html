@@ -228,16 +228,82 @@ const PHOTO_MAX_DIM = 1400;
 const PHOTO_CHAR_BUDGET = 250000;
 const PHOTO_SCALES = [1, 0.72, 0.5, 0.34];
 const PHOTO_QUALITIES = [0.82, 0.68, 0.54, 0.4];
+// A copy of 12 artboards x 12 photos is 144 image reads and hundreds of megabytes of raw bytes on the message
+// channel. Two ceilings say when to stop, and the deck reports the number it left behind rather than
+// quietly arriving short. 3 MB of pixels is ~4 MB of base64, which is already a lot for a plugin iframe.
+const MAX_PHOTOS_PER_COPY = 24;
+const MAX_PHOTO_BYTES_TOTAL = 3000000;
+// An image the browser will not decode must cost this photo, not the whole copy: `img.onload` never fires for
+// some malformed files, and an unresolved promise here would leave the plugin spinner running forever.
+const PHOTO_DECODE_TIMEOUT_MS = 8000;
+
+/**
+ * Every shape the bytes can arrive in, turned into a Uint8Array or null.
+ *
+ * The sandbox now sends base64, and it has to: this message crosses `figma.ui.postMessage`, which serializes —
+ * a typed array becomes `{"0":137,"1":80}` at 8.9 characters a byte, and `new Uint8Array(that)` is an EMPTY
+ * array that throws nothing. A photo that silently decodes to zero bytes is indistinguishable from a plugin
+ * that "doesn't send images", so all three shapes are handled and an empty one is counted as skipped.
+ */
+function base64ToBytes(b64) {
+  if (typeof atob !== 'function') return null;
+  try {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  } catch (e) {
+    return null;
+  }
+}
+function toPhotoBytes(raw) {
+  if (!raw) return null;
+  if (raw instanceof Uint8Array) return raw.length ? raw : null;
+  if (typeof raw === 'string') { const b = base64ToBytes(raw); return b && b.length ? b : null; }
+  if (Array.isArray(raw)) return raw.length ? new Uint8Array(raw) : null;
+  if (typeof raw === 'object') {
+    const keys = Object.keys(raw);
+    if (!keys.length) return null;
+    const out = new Uint8Array(keys.length);
+    for (let i = 0; i < keys.length; i++) out[i] = raw[keys[i]];
+    return out;
+  }
+  return null;
+}
+
+/** Blob URLs decode by sniffing in practice, but a declared type removes the guesswork for AVIF/WebP edge cases. */
+function sniffImageType(bytes) {
+  const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  if (b.length < 12) return 'image/*';
+  if (b[0] === 0x89 && b[1] === 0x50) return 'image/png';
+  if (b[0] === 0xff && b[1] === 0xd8) return 'image/jpeg';
+  if (b[0] === 0x47 && b[1] === 0x49) return 'image/gif';
+  if (b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return 'image/webp';
+  if (b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) return 'image/avif';
+  return 'image/*';
+}
 
 function decodePhoto(bytes) {
   return new Promise(resolve => {
-    const url = URL.createObjectURL(new Blob([bytes]));
-    const img = new Image();
-    img.onload = () => resolve({ img: img, url: url, w: img.naturalWidth || img.width || 0, h: img.naturalHeight || img.height || 0 });
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      resolve(null);
+    let settled = false;
+    let url = '';
+    const finish = value => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (!value && url) URL.revokeObjectURL(url);
+      resolve(value);
     };
+    const timer = setTimeout(() => finish(null), PHOTO_DECODE_TIMEOUT_MS);
+    try {
+      url = URL.createObjectURL(new Blob([bytes], { type: sniffImageType(bytes) }));
+    } catch (e) {
+      finish(null);
+      return;
+    }
+    const img = new Image();
+    img.onload = () => finish({ img: img, url: url, w: img.naturalWidth || img.width || 0, h: img.naturalHeight || img.height || 0 });
+    img.onerror = () => finish(null);
     img.src = url;
   });
 }
@@ -298,22 +364,48 @@ function fillPhotoLayer(layer, hash, dataUrl) {
  * consumed here, once, before any of them run.
  */
 async function attachPhotos(list) {
-  let attached = 0;
+  let carried = 0;
+  let skipped = 0;
+  let bytesUsed = 0;
   for (let i = 0; i < list.length; i++) {
     const b = list[i];
     const photos = b.photos;
     delete b.photos;
     if (!Array.isArray(photos) || !b.root) continue;
+    let here = 0;
+    let outOfBudget = 0;
     for (let j = 0; j < photos.length; j++) {
       const p = photos[j];
-      if (!p || !p.hash || !p.bytes) continue;
-      const bytes = p.bytes instanceof Uint8Array ? p.bytes : new Uint8Array(p.bytes);
+      if (!p || !p.hash) continue;
+      const bytes = toPhotoBytes(p.base64 !== undefined && p.base64 !== null ? p.base64 : p.bytes);
+      if (!bytes) {
+        skipped++;
+        continue;
+      }
+      // The copy-wide ceiling first: after 24 photos or 3 MB, the rest stay markers, and the deck says so.
+      if (carried >= MAX_PHOTOS_PER_COPY || bytesUsed + bytes.length > MAX_PHOTO_BYTES_TOTAL) {
+        outOfBudget++;
+        continue;
+      }
       const url = await resizePhoto(bytes);
-      if (url && fillPhotoLayer(b.root, p.hash, url)) attached++;
+      if (!url) {
+        skipped++;
+        continue;
+      }
+      bytesUsed += bytes.length;
+      if (fillPhotoLayer(b.root, p.hash, url)) {
+        carried++;
+        here++;
+      }
     }
-    if (attached) b.photosReady = attached;
+    skipped += outOfBudget;
+    if (here) b.photosReady = here;
+    if (outOfBudget) {
+      b.notes = (b.notes ? b.notes + ' ' : '') +
+        outOfBudget + ' photo' + (outOfBudget === 1 ? '' : 's') + ' left as markers: this copy carries ' + MAX_PHOTOS_PER_COPY + ' images / 3 MB at a time. Press Try again (or use the Figma token import) for the rest.';
+    }
   }
-  return attached;
+  return { carried: carried, skipped: skipped };
 }
 
 /** Mirror of the web app's `dropLocalPhotos`: a transfer keeps the marker, never the attachment. */
@@ -385,11 +477,16 @@ window.onmessage = async (event) => {
         setStatus('err', 'No artboards could be extracted.');
         return;
       }
-      // Before any JSON.stringify: see attachPhotos.
-      const photosReady = await attachPhotos(bundles);
+      // Before any JSON.stringify: see attachPhotos. This is a real round trip into the file, so the frame says
+      // what it is doing — a silent 2 seconds here used to read as "the plugin froze".
+      setStatus('info', 'Reading photo pixels from the file…');
+      const photoRun = await attachPhotos(bundles);
+      const photosReady = photoRun.carried;
       const isPack = bundles.length > 1;
       const payload = isPack ? { version: 1, kind: 'devready-pack', screens: bundles } : bundles[0];
-      const photoNote = photosReady ? ' + ' + photosReady + (photosReady === 1 ? ' photo' : ' photos') : '';
+      const photoNote =
+        (photosReady ? ' + ' + photosReady + (photosReady === 1 ? ' photo' : ' photos') : '') +
+        (photoRun.skipped ? ' (' + photoRun.skipped + ' skipped)' : '');
       const countLabel = isPack
         ? bundles.length + ' artboards (' + msg.layerCount + ' layers' + photoNote + ')'
         : msg.layerCount + ' layers' + photoNote;

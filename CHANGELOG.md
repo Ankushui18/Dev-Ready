@@ -387,6 +387,32 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   because block-scoped, and invisible until a module-level function tried to use one of them), so they are back at
   module scope.
 
+### Fixed
+- **A full audit of the bridge plugin, starting with the photos that still did not arrive.** Reading
+  `web/figma-bridge-plugin/` end to end turned up six ways the copy could hang, balloon, or lie about itself, and
+  the first one was the answer to "images don't come through": the sandbox posted `Uint8Array` bytes across
+  `figma.ui.postMessage`, which serializes its message — a typed array lands as `{"0":137,"1":80}`, at a measured
+  8.9 characters per byte, and `new Uint8Array(that)` on the receiving side is an **empty array that throws
+  nothing**. The photo then decodes to nothing, is skipped, and the deck looks exactly like a plugin that never
+  sent anything. The sandbox now encodes with its own `bytesToBase64` (the Figma sandbox has no `btoa` to trust;
+  the encoder is compared against Node's for every padding case) and the frame accepts every shape through
+  `toPhotoBytes` — base64, typed array, plain array, serialized object — at 1.33 characters a byte instead of
+  8.9. The rest of the list: `PHOTO_DECODE_TIMEOUT_MS` gives a malformed image 8 seconds and one settle, because
+  an `onload` that never used to fire left the spinner running forever; `sniffImageType` declares a MIME type
+  instead of leaving WebP/AVIF decoding to a guess; the ceilings are now copy-wide (`MAX_PHOTOS_PER_COPY = 24`,
+  `MAX_PHOTO_BYTES_TOTAL = 3 MB`) and not only per artboard, which is what let a 12-frame copy queue 144 image
+  reads; a skipped photo is counted twice — `photosReady` per artboard and `(N skipped)` in the status — and named
+  in `notes`, and the deck says `Reading photo pixels from the file…` while it waits so a 4-second pass is not
+  read as a freeze; a frame that hits both caps reports both, since the `notes` ternary used to let the layer
+  message overwrite the photo one. Off the plugin: `history[].rootSnapshot` was storing every carried data url up
+  to four times per deck, so `dropLocalPhotos` moved out of `leanShareBundle` into an export and all three
+  snapshot writes use it — a diff log is not a photo album. The suite now runs the plugin's own photo pass in a
+  stubbed browser (`attachPhotos`, `resizePhoto`, `fillPhotoLayer`, `stripPhotoBytes`, `bytesToBase64` extracted
+  from the shipped source) so these are assertions about output, not about text; 13 of 15 mutations go red,
+  including feeding bytes in each of the four wire shapes. **Not exercised: a real Figma Desktop session** —
+  `figma.com` is not reachable from this sandbox, which is why every path still degrades to a marker and a note
+  instead of a failed copy.
+
 ## [2.0.0] — 2026-11-22
 
 ### Breaking changes

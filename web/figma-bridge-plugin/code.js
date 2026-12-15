@@ -15,7 +15,7 @@ var MAX_PNG_BYTES = 2200000; // 2.2 MB ceiling so transfers stay fast & reliable
 // dead-ends for most users. Two caps keep a copy honest: unique images per deck, and a raw byte ceiling per
 // image, because a 4K background is the designer's file, not the developer's clipboard.
 var MAX_PHOTOS_PER_DECK = 12;
-var MAX_PHOTO_BYTES = 900000;
+var MAX_PHOTO_BYTES = 600000;
 
 function round(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
@@ -92,14 +92,13 @@ function extractFills(node, varMap) {
         type: 'LINEAR_GRADIENT',
         color: rgbToHex(f.gradientStops[0].color),
         gradient: 'linear-gradient(135deg, ' + stops + ')'
-      });
-    } else if (f.type === 'IMAGE') {
-      // The fill is marked, never carried. A photo's bytes stay in Figma: a downscaled JPEG is ~11–20 kB of
-      // base64 each, and a code that big is exactly what `leanScreen()` in ui.html exists to prevent. What the
-      // web cannot infer from silence is the *fact* — without this entry a pasted deck has no way to tell "a
-      // photo belongs here" from "this box is empty", so it paints a gap and generates a bare <div>. With it,
-      // the canvas draws a labelled placeholder, the scale mode survives, and Assets can list what to export.
-      var img = { type: 'IMAGE', scaleMode: f.scaleMode || 'FILL' };
+      })    } else if (f.type === 'IMAGE') {
+      // The fill is always marked; the pixels ride along only into the deck. Since 2.4.5 `collectPhotoBytes()`
+      // reads them out of the file with the Plugin API (no REST request, no quota) and `ui.html` attaches them as
+      // `layer.imageUrl` — but `leanScreen()` strips them again before anything reaches a clipboard, a link or the
+      // cloud body, because ~11–20 kB of base64 per photo is exactly the failure the lean transfer exists to
+      // prevent. The marker is the part that must never be dropped: without this entry a pasted deck cannot tell
+      // "a photo belongs here" from "this box is empty", so it paints a gap and generates a bare <div>.var img = { type: 'IMAGE', scaleMode: f.scaleMode || 'FILL' };
       // ~40 characters, and it is the difference between "a photo belongs here" and "go export it": the UI
       // matches this hash to the bytes it read out of the file, so one photo used six times is carried
       // once, and a layer whose photo arrived is never asked of Figma again.
@@ -612,6 +611,32 @@ async function extractLayerTree(node, rootOrigin, state, varMap, skipSvgExport) 
   return out;
 }
 
+// The sandbox hands the bytes to the UI frame as base64, never as a typed array. `figma.ui.postMessage`
+// serializes its message, and `JSON.stringify(new Uint8Array([137, 80]))` is `{"0":137,"1":80}` — measured 8.9
+// characters per byte, so a 900 kB photo becomes 8 MB of text on a channel that quietly drops or stalls on
+// that, and on the receiving end `new Uint8Array({0:137,1:80})` returns an EMPTY array without throwing. Both
+// failures look identical to the user: the picture simply never arrives. base64 costs 1.33 characters a byte
+// and says exactly what it is.
+var B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+function bytesToBase64(bytes) {
+  var out = '';
+  var i = 0;
+  var len = bytes.length;
+  for (; i + 2 < len; i += 3) {
+    var n = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
+    out +=
+      B64_CHARS.charAt((n >> 18) & 63) + B64_CHARS.charAt((n >> 12) & 63) + B64_CHARS.charAt((n >> 6) & 63) + B64_CHARS.charAt(n & 63);
+  }
+  if (len - i === 1) {
+    var one = bytes[i] << 16;
+    out += B64_CHARS.charAt((one >> 18) & 63) + B64_CHARS.charAt((one >> 12) & 63) + '==';
+  } else if (len - i === 2) {
+    var two = (bytes[i] << 16) | (bytes[i + 1] << 8);
+    out += B64_CHARS.charAt((two >> 18) & 63) + B64_CHARS.charAt((two >> 12) & 63) + B64_CHARS.charAt((two >> 6) & 63) + '=';
+  }
+  return out;
+}
+
 /**
  * Read the image fills' bytes straight out of the file. No HTTP, no token, no rate limit: the Plugin API loads
  * images separately from the document, which makes this the only door that still works for a file whose Tier-1
@@ -630,17 +655,20 @@ async function collectPhotoBytes(root, budget) {
     for (var j = 0; j < kids.length; j++) walk(kids[j]);
   })(root);
   var out = [];
+  var capped = hashes.length > budget;
   for (var k = 0; k < hashes.length && out.length < budget; k++) {
     try {
       var image = figma.getImageByHash(hashes[k]);
       if (!image || typeof image.getBytesAsync !== 'function') continue;
       var bytes = await image.getBytesAsync();
-      if (bytes && bytes.length && bytes.length <= MAX_PHOTO_BYTES) out.push({ hash: hashes[k], bytes: bytes });
+      if (bytes && bytes.length && bytes.length <= MAX_PHOTO_BYTES) {
+        out.push({ hash: hashes[k], base64: bytesToBase64(bytes), size: bytes.length });
+      }
     } catch (e) {
       // skipped on purpose: an image Figma will not hand over must not cost the whole copy
     }
   }
-  return out;
+  return { photos: out, capped: capped, count: hashes.length };
 }
 
 async function exportSmartScreenshot(node, box) {
@@ -886,7 +914,8 @@ figma.ui.onmessage = async function (msg) {
             };
           });
 
-        var photoBytes = await collectPhotoBytes(root, MAX_PHOTOS_PER_DECK);
+        var photoRun = await collectPhotoBytes(root, MAX_PHOTOS_PER_DECK);
+        var photoBytes = photoRun.photos;
         var capped = state.count >= perArtboardCap;
         var tokens = vars.tokens.concat(fallbackColors);
         var nodeSlug = String(sel.id || 'node').replace(/[^a-zA-Z0-9]/g, '-');
@@ -904,7 +933,7 @@ figma.ui.onmessage = async function (msg) {
           status: 'ready',
           updatedAt: nowIso,
           source: 'figma-plugin',
-          pluginVersion: '2.4.5',
+          pluginVersion: '2.4.6',
           canvasX: round(rootBox.x),
           canvasY: round(rootBox.y),
           width: Math.max(1, round(rootBox.width)),
@@ -914,9 +943,14 @@ figma.ui.onmessage = async function (msg) {
           // Bytes for the layers that carry an imageHash. Consumed — and removed — by the UI before anything
           // is stringified, because a Uint8Array must never reach JSON.
           photos: photoBytes.length ? photoBytes : undefined,
-          notes: capped
-            ? 'Frame capped at ' + perArtboardCap + ' layers by the plugin — deeper groups were skipped.'
-            : undefined,
+          notes: [
+            capped ? 'Frame capped at ' + perArtboardCap + ' layers by the plugin — deeper groups were skipped.' : '',
+            photoRun.capped
+              ? 'Only the first ' + MAX_PHOTOS_PER_DECK + ' of ' + photoRun.count + ' image fills travel with one copy; the rest stay markers.'
+              : ''
+          ]
+            .filter(Boolean)
+            .join(' ') || undefined,
           root: root,
           tokens: tokens,
           tokenModes: vars.variableModes.length > 1 ? vars.variableModes : undefined,

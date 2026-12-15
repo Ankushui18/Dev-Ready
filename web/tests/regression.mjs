@@ -1355,7 +1355,7 @@ try {
         bridgeCode.includes('isPureIconContainer') &&
         bridgeCode.includes('collectPageArtboards') &&
         bridgeCode.includes('resolveExtractionTargets') &&
-        bridgeCode.includes("pluginVersion: '2.4.5'")
+        bridgeCode.includes("pluginVersion: '2.4.6'")
     );
 
     // An `IMAGE` fill is marked before it is ever carried: `{ type: 'IMAGE', scaleMode, imageHash }` is what lets
@@ -1399,8 +1399,19 @@ try {
       'the plugin reads photo bytes through the Plugin API — no REST call, so no Tier-1 quota is spent'
     );
     assert.ok(
-      /MAX_PHOTOS_PER_DECK = 12/.test(bridgeCode) && /MAX_PHOTO_BYTES = 900000/.test(bridgeCode),
-      'and it caps the pass: unique images per deck and bytes per image, because a 4K background is not a clipboard'
+      bridgeCode.includes('base64: bytesToBase64(bytes)') && !/out\.push\({ hash: hashes\[k\], bytes: bytes }\)/.test(bridgeCode),
+      'the sandbox ships base64, not a typed array: a serialized Uint8Array reads back as an empty array and loses the photo without an error'
+    );
+    assert.ok(
+      /function toPhotoBytes\(raw\)/.test(bridgeUi) && /p\.base64 !== undefined/.test(bridgeUi),
+      'and the frame accepts every shape the bytes can arrive in, including the legacy typed-array/object form'
+    );
+    assert.ok(
+      /MAX_PHOTOS_PER_DECK = 12/.test(bridgeCode) &&
+        /MAX_PHOTO_BYTES = 600000/.test(bridgeCode) &&
+        /const MAX_PHOTO_BYTES_TOTAL = 3000000;/.test(bridgeUi) &&
+        /const MAX_PHOTOS_PER_COPY = 24;/.test(bridgeUi),
+      'and it caps the pass: images per deck, bytes per image, images and bytes per copy — a 4K background is not a clipboard'
     );
     assert.ok(
       /hashes.indexOf\(f.imageHash\) === -1/.test(bridgeCode),
@@ -1416,8 +1427,67 @@ try {
     );
     assert.ok(
       /var perArtboardCap = targets.length === 1 \? MAX_NODES : targets.length <= 4 \? 420 : 280;/.test(bridgeCode) &&
-        /notes: capped/.test(bridgeCode),
-      'the node cap is raised AND the deck says out loud when a frame was capped, instead of arriving quietly short'
+        /capped \? 'Frame capped at '/.test(bridgeCode) && /photoRun\.capped/.test(bridgeCode) &&
+        bridgeCode.includes('image fills travel with one copy; the rest stay markers.') &&
+        /\.filter\(Boolean\)\s*\.join\(' '\)/.test(bridgeCode),
+      'the node cap is raised AND the deck says out loud which layers and which photos were left behind'
+    );
+
+    // The audit round: every one of these was a way the copy could hang, balloon, or lie about what arrived.
+    assert.ok(
+      /const PHOTO_DECODE_TIMEOUT_MS = 8000;/.test(bridgeUi) && /setTimeout\(\(\) => finish\(null\), PHOTO_DECODE_TIMEOUT_MS\)/.test(bridgeUi),
+      'a malformed image has a deadline: an onload that never fires must not leave the plugin spinner running forever'
+    );
+    assert.ok(
+      /function sniffImageType\(bytes\)/.test(bridgeUi) && /image\/webp/.test(bridgeUi),
+      'bytes get a declared MIME type, because a blob with an empty type leaves WebP/AVIF decoding to a guess'
+    );
+    assert.ok(
+      /carried >= MAX_PHOTOS_PER_COPY \|\| bytesUsed \+ bytes\.length > MAX_PHOTO_BYTES_TOTAL/.test(bridgeUi),
+      'both copy-wide ceilings are enforced in one guard, before any pixel work is spent on a photo that will be dropped'
+    );
+    assert.ok(
+      /if \(here\) b\.photosReady = here;/.test(bridgeUi),
+      "the count written on a bundle is that bundle's own photos, not a running total across the copy"
+    );
+    assert.ok(
+      /setStatus\('info', 'Reading photo pixels from the file…'\)/.test(bridgeUi),
+      'and the frame says what it is doing while it waits — a silent pause reads as a frozen plugin'
+    );
+    assert.ok(
+      /left as markers: this copy carries '/.test(bridgeUi) &&
+        /photoRun\.skipped \? ' \(' \+ photoRun\.skipped \+ ' skipped\)' : ''/.test(bridgeUi),
+      "a photo left behind is named twice: on the artboard's own notes and in the count label — silence is what made the old build look broken"
+    );
+    assert.ok(
+      /export function dropLocalPhotos/.test(fs.readFileSync(path.join(WEB_DIR, 'src/lib/transfer.ts'), 'utf8')),
+      'the strip rule is one exported function, so history and transfer cannot drift apart'
+    );
+    const appHistorySrc = fs.readFileSync(path.join(WEB_DIR, 'src/App.tsx'), 'utf8');
+    assert.ok(
+      /rootSnapshot: dropLocalPhotos\(existing\.root\)/.test(appHistorySrc) &&
+        /rootSnapshot: dropLocalPhotos\(bundle\.root\)/.test(appHistorySrc),
+      'a history snapshot is a structural diff, not a photo album — one deck holds up to 4 of them'
+    );
+    const apiHistorySrc = fs.readFileSync(path.join(WEB_DIR, 'src/lib/figmaApi.ts'), 'utf8');
+    assert.ok(
+      /rootSnapshot: dropLocalPhotos\(root\)/.test(apiHistorySrc),
+      'the import entry does the same, or a plugin deck writes every photo twice on arrival'
+    );
+    const snapRoot = transferMod.dropLocalPhotos({
+      id: 'r',
+      type: 'FRAME',
+      children: [
+        { id: 'a', type: 'RECTANGLE', fills: [{ type: 'IMAGE' }], imageUrl: 'data:image/jpeg;base64,AAAA' },
+        { id: 'b', type: 'RECTANGLE', fills: [{ type: 'IMAGE' }], imageUrl: 'https://figma.s3.amazonaws.com/x.png' }
+      ]
+    });
+    assert.equal(snapRoot.children[0].imageUrl, undefined, 'bytes out of the snapshot');
+    assert.equal(snapRoot.children[1].imageUrl, 'https://figma.s3.amazonaws.com/x.png', 'a pointer stays — it costs 40 characters');
+    assert.equal(snapRoot.children[0].fills[0].type, 'IMAGE', 'the marker survives, so the diff still sees a photo slot');
+    assert.ok(
+      bridgeCode.includes('The fill is always marked; the pixels ride along only into the deck.'),
+      'the comment on the marker has to describe the code that now exists, or the next reader reverts it'
     );
     assert.ok(
       /const encoded = 'DEVREADY1:' \+ toBase64Url\(leanWire\);/.test(bridgeUi),
@@ -1434,6 +1504,305 @@ try {
     assert.ok(
       !/hashB64\.length > 22000/.test(bridgeUi),
       'the hash must not be allowed to grow to 22 kB before anything is dropped'
+    );
+
+    // Behavioural harness: run the plugin's own photo pass with a stubbed browser, so the
+    // promises above are checked as OUTPUT (counts, notes, leftovers) and not as source text.
+    function extractPluginFn(src, header) {
+      const start = src.indexOf(header);
+      assert.notEqual(start, -1, 'plugin function not found: ' + header);
+      let depth = 0;
+      for (let j = src.indexOf('{', start); j < src.length; j++) {
+        if (src[j] === '{') depth++;
+        else if (src[j] === '}') {
+          depth--;
+          if (depth === 0) return src.slice(start, j + 1);
+        }
+      }
+      throw new Error('unbalanced braces in ' + header);
+    }
+    const photoFnNames = [
+      'function base64ToBytes(b64) {',
+      'function toPhotoBytes(raw) {',
+      'function sniffImageType(bytes) {',
+      'function decodePhoto(bytes) {',
+      'async function resizePhoto(bytes) {',
+      'function fillPhotoLayer(layer, hash, dataUrl) {',
+      'async function attachPhotos(list) {',
+      'function stripPhotoBytes(layer) {'
+    ];
+    const photoFnSrc = photoFnNames.map((header) => extractPluginFn(bridgeUi, header));
+    const photoConstSrc = (
+      bridgeUi.match(/^const (?:PHOTO_[A-Z_]+|MAX_PHOTOS_PER_COPY|MAX_PHOTO_BYTES_TOTAL) = [^;]+;/gm) || []
+    ).join('\n');
+    assert.ok(
+      /MAX_PHOTOS_PER_COPY/.test(photoConstSrc) && /PHOTO_CHAR_BUDGET/.test(photoConstSrc) && /PHOTO_DECODE_TIMEOUT_MS/.test(photoConstSrc),
+      'the budgets the harness enforces are the budgets the plugin ships'
+    );
+    const b64Stub = (input) => 'QUJDRA' + String(input).length;
+    function photoPassHarness(opts) {
+      const stubs = opts || {};
+      class BlobStub {
+        constructor(parts, options) {
+          this.size = parts.reduce((n, part) => n + (part.length || 0), 0);
+          this.type = (options && options.type) || '';
+        }
+      }
+      class ImageStub {
+        constructor() {
+          this.width = 0;
+          this.height = 0;
+          const self = this;
+          Object.defineProperty(this, 'src', {
+            set() {
+              if (stubs.decodeFails) {
+                setTimeout(() => self.onerror && self.onerror(), 0);
+              } else {
+                self.naturalWidth = stubs.undecodable ? 0 : stubs.naturalWidth || 1400;
+                self.naturalHeight = stubs.undecodable ? 0 : stubs.naturalHeight || 1050;
+                setTimeout(() => self.onload && self.onload(), 0);
+              }
+            },
+            get() {
+              return '';
+            }
+          });
+        }
+        decode() {
+          return Promise.resolve();
+        }
+      }
+      const perPixel = stubs.perPixel || 40;
+      const documentStub = {
+        // Output length scales with pixels x quality, like a real JPEG: that is what makes the
+        // budget ladder (and a regression in it) observable from the outside.
+        createElement() {
+          return {
+            width: 0,
+            height: 0,
+            getContext: () => ({ drawImage: () => {}, imageSmoothingQuality: '' }),
+            toDataURL(type, quality) {
+              const chars = Math.round((this.width * this.height * (quality || 0.8)) / perPixel);
+              return 'data:image/jpeg;base64,' + 'A'.repeat(chars);
+            }
+          };
+        }
+      };
+      const body =
+        photoConstSrc +
+        '\n' +
+        photoFnSrc.join('\n') +
+        '\nreturn { attachPhotos: attachPhotos, stripPhotoBytes: stripPhotoBytes, resizePhoto: resizePhoto, fillPhotoLayer: fillPhotoLayer };';
+      const factory = new Function(
+        'Blob',
+        'URL',
+        'document',
+        'Image',
+        'btoa',
+        'MAX_PHOTOS_PER_COPY_OVERRIDE',
+        'MAX_PHOTO_BYTES_TOTAL_OVERRIDE',
+        body
+      );
+      // The overrides cannot shadow `const` declarations, so rewrite the two ceilings in the extracted source.
+      const overridden = body
+        .replace(/const MAX_PHOTOS_PER_COPY = \d+;/, 'const MAX_PHOTOS_PER_COPY = ' + (stubs.maxPhotos || 24) + ';')
+        .replace(/const MAX_PHOTO_BYTES_TOTAL = \d+;/, 'const MAX_PHOTO_BYTES_TOTAL = ' + (stubs.maxBytes || 5000000) + ';');
+      return new Function('Blob', 'URL', 'document', 'Image', 'btoa', 'atob', overridden)(
+        BlobStub,
+        { createObjectURL: () => 'blob:stub', revokeObjectURL: () => {} },
+        documentStub,
+        ImageStub,
+        b64Stub,
+        atob
+      );
+    }
+    // The base64 encoder lives in the sandbox, so the fixtures are built with it: if it is wrong, this test is
+    // wrong with it, which is exactly the coupling a hand-rolled encoder needs.
+    const b64Src =
+      (bridgeCode.match(/^var B64_CHARS = '[^']+';/m) || [])[0] + '\n' + extractPluginFn(bridgeCode, 'function bytesToBase64(bytes) {');
+    assert.ok(b64Src.includes('B64_CHARS'), 'the sandbox carries its own base64 table, because the plugin sandbox has no btoa to trust');
+    const encodePhotoBytes = new Function(b64Src + '\nreturn bytesToBase64;')();
+    for (const len of [0, 1, 2, 3, 4, 5, 6, 7, 255, 1000]) {
+      const raw = new Uint8Array(len);
+      for (let i = 0; i < len; i++) raw[i] = (i * 37 + len) % 256;
+      assert.equal(
+        encodePhotoBytes(raw),
+        Buffer.from(raw).toString('base64'),
+        'bytesToBase64 matches Node for a ' + len + '-byte image (the padding cases are where hand-rolled encoders die)'
+      );
+    }
+    const photoPayloadShapes = {
+      base64: (bytes) => ({ base64: encodePhotoBytes(bytes), size: bytes.length }),
+      typed: (bytes) => ({ bytes: bytes }),
+      array: (bytes) => ({ bytes: Array.from(bytes) }),
+      // what a serialized typed array actually looks like on the wire — the shape that used to decode to zero bytes
+      json: (bytes) => JSON.parse(JSON.stringify({ bytes: bytes }))
+    };
+    const photoBytes = (length) => {
+      const bytes = new Uint8Array(length);
+      bytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+      return bytes;
+    };
+    const photoFrame = (count, sizes, shape) => ({
+      doc: {},
+      root: {
+        id: 'R',
+        type: 'FRAME',
+        children: Array.from({ length: count }, (_, i) => ({
+          id: 'L' + i,
+          type: 'RECTANGLE',
+          fills: [{ type: 'IMAGE', imageHash: 'hst' + i }]
+        }))
+      },
+      annotations: [],
+      tokens: {},
+      assets: [],
+      photos: Array.from({ length: count }, (_, i) =>
+        Object.assign({ layerId: 'L' + i, hash: 'hst' + i }, photoPayloadShapes[shape || 'base64'](photoBytes((sizes && sizes[i]) || 4096)))
+      )
+    });
+    const passMod = photoPassHarness({});
+    const twoBundles = [photoFrame(1), photoFrame(1)];
+    assert.deepEqual(
+      await passMod.attachPhotos(twoBundles),
+      { carried: 2, skipped: 0 },
+      'a copy that fits reports both photos carried and nothing skipped'
+    );
+    assert.equal(twoBundles[0].photosReady, 1, "artboard one's count is its own photo, not the copy's running total");
+    assert.equal(twoBundles[1].photosReady, 1, "artboard two's count is its own photo, not the copy's running total");
+    assert.equal(twoBundles[0].photos, undefined, 'the side-channel is deleted — a deck that still carries it carries bytes');
+    assert.ok(
+      /^data:image\/jpeg;base64,/.test(twoBundles[0].root.children[0].imageUrl),
+      'the layer ends up with a usable url, which is the whole point of the pass'
+    );
+    assert.equal(twoBundles[0].notes, undefined, 'a clean copy invents no warnings');
+    const capped = photoPassHarness({ maxPhotos: 1, maxBytes: 1e9 });
+    const cappedBundles = [photoFrame(1), photoFrame(2)];
+    const cappedResult = await capped.attachPhotos(cappedBundles);
+    assert.equal(cappedResult.carried, 1, 'the copy-wide photo ceiling is enforced across artboards, not per artboard');
+    assert.equal(cappedResult.skipped, 2, 'and every photo left behind is counted');
+    assert.ok(/left as markers/.test(String(cappedBundles[1].notes)), 'the artboard that lost photos says so in its own notes');
+    assert.ok(/Press Try again/.test(String(cappedBundles[1].notes)), 'and names the way to get the rest');
+    const oversized = photoPassHarness({ maxPhotos: 24, maxBytes: 3000 });
+    const oversizedBundles = [photoFrame(2, [1000, 4096])];
+    const oversizedResult = await oversized.attachPhotos(oversizedBundles);
+    assert.equal(oversizedResult.carried, 1, 'the byte ceiling stops a second photo the moment the budget is spent');
+    assert.equal(oversizedResult.skipped, 1, 'and it is reported as skipped, not as success');
+    const broken = photoPassHarness({ decodeFails: true });
+    const brokenBundles = [photoFrame(1)];
+    assert.deepEqual(
+      await broken.attachPhotos(brokenBundles),
+      { carried: 0, skipped: 1 },
+      'a file the decoder rejects is skipped in one tick instead of hanging the whole copy'
+    );
+    assert.equal(brokenBundles[0].root.children[0].imageUrl, undefined, 'and the layer keeps its marker instead of a broken url');
+    const blank = photoPassHarness({ undecodable: true });
+    const blankBundles = [photoFrame(1)];
+    await blank.attachPhotos(blankBundles);
+    assert.equal(blankBundles[0].photosReady, undefined, 'a 0x0 decode is not counted as a carried photo');
+    assert.ok(
+      !/photos:/.test(JSON.stringify(blankBundles[0])),
+      'nothing byte-shaped survives the pass, not even for a layer that failed'
+    );
+    // The sandbox half, also executed: a fake `figma` stands in for the Plugin API, so the caps that decide
+    // what leaves the file are tested as results and not as a constant someone can leave unused.
+    const sandboxSrc = [
+      (bridgeCode.match(/^var MAX_PHOTOS_PER_DECK = \d+;/m) || [])[0],
+      (bridgeCode.match(/^var MAX_PHOTO_BYTES = \d+;/m) || [])[0],
+      (bridgeCode.match(/^var B64_CHARS = '[^']+';/m) || [])[0],
+      extractPluginFn(bridgeCode, 'function bytesToBase64(bytes) {'),
+      extractPluginFn(bridgeCode, 'async function collectPhotoBytes(root, budget) {')
+    ];
+    assert.ok(
+      sandboxSrc.every(Boolean) && sandboxSrc[0].includes('600000') === false && sandboxSrc[1].includes('600000'),
+      'the sandbox declares 12 images per deck and 600 kB per image, and the harness reads those numbers from the file'
+    );
+    const collectBytes = new Function(
+      'figma',
+      sandboxSrc.filter(Boolean).join('\n') + '\nreturn collectPhotoBytes;'
+    );
+    const imageTree = (hashes) => ({
+      type: 'FRAME',
+      children: hashes.map((h, i) => ({ id: 'L' + i, type: 'RECTANGLE', fills: [{ type: 'IMAGE', imageHash: h }] }))
+    });
+    const fillSizes = { big: 700000, ok: 2048 };
+    const figmaStub = (missing) => ({
+      getImageByHash: (hash) => {
+        if (hash === 'gone' || missing.includes(hash)) return null;
+        const real = fillSizes[hash] === undefined ? 2048 : fillSizes[hash];
+        return { getBytesAsync: async () => photoBytes(real) };
+      }
+    });
+    const deckRun = await collectBytes(figmaStub([]))(
+      imageTree(Array.from({ length: 15 }, (_, i) => 'h' + i)),
+      12
+    );
+    assert.equal(deckRun.count, 15, 'the pass reports how many image fills the frame actually had');
+    assert.equal(deckRun.photos.length, 12, 'and carries at most the per-deck budget');
+    assert.equal(deckRun.capped, true, 'a frame that was cut down says so, which is what the note is built from');
+    const shapeRun = await collectBytes(figmaStub([]))(imageTree(['a', 'a', 'big', 'b', 'gone']), 12);
+    assert.deepEqual(
+      shapeRun.photos.map((p) => p.hash),
+      ['a', 'b'],
+      'one photo used twice is read once, a 700 kB image is refused by the per-image cap, and a hash Figma will not hand over is skipped without failing the copy'
+    );
+    assert.ok(
+      shapeRun.photos.every((p) => typeof p.base64 === 'string' && p.size > 0 && p.bytes === undefined),
+      'the sandbox never puts a typed array on the message channel'
+    );
+    const emptyRun = await collectBytes(figmaStub([]))(imageTree([]), 12);
+    assert.deepEqual([emptyRun.photos.length, emptyRun.capped, emptyRun.count], [0, false, 0], 'a frame with no photos costs nothing and claims nothing');
+
+    // The wire shapes. `json` is the one that used to lose every picture without an error.
+    for (const shape of Object.keys(photoPayloadShapes)) {
+      const shaped = photoPassHarness({});
+      const shapedBundles = [photoFrame(2, null, shape)];
+      const shapedResult = await shaped.attachPhotos(shapedBundles);
+      assert.equal(
+        shapedResult.carried,
+        2,
+        'a photo arrives as ' + shape + ' too — this is the shape the message channel actually delivers'
+      );
+      assert.ok(
+        /^data:image\/jpeg;base64,/.test(shapedBundles[0].root.children[0].imageUrl),
+        shape + ' bytes end up as a paintable url, not a marker'
+      );
+    }
+    const empty = photoPassHarness({});
+    const emptyBundles = [{ ...photoFrame(1), photos: [{ layerId: 'L0', hash: 'hst0', base64: '' }] }];
+    assert.deepEqual(
+      await empty.attachPhotos(emptyBundles),
+      { carried: 0, skipped: 1 },
+      'an empty payload is reported as skipped instead of painting nothing'
+    );
+    // Resample math: a 4000x3000 photo must come in at the 1400px cap, not at full size.
+    const bigSource = photoPassHarness({ naturalWidth: 4000, naturalHeight: 3000 });
+    const bigBundles = [photoFrame(1)];
+    await bigSource.attachPhotos(bigBundles);
+    const bigUrl = bigBundles[0].root.children[0].imageUrl;
+    assert.ok(bigUrl && bigUrl.length < 100000, 'a huge source is downsampled before it is encoded (' + bigUrl.length + ' chars)');
+    assert.ok(bigUrl.length <= 250000, 'and it stays under the 250k budget the app will paint');
+    // The ladder goes sharpest-first: when 0.82 is too big and 0.68 fits, 0.68 is the answer — not 0.4.
+    const tight = photoPassHarness({ perPixel: 4.2 });
+    const tightBundles = [photoFrame(1)];
+    await tight.attachPhotos(tightBundles);
+    const tightUrl = tightBundles[0].root.children[0].imageUrl;
+    assert.ok(
+      tightUrl.length > 200000 && tightUrl.length <= 250000,
+      'the rung kept is the sharpest that fits, because the smallest candidate is a blur the designer blames on the tool (' +
+        tightUrl.length +
+        ' chars)'
+    );
+    assert.equal(
+      passMod.stripPhotoBytes({ id: 'a', type: 'RECTANGLE', fills: [{ type: 'IMAGE' }], imageUrl: 'data:image/jpeg;base64,AAAA' }).imageUrl,
+      undefined,
+      'the transfer-side strip is the same rule the plugin applies'
+    );
+    assert.equal(
+      passMod.stripPhotoBytes({ id: 'a', type: 'RECTANGLE', fills: [{ type: 'IMAGE' }], imageUrl: 'https://figma.s3.amazonaws.com/x.png' })
+        .imageUrl,
+      'https://figma.s3.amazonaws.com/x.png',
+      'a pointer survives the strip, because a pointer is cheap'
     );
 
     // Multi-artboard devready-pack decode (4 artboards synced together from Figma)
