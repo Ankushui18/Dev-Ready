@@ -91,13 +91,17 @@ import type { TeamSyncState } from '../lib/teamSync';
 import {
   buildAssetsOnlyZip,
   buildDevStarterPackZip,
+  canEncodeRasterFormat,
   collectScreenAssets,
-  downloadAssetPng,
+  sniffRasterSourceFormat,
+  downloadAssetRaster,
   slugifyAssetName,
   svgToReactTsx,
   toPascalComponentName,
   triggerBlobDownload,
-  type PngScale
+  type PngScale,
+  type RasterFormat,
+  type RasterReport
 } from '../lib/assetExport';
 import type { PadSide } from './InspectCanvas';
 
@@ -284,6 +288,27 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 }) => {
   const [tab, setTab] = useState<'inspect' | 'code' | 'tokens' | 'assets' | 'a11y'>('inspect');
   const [pngScale, setPngScale] = useState<PngScale>(2);
+  const [lastRaster, setLastRaster] = useState<RasterReport | null>(null);
+  // Which containers a ZIP may write. AVIF is listed only if this browser can really encode it — canvas answers
+  // an unsupported type with PNG bytes and no error, so an AVIF button would be a promise to ship a lie.
+  const [rasterFormats, setRasterFormats] = useState<RasterFormat[]>(['png']);
+  const rasterLabel = rasterFormats.map(f => f.toUpperCase()).join(' + ');
+  const primaryRaster: RasterFormat = rasterFormats[0] || 'png';
+  // One sentence, two truths: how many rasters the ZIP really holds, and how many were refused (with the reason
+  // written inside MANIFEST.md), so a skipped encode never looks like a lost file.
+  const describeRasterCount = (report?: RasterReport) => {
+    if (!report) return '';
+    if (!report.ran) return ', no canvas rasterization ran';
+    const parts = [`${report.files.length} raster${report.files.length === 1 ? '' : 's'}`];
+    if (report.failed.length) parts.push(`${report.failed.length} failed`);
+    if (report.unsupported.length) parts.push(`${report.unsupported.join('/').toUpperCase()} unsupported here`);
+    if (report.skipped.length) parts.push(`${report.skipped.length} skipped`);
+    return ` · ${parts.join(', ')}`;
+  };
+  const toggleRasterFormat = (format: RasterFormat) =>
+    setRasterFormats(prev =>
+      prev.includes(format) ? (prev.length > 1 ? prev.filter(f => f !== format) : prev) : [...prev, format]
+    );
   const [exportingStarter, setExportingStarter] = useState(false);
   const [exportingAssetsZip, setExportingAssetsZip] = useState(false);
   const [photoBusy, setPhotoBusy] = useState(false);
@@ -636,6 +661,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
         id: `sel-${layer.id}`,
         name: slugifyAssetName(layer.name, 'image'),
         format: 'PNG',
+        // Declared PNG because that is all `AssetEntry` can say; sniffed so the export row can tell the truth.
+        sourceFormat: sniffRasterSourceFormat(layer.imageUrl),
         width: Math.max(1, Math.round(layer.width || 64)),
         height: Math.max(1, Math.round(layer.height || 64)),
         dataUrl: layer.imageUrl
@@ -643,6 +670,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     }
     return null;
   }, [layer]);
+
+  const mislabelledAssets = screenAssets.filter(a => a.sourceFormat && a.sourceFormat !== 'svg' && a.sourceFormat !== a.format.toLowerCase());
 
   const photoNeedsFilling =
     !!onLayerPhoto && !!layer.fills?.some(f => f && f.type === 'IMAGE') && !usableImageUrl(layer.imageUrl);
@@ -776,16 +805,18 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     if (exportingStarter) return;
     setExportingStarter(true);
     try {
-      const { blob, filename, fileCount } = await buildDevStarterPackZip(bundle, {
+      const { blob, filename, fileCount, raster } = await buildDevStarterPackZip(bundle, {
         codeTarget,
         unit,
         responsive: sizingMode.responsive,
         activeMode: activeMode || undefined,
         includePngs: true,
-        pngScale
+        pngScale,
+        rasterFormats
       });
       triggerBlobDownload(blob, filename);
-      onNotify(`Downloaded ${filename} (${fileCount} files)`);
+      setLastRaster(raster);
+      onNotify(`Downloaded ${filename} (${fileCount} files${describeRasterCount(raster)})`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Failed to build starter pack ZIP');
     } finally {
@@ -797,9 +828,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     if (exportingAssetsZip || screenAssets.length === 0) return;
     setExportingAssetsZip(true);
     try {
-      const { blob, filename, fileCount } = await buildAssetsOnlyZip(bundle, pngScale);
+      const { blob, filename, fileCount, raster } = await buildAssetsOnlyZip(bundle, pngScale, rasterFormats);
       triggerBlobDownload(blob, filename);
-      onNotify(`Downloaded ${filename} (${fileCount} files)`);
+      setLastRaster(raster);
+      onNotify(`Downloaded ${filename} (${fileCount} files${describeRasterCount(raster)})`);
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Failed to export assets ZIP');
     } finally {
@@ -810,10 +842,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   const handleExportAssetPng = async (asset: AssetEntry, scale: PngScale = pngScale) => {
     setExportingPngId(asset.id);
     try {
-      const filename = await downloadAssetPng(asset, scale);
+      const filename = await downloadAssetRaster(asset, primaryRaster, scale);
       onNotify(`Exported ${filename}`);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'PNG rasterization failed');
+      onNotify(err instanceof Error ? err.message : `${primaryRaster.toUpperCase()} rasterization failed`);
     } finally {
       setExportingPngId(prev => (prev === asset.id ? null : prev));
     }
@@ -1105,14 +1137,14 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       className="asset-act-btn"
                       disabled={exportingPngId === selectedLayerAsset.id}
                       onClick={() => handleExportAssetPng(selectedLayerAsset, pngScale)}
-                      title={`Rasterize & download ${pngScale}× PNG`}
+                      title={`Rasterize & download ${pngScale}× ${primaryRaster.toUpperCase()}`}
                     >
                       {exportingPngId === selectedLayerAsset.id ? (
                         <Loader2 size={10} className="spin" />
                       ) : (
                         <Download size={10} />
                       )}
-                      <span>{pngScale}× PNG</span>
+                      <span>{pngScale}× {primaryRaster.toUpperCase()}</span>
                     </button>
                   </div>
                 </div>
@@ -2559,6 +2591,29 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               <div className="block-head">
                 <span className="block-title">Assets ({screenAssets.length})</span>
                 <div className="asset-head-controls">
+                  <div className="seg-inline" role="group" aria-label="Raster export format">
+                    {(['png', 'webp', 'jpeg', 'avif'] as const).map(f => {
+                      const supported = f === 'png' || canEncodeRasterFormat(f);
+                      return (
+                        <button
+                          key={f}
+                          type="button"
+                          className={rasterFormats.includes(f) ? 'active' : ''}
+                          onClick={() => toggleRasterFormat(f)}
+                          disabled={!supported}
+                          title={
+                            supported
+                              ? `Include ${f.toUpperCase()} in the asset exports` +
+                                (f === 'jpeg' ? ' — no alpha, so vector icons are refused' : '')
+                              : `This browser cannot encode ${f.toUpperCase()}: canvas returns PNG bytes for an unknown type, so a .${f} file would be a mislabelled PNG`
+                          }
+                          aria-pressed={rasterFormats.includes(f)}
+                        >
+                          {f.toUpperCase()}
+                        </button>
+                      );
+                    })}
+                  </div>
                   <div className="seg-inline" role="group" aria-label="PNG export scale">
                     {([1, 2, 3] as const).map(s => (
                       <button
@@ -2578,13 +2633,35 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       className="text-action"
                       onClick={handleDownloadAssetsZip}
                       disabled={exportingAssetsZip}
-                      title={`Download all SVGs, React TSX icons & ${pngScale}× PNGs as ZIP`}
+                      title={`Download all SVGs, React TSX icons & ${pngScale}× ${rasterLabel} as ZIP`}
                     >
                       {exportingAssetsZip ? 'Packing…' : 'All .zip'}
                     </button>
                   )}
                 </div>
               </div>
+
+              {(lastRaster || mislabelledAssets.length > 0) && (
+                <p className="asset-format-note">
+                  {mislabelledAssets.length > 0 && (
+                    <>
+                      {mislabelledAssets.length} asset{mislabelledAssets.length === 1 ? '' : 's'} arrive
+                      {mislabelledAssets.length === 1 ? 's' : ''} as{' '}
+                      <strong>{[...new Set(mislabelledAssets.map(a => String(a.sourceFormat).toUpperCase()))].join(', ')}</strong>{' '}
+                      though the design tool declared PNG — the ZIP ships the original bytes instead of re-encoding
+                      a lossy photo into PNG.{' '}
+                    </>
+                  )}
+                  {lastRaster &&
+                    (lastRaster.ran
+                      ? `Last ZIP: ${lastRaster.files.length} raster file(s) at ${lastRaster.scales.join('/')}× in ${
+                          lastRaster.formats.join('/').toUpperCase() || '—'
+                        }` +
+                        (lastRaster.skipped.length ? `; ${lastRaster.skipped.length} skipped (see MANIFEST.md)` : '') +
+                        (lastRaster.failed.length ? `; ${lastRaster.failed.length} failed` : '')
+                      : 'Last ZIP carried no rasters: this browser has no canvas to encode with.')}
+                </p>
+              )}
 
               {screenAssets.length > 0 ? (
                 <div className="asset-pro-list">
@@ -2644,10 +2721,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                             className="asset-act-btn"
                             disabled={isPngBusy}
                             onClick={() => handleExportAssetPng(a, pngScale)}
-                            title={`Render & download ${a.width * pngScale}×${a.height * pngScale}px PNG (${pngScale}×)`}
+                            title={`Render & download ${a.name} at ${pngScale}× (${primaryRaster.toUpperCase()}) — ${a.width * pngScale}×${a.height * pngScale}px, or the source's own pixels if it holds fewer`}
                           >
                             {isPngBusy ? <Loader2 size={10} className="spin" /> : <Download size={10} />}
-                            <span>{pngScale}× PNG</span>
+                            <span>{pngScale}× {primaryRaster.toUpperCase()}</span>
                           </button>
                           {a.svg && (
                             <button

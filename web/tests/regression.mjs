@@ -94,6 +94,7 @@ try {
       path.join(WEB_DIR, 'src/lib/livePreview.ts'),
       path.join(WEB_DIR, 'src/lib/googleFonts.ts'),
       path.join(WEB_DIR, 'src/lib/measure.ts'),
+      path.join(WEB_DIR, 'src/lib/svgTidy.ts'),
       path.join(WEB_DIR, 'src/lib/tokenPack.ts'),
       path.join(WEB_DIR, 'src/lib/pageLayout.ts'),
       path.join(WEB_DIR, 'src/lib/preflight.ts'),
@@ -6393,6 +6394,484 @@ try {
         standalone.includes("css.push('transform: rotate('"),
         'the CSS the portable inspector prints carries the turn, so the developer copies it'
       );
+    }
+  );
+
+  await runTest(
+    'An asset ZIP ships the pixels it claims, in the container it names, and explains every refusal',
+    async () => {
+      const assetMod = await loadBuilt('lib/assetExport.js');
+      const transferMod = await loadBuilt('lib/transfer.js');
+      const {
+        tidySvgMarkup,
+        svgByteLength,
+        sniffRasterSourceFormat,
+        planRasterJobs,
+        scaleSuffix,
+        dataUrlBytes,
+        encodeMatchesType,
+        canEncodeRasterFormat,
+        rasterizeAsset,
+        executeRasterPlan,
+        emptyRasterPlan,
+        describeRasterReport,
+        buildAssetsManifest,
+        buildDevStarterPackFiles,
+        buildHandoffMarkdown,
+        collectScreenAssets
+      } = assetMod;
+
+      // --- 1. the tidy pass removes what an authoring tool left and nothing else
+      const figmaish = [
+        '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" style="mix-blend-mode:passthrough;isolation:isolate">',
+        '<path d="M12.000000000000002 2.0000000000000004C6.47715256237097 2 2 6.47715256237097 2 12.000000000000002" fill="url(#paint0_linear_1_2)" style="mix-blend-mode:passthrough"/>',
+        '<defs><linearGradient id="paint0_linear_1_2" x1="12" y1="2" x2="12" y2="22"><stop stop-color="#3B82F6"/><stop offset="1" stop-color="#8B5CF6"/></linearGradient></defs>',
+        '<title>Chevron</title></svg>'
+      ].join('\n');
+      const tidied = tidySvgMarkup(figmaish);
+      assert.ok(figmaish.length - tidied.length > figmaish.length * 0.25, `tidying saved only ${Math.round((1 - tidied.length / figmaish.length) * 100)}%`);
+      assert.equal(tidySvgMarkup(tidied), tidied, 'tidy must be idempotent (collectScreenAssets dedupes on its output)');
+      assert.ok(tidied.includes('<title>Chevron</title>'), 'the accessible name is not cruft');
+      assert.ok(tidied.includes('id="paint0_linear_1_2"'), 'a referenced id must survive');
+      assert.ok(tidied.includes('fill="url(#paint0_linear_1_2)"'), 'the gradient reference must survive');
+      assert.ok(tidied.includes('viewBox="0 0 24 24"') && tidied.includes('fill="none"'), 'root geometry/paint defaults stay');
+      assert.ok(!/style="/.test(tidied), 'mix-blend-mode:passthrough + isolation:isolate are initial values');
+      assert.ok(tidied.includes('6.4772 2 2 6.4772 2 12'), 'path precision capped at 4dp (1/1000 px)');
+      assert.ok(!/style="solation/.test(tidied) && tidied.includes('width="24"'), 'attribute names must never be edited by the pass');
+
+      // The alternation-group bug: joining prefixes without (?:…) makes each one a bare alternative, so 'i' eats
+      // the letter out of every attribute name in the document and the SVG silently stops being valid.
+      const letters = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8" fill="#abcdef"/></svg>';
+      const noiseAttrs =
+        '<svg xmlns="http://www.w3.org/2000/svg" version="1.1" preserveAspectRatio="xMidYMid meet" viewBox="0 0 8 8"><path d="M0 0"/></svg>';
+      const noiseOut = tidySvgMarkup(noiseAttrs);
+      assert.ok(!noiseOut.includes('preserveAspectRatio'), 'the spec default is not a design decision');
+      assert.ok(!noiseOut.includes('version="1.1"'), 'and neither is a version stamp no renderer reads');
+      assert.ok(noiseOut.includes('viewBox="0 0 8 8"'), 'while the geometry that matters stays');
+      const lettersOut = tidySvgMarkup(letters);
+      assert.equal(lettersOut.replace(/\s+/g, ' '), letters.replace(/\s+/g, ' '), 'a clean file must come back untouched');
+      for (const word of ['width', 'height', 'fill', 'viewBox', 'rect']) {
+        assert.ok(lettersOut.includes(word), `the tidy pass destroyed the attribute/element name "${word}"`);
+      }
+
+      // <style> is CSS, not geometry: numbers there are lengths and ids there are selectors.
+      const cssBound = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><style>#keep{fill:red;width:1.5000px}</style><path id="keep" d="M0 0"/><path id="gone" d="M1 1"/></svg>';
+      const cssOut = tidySvgMarkup(cssBound);
+      assert.ok(cssOut.includes('#keep{fill:red;width:1.5000px}'), 'a style block must not be number-rounded');
+      // A realistic Illustrator-style multi-line block: the declarations must come out byte-exact, since the tidy
+      // pass claims to touch markup only.
+      const multi = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><style type="text/css">\n\t.st0{fill:#FF0000;width:1.5000px}\n</style><path class="st0" d="M0 0"/>' + '\n</svg>';
+      assert.ok(tidySvgMarkup(multi).includes('.st0{fill:#FF0000;width:1.5000px}'), 'multi-line CSS is left alone');
+      assert.ok(tidySvgMarkup(multi).includes('class="st0"'), 'and the class it targets still resolves');
+      assert.ok(cssOut.includes('id="keep"'), 'an id referenced only from CSS is still referenced');
+      assert.ok(!cssOut.includes('id="gone"'), 'and an unreferenced one goes');
+      // An id that begins with a digit is invisible to a `[A-Za-z_]`-rooted sweep, and both reference forms have to
+      // keep it: deleting a paint or mask id is how an icon ships as a black box.
+      const digitRefs =
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><path fill="url(#0paint)" d="M0 0"/>' +
+        '<linearGradient id="0paint"><stop stop-color="#ff0000"/></linearGradient><use href="#0mask"/><mask id="0mask"><rect width="8" height="8"/></mask></svg>';
+      const digitOut = tidySvgMarkup(digitRefs);
+      assert.ok(digitOut.includes('id="0paint"'), 'url(#0paint) is a reference even though it starts with a digit');
+      assert.ok(digitOut.includes('id="0mask"'), 'and so is href="#0mask"');
+      const preserveSpace = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 10"><text xml:space="preserve" x="1.000000">  exact  </text></svg>';
+      assert.ok(tidySvgMarkup(preserveSpace).includes('>  exact  <'), 'xml:space="preserve" means the whitespace is content');
+
+      // --- 2. the bytes admit what they are
+      assert.equal(sniffRasterSourceFormat('data:image/jpeg;base64,/9j/4'), 'jpeg');
+      assert.equal(sniffRasterSourceFormat('data:image/jpg;base64,xx'), 'jpeg');
+      assert.equal(sniffRasterSourceFormat('data:image/png;base64,iVBOR'), 'png');
+      assert.equal(sniffRasterSourceFormat('data:image/webp;base64,UklGR'), 'webp');
+      assert.equal(sniffRasterSourceFormat('data:image/gif;base64,R0lGOD'), 'gif');
+      assert.equal(sniffRasterSourceFormat('data:image/svg+xml,%3Csvg/%3E'), 'svg');
+      assert.equal(sniffRasterSourceFormat(undefined), null);
+      assert.equal(sniffRasterSourceFormat('https://cdn.example.com/a.png'), null, 'a remote URL is not sniffable bytes');
+      assert.equal(sniffRasterSourceFormat('data:image/heic;base64,AAAA'), null, 'an unknown subtype is not guessed at');
+      assert.equal(scaleSuffix(1), '', 'the 1× file is the unsuffixed one');
+      assert.equal(scaleSuffix(3), '@3x');
+
+      // --- 3. the plan: every rule is a bug it refuses to ship
+      const A = (id, name, format, extra) => ({ id, name, format, width: extra.w, height: extra.h, ...extra });
+      const assets = [
+        A('v1', 'Chevron', 'SVG', { w: 24, h: 24, svg: tidied, sourceFormat: 'svg' }),
+        A('p1', 'Hero Photo', 'PNG', { w: 402, h: 280, dataUrl: 'data:image/jpeg;base64,/9j/4AAQ', sourceFormat: 'jpeg' }),
+        A('p2', 'Logo', 'PNG', { w: 120, h: 40, dataUrl: 'data:image/png;base64,iVBORw0KGgo=', sourceFormat: 'png' }),
+        A('p3', 'Loader', 'PNG', { w: 60, h: 60, dataUrl: 'data:image/gif;base64,R0lGODdh', sourceFormat: 'gif' })
+      ];
+      const intrinsic = { p1: { width: 1608, height: 1120 }, p2: { width: 120, height: 40 }, p3: { width: 60, height: 60 } };
+      const plan = planRasterJobs(assets, { scales: [1, 2, 3], formats: ['png', 'webp', 'avif'], intrinsic, canEncode: f => f !== 'avif' });
+      assert.deepEqual(plan.unsupported, ['avif'], 'AVIF is reported, never written');
+      const names = plan.jobs.map(j => j.filename);
+      assert.ok(names.includes('assets/jpeg/hero-photo.jpg'), `the original JPEG ships: ${names.join(', ')}`);
+      assert.ok(!names.some(n => /png\/hero-photo/.test(n)), 'a JPEG photo is never re-encoded into PNG');
+      assert.ok(!names.some(n => /gif/.test(n) && !n.endsWith('.gif')), 'GIF is never flattened into another container');
+      assert.ok(names.includes('assets/gif/loader.gif'), 'and the animated original is still in the pack');
+      assert.ok(plan.jobs.some(j => j.assetId === 'v1' && j.format === 'png' && j.scale === 3 && j.width === 72), 'a vector resolves cleanly at every density');
+      assert.ok(!plan.jobs.some(j => j.assetId === 'p2' && j.scale === 2), 'a 120px source has no 2× to give');
+      const photo2 = plan.jobs.find(j => j.assetId === 'p1' && j.scale === 2 && j.format === 'webp');
+      assert.ok(photo2 && photo2.width === 804, `the photo @2x is 804px (source holds 1608), got ${photo2 && photo2.width}`);
+      assert.ok(plan.jobs.some(j => j.assetId === 'p1' && j.scale === 3), 'and @3x fits inside it');
+      const reasons = plan.skipped.map(x => x.reason);
+      assert.ok(reasons.some(r => r.includes('clamps to the same')), `clamped duplicates are refused, not written: ${reasons.join(' | ')}`);
+      assert.ok(reasons.some(r => r.includes('flatten')), 'the GIF refusal is explained');
+      assert.ok(reasons.some(r => r.includes('inflates')), 'the JPEG→PNG refusal is explained');
+
+      // A JPEG request against a vector icon is refused: no alpha means the icon arrives on a black box.
+      const jpegPlan = planRasterJobs([assets[0]], { scales: [2], formats: ['jpeg'] });
+      assert.equal(jpegPlan.jobs.length, 0, 'a transparent icon must not be flattened into JPEG');
+      assert.ok(jpegPlan.skipped[0].reason.includes('alpha'), jpegPlan.skipped.map(s => s.reason).join(' | '));
+
+      // No intrinsic data → no invented clamp, but the risk is recorded for the report. The original copy is
+      // always shipped first, so the assertion has to name the encode job rather than take jobs[0].
+      const blind = planRasterJobs([assets[2]], { scales: [2], formats: ['png'] });
+      const blindEncode = blind.jobs.find(j => j.kind === 'encode');
+      assert.ok(blind.jobs.some(j => j.kind === 'copy'), 'the source bytes are in the pack whatever else happens');
+      assert.equal(blindEncode.width, 240, 'without a decoded size the plan does not guess one');
+      assert.equal(blindEncode.upsampleRisk, true, 'and it says the pixels may be fabricated');
+
+      // Budget counts encodes, so a big screen at 1× is not silently halved.
+      const many = Array.from({ length: 40 }, (_, i) => A(`m${i}`, `Icon ${i}`, 'SVG', { w: 16, h: 16, svg: '<svg xmlns="http://www.w3.org/2000/svg"/>', sourceFormat: 'svg' }));
+      const budgeted = planRasterJobs(many, { scales: [1, 2], formats: ['png'], maxJobs: 60 });
+      assert.equal(budgeted.requested, 80, '80 assets×scales were asked for');
+      assert.equal(budgeted.jobs.length, 60, 'and 60 were kept');
+      assert.ok(budgeted.skipped.every(x => x.reason.includes('budget')), 'the 20 lost are named as lost, not hidden');
+
+      // --- 4. copying bytes, and never swallowing a failure
+      const pngBytes = dataUrlBytes('data:image/png;base64,iVBORw0KGgo=');
+      assert.ok(pngBytes && pngBytes.length === 8 && pngBytes[0] === 0x89 && pngBytes[1] === 0x50, 'the PNG signature survives the decode');
+      assert.equal(dataUrlBytes('data:text/plain,hello'), null, 'only base64 images are readable this way');
+      const fakePlan = planRasterJobs(assets, { scales: [2], formats: ['png', 'webp'], intrinsic });
+      const executed = await executeRasterPlan(
+        fakePlan,
+        assets,
+        {
+          encode: async (asset, job) => {
+            if (asset.id === 'v1' && job.format === 'webp') throw new Error('simulated canvas failure');
+            return { bytes: new Uint8Array(job.format === 'webp' ? 1200 : 4000), width: job.width, height: job.height };
+          }
+        },
+        [2],
+        ['png', 'webp']
+      );
+      assert.ok(executed.report.ran, 'a run reports itself as run');
+      assert.equal(executed.report.failed.length, 1, `one failure recorded, got ${executed.report.failed.length}`);
+      assert.ok(executed.report.failed[0].reason.includes('simulated'), `with its reason: ${executed.report.failed[0].reason}`);
+      assert.equal(executed.files.length, executed.report.files.length, 'nothing is written that is not reported');
+      assert.ok(!executed.files.some(f => f.name.includes('webp/chevron')), 'the failed file is genuinely absent from the ZIP');
+      assert.equal(executed.report.bytes, executed.report.files.reduce((s, f) => s + f.bytes, 0), 'the byte total is the sum of the files');
+      const copied = executed.report.files.filter(f => f.copied);
+      assert.ok(copied.length >= 2 && copied.every(f => f.bytes > 0), 'copy jobs write real bytes, not placeholders');
+
+      // --- 5. what a browser can encode, and what it only claims to
+      const prevDoc = globalThis.document;
+      const prevImage = globalThis.Image;
+      let canvasCreates = 0;
+      const encodable = { png: true, webp: true, jpeg: true, avif: false };
+      const makeCanvas = (natural) => ({
+        width: 0,
+        height: 0,
+        getContext: () => ({ imageSmoothingEnabled: true, imageSmoothingQuality: 'high', clearRect() {}, drawImage() {} }),
+        toDataURL: mime => (encodable[String(mime).split('/')[1]] ? `data:${mime};base64,AAAA` : 'data:image/png;base64,AAAA'),
+        toBlob: (cb, mime) => {
+          const type = encodable[String(mime).split('/')[1]] ? String(mime) : 'image/png';
+          cb({ type, arrayBuffer: async () => new Uint8Array(type === 'image/png' ? 500 : 140) });
+        }
+      });
+      globalThis.document = {
+        createElement: tag => {
+          if (tag === 'canvas') {
+            canvasCreates++;
+            return makeCanvas();
+          }
+          return { style: {}, click() {}, remove() {}, href: '', download: '' };
+        },
+        body: { appendChild() {}, removeChild() {} }
+      };
+      globalThis.Image = class {
+        set src(v) {
+          this._src = v;
+          setTimeout(() => {
+            this.naturalWidth = natural.width;
+            this.naturalHeight = natural.height;
+            this.width = natural.width;
+            this.height = natural.height;
+            if (this.onload) this.onload();
+          }, 0);
+        }
+        get src() {
+          return this._src;
+        }
+      };
+      const natural = { width: 1608, height: 1120 };
+
+      try {
+        assert.equal(canEncodeRasterFormat('webp'), true, 'WebP encodes in every current browser');
+        assert.equal(canEncodeRasterFormat('avif'), false, 'canvas.toBlob answers AVIF with PNG bytes — the probe must notice');
+        const before = canvasCreates;
+        canEncodeRasterFormat('avif');
+        assert.equal(canvasCreates, before, 'the probe is memoised: it builds one canvas per format, ever');
+        assert.equal(encodeMatchesType({ type: 'image/png' }, 'avif'), false, 'the AVIF lie is caught again at the blob');
+        assert.equal(encodeMatchesType({ type: 'image/webp' }, 'webp'), true);
+
+        // The probe is honest, the canvas is not: toDataURL claims WebP while toBlob hands back PNG bytes. That
+        // split is exactly what a mislabelled file looks like, and the blob-level check is the only thing left.
+        const liar = globalThis.document.createElement;
+        globalThis.document = {
+          ...globalThis.document,
+          createElement: tag => {
+            if (tag !== 'canvas') return { style: {}, click() {}, remove() {}, href: '', download: '' };
+            return {
+              width: 0,
+              height: 0,
+              getContext: () => ({ imageSmoothingEnabled: true, imageSmoothingQuality: 'high', clearRect() {}, drawImage() {} }),
+              toDataURL: () => 'data:image/webp;base64,AAAA',
+              toBlob: cb => cb({ type: 'image/png', arrayBuffer: async () => new Uint8Array(500) })
+            };
+          }
+        };
+        const lieMsg = await rasterizeAsset(assets[1], 'webp', 2, { targetWidth: 804, targetHeight: 560 }).then(
+          () => null,
+          e => e.message
+        );
+        assert.ok(lieMsg && /canvas returned/.test(lieMsg), `a lying canvas is refused, not filed: ${lieMsg}`);
+        globalThis.document.createElement = liar;
+        globalThis.document = {
+          createElement: tag => {
+            if (tag !== 'canvas') return { style: {}, click() {}, remove() {}, href: '', download: '' };
+            return makeCanvas();
+          },
+          body: { appendChild() {}, removeChild() {} }
+        };
+
+        const gifAsk = await rasterizeAsset(assets[3], 'gif', 2).then(() => null, e => e.message);
+        assert.ok(gifAsk && /never encoded/.test(gifAsk), `a GIF is copied or not at all: ${gifAsk}`);
+        const avifAsk = await rasterizeAsset(assets[1], 'avif', 2).then(() => null, e => e.message);
+        assert.ok(avifAsk && /cannot encode/i.test(avifAsk), `AVIF refuses instead of writing a mislabelled file: ${avifAsk}`);
+
+        const big = await rasterizeAsset(assets[1], 'webp', 3, { targetWidth: 1206, targetHeight: 840 });
+        assert.equal(big.width, 1608 > 1206 ? 1206 : big.width, 'a source with enough pixels is not clamped');
+        const over = await rasterizeAsset(assets[1], 'webp', 3, { targetWidth: 2400, targetHeight: 1680 });
+        assert.ok(over.clamped && over.width <= 1608, `asking for more than the photo holds returns the photo: ${over.width}x${over.height}`);
+        assert.equal(over.bytes.length, 140, 'the WebP bytes are the WebP bytes');
+      } finally {
+        globalThis.document = prevDoc;
+        globalThis.Image = prevImage;
+      }
+
+      // --- 6. the artefacts describe the ZIP that exists, not one that would be nice to have
+      const noCanvas = describeRasterReport(undefined);
+      assert.ok(/without a browser canvas/.test(noCanvas.join(' ')), `a sync build says so: ${noCanvas.join(' ')}`);
+      // Run the whole pipeline at 3× and read back what the README would claim. This is the assertion that kills
+      // the hardcoded `assets/png/*@2x.png` line: a pack built at one density must not advertise another.
+      const plan3 = planRasterJobs(assets, { scales: [3], formats: ['png', 'webp'], intrinsic });
+      const run3 = await executeRasterPlan(
+        plan3,
+        assets,
+        { encode: async (asset, job) => ({ bytes: new Uint8Array(700), width: job.width, height: job.height }) },
+        [3],
+        ['png', 'webp']
+      );
+      const threeX = describeRasterReport(run3.report);
+      const threeXText = threeX.join('\n');
+      assert.ok(!threeXText.includes('@2x'), `the README never promises @2x for a 3× pack:\n${threeXText}`);
+      assert.ok(/3×/.test(threeXText), 'and does state the density that ran');
+      assert.ok(run3.report.files.filter(f => !f.copied).every(f => f.scale === 3), 'every encode ran at the requested density');
+      assert.ok(run3.report.files.filter(f => f.copied).every(f => f.scale === 1), 'an original copy is the source, not a density');
+      assert.ok(threeXText.includes('WEBP') && threeXText.includes('PNG'), 'both containers get a line');
+      // Comments may name the old bug; code may not. Stripping them first is what makes this a real pin.
+      const assetSrc = fs
+        .readFileSync(path.join(WEB_DIR, 'src/lib/assetExport.ts'), 'utf8')
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/^\s*\/\/.*$/gm, '');
+      assert.ok(!assetSrc.includes('assets/png/*@2x.png'), 'the old hardcoded promise is gone from the code');
+      assert.ok(
+        !/assets\.slice\(0,\s*\d+\)/.test(assetSrc),
+        'no ZIP builder caps its asset list by a silent slice any more (the budget is counted and reported)'
+      );
+      assert.ok(assetSrc.includes('MAX_RASTER_JOBS'), 'and the limit that replaced it is a named, reported constant');
+      const withClamp = describeRasterReport({ ...executed.report, files: [{ filename: 'assets/webp/photo.webp', bytes: 99, width: 800, height: 557, scale: 3, format: 'webp', copied: false, clamped: true }] });
+      assert.ok(withClamp.join(' ').includes('clamped to the source'), `a clamped file is explained: ${withClamp.join(' ')}`);
+      const withUnsupported = describeRasterReport({ ...executed.report, unsupported: ['avif'], files: [{ filename: 'assets/png/x.png', bytes: 10, width: 10, height: 10, scale: 1, format: 'png', copied: false, clamped: false }] });
+      assert.ok(/AVIF/.test(withUnsupported.join(' ')), 'an unsupported format is named in the README');
+
+      const deck = demoMod.DEMO_SCREENS[0];
+      const packFiles = buildDevStarterPackFiles(deck, { codeTarget: 'react-tailwind-ts', includePngs: false });
+      const readme = packFiles.files.find(f => f.name === 'README.md').content;
+      assert.ok(!readme.includes('assets/png/*@2x.png'), 'the pack no longer promises a file list it did not build');
+      const handoff = packFiles.files.find(f => f.name === 'HANDOFF.md').content;
+      assert.ok(handoff.includes('## Exported Assets'), 'HANDOFF still lists assets');
+      const rasterDeck = {
+        version: 1, id: 'rd', name: 'Raster Deck', status: 'ready', source: 'demo', updatedAt: '2026-12-16T00:00:00.000Z',
+        width: 402, height: 300, backgroundColor: '#FFFFFF', tokens: [],
+        root: { id: 'r', name: 'r', type: 'FRAME', x: 0, y: 0, width: 402, height: 300, children: [
+          { id: 'ph', name: 'Hero Photo', type: 'RECTANGLE', x: 0, y: 0, width: 402, height: 280, children: [], dataUrl: undefined, imageUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==' }
+        ] },
+        assets: []
+      };
+      const deckAssets = collectScreenAssets(rasterDeck);
+      assert.equal(deckAssets[0].sourceFormat, 'jpeg', 'the collector sniffs the truth out of the layer');
+      const deckReport = {
+        files: [{ filename: 'assets/jpeg/hero-photo.jpg', bytes: 12, width: 402, height: 280, scale: 1, format: 'jpeg', copied: true, clamped: false }],
+        failed: [], skipped: [{ slug: 'hero-photo', scale: 2, format: 'png', reason: 'jpeg source re-encoded to PNG inflates it without gaining quality' }],
+        scales: [1, 2], formats: ['png'], unsupported: [], requested: 1, maxJobs: 96, bytes: 12, ran: true
+      };
+      const deckHandoff = buildHandoffMarkdown(rasterDeck, 'px', 'react-tailwind-ts', deckAssets, false, deckReport);
+      assert.ok(/PNG → \*\*JPEG\*\*/.test(deckHandoff), 'the asset table prints declared vs actual');
+      assert.ok(deckHandoff.includes('assets/jpeg/hero-photo.jpg'), 'and lists the file that is really in the pack');
+      assert.ok(deckHandoff.includes('### Raster exports'), 'plus the raster section');
+
+      const manifest = buildAssetsManifest(rasterDeck, deckAssets, { ...deckReport, unsupported: ['avif'] });
+      assert.ok(manifest.includes('Deliberately not written'), `refusals are itemised:\n${manifest}`);
+      assert.ok(manifest.includes('cannot encode'), 'and the AVIF story is told inside the ZIP, where the developer looks');
+      assert.ok(manifest.includes('bytes are JPEG'), 'the source-format section names the mismatch');
+
+      // --- 6b. the real ZIP builder, end to end, with a fake canvas standing in for Chrome
+      const prevDoc2 = globalThis.document;
+      const prevImg2 = globalThis.Image;
+      globalThis.document = {
+        createElement: tag =>
+          tag === 'canvas'
+            ? {
+                width: 0,
+                height: 0,
+                getContext: () => ({ imageSmoothingEnabled: true, imageSmoothingQuality: 'high', clearRect() {}, drawImage() {} }),
+                toDataURL: mime => (mime === 'image/webp' || mime === 'image/png' ? `data:${mime};base64,AAAA` : 'data:image/png;base64,AAAA'),
+                toBlob: (cb, mime) => cb({ type: mime, arrayBuffer: async () => new Uint8Array(64) })
+              }
+            : { style: {}, click() {}, remove() {}, href: '', download: '' },
+        body: { appendChild() {}, removeChild() {} }
+      };
+      globalThis.Image = class {
+        set src(v) {
+          this._src = v;
+          setTimeout(() => {
+            this.naturalWidth = 1608;
+            this.naturalHeight = 1120;
+            if (this.onload) this.onload();
+          }, 0);
+        }
+        get src() {
+          return this._src;
+        }
+      };
+      let starter;
+      try {
+        starter = await assetMod.buildDevStarterPackZip(rasterDeck, { includePngs: true, pngScale: 2, rasterFormats: ['png', 'webp'] });
+      } finally {
+        globalThis.document = prevDoc2;
+        globalThis.Image = prevImg2;
+      }
+      assert.ok(starter.raster.ran, 'the pack believes it rasterised, because a canvas answered');
+      const starterFiles = starter.raster.files.map(f => f.filename);
+      assert.ok(starter.raster.files.length >= 2, `rasters landed in the pack: ${starterFiles.join(', ')}`);
+      // The headline behaviour change: a JPEG photo is no longer re-encoded into PNG at every density.
+      assert.ok(starterFiles.includes('assets/jpeg/hero-photo.jpg'), `the original ships: ${starterFiles.join(', ')}`);
+      assert.ok(starterFiles.includes('assets/webp/hero-photo@2x.webp'), 'with a modern sibling at the chosen density');
+      assert.ok(!starterFiles.includes('assets/png/hero-photo@2x.png'), 'and NOT a lossless re-encode of a lossy photo');
+      assert.ok(!starter.raster.failed.length, `none failed: ${starter.raster.failed.map(f => f.reason).join(' | ')}`);
+      const zipText = new TextDecoder('latin1').decode(new Uint8Array(await starter.blob.arrayBuffer()));
+      for (const wanted of ['assets/jpeg/hero-photo.jpg', 'assets/webp/hero-photo@2x.webp', 'assets/MANIFEST.md', 'HANDOFF.md']) {
+        assert.ok(zipText.includes(wanted), `${wanted} is not in the ZIP that was built: ${starterFiles.join(', ')}`);
+      }
+      // The full path, not the bare name: MANIFEST.md *mentions* `hero-photo@2x.png` under "Deliberately not
+      // written", so scanning for the short name would find the explanation of the refusal rather than a file.
+      assert.ok(!zipText.includes('assets/png/hero-photo@2x.png'), 'the bloated PNG re-encode is absent from the archive');
+      assert.ok(zipText.includes('Deliberately not written'), 'and the refusal itself travels inside the ZIP');
+      // Both artefacts are built AFTER the encodes ran, so what they claim is what the archive holds.
+      assert.ok(zipText.includes('### Raster exports'), 'HANDOFF.md inside the ZIP describes the rasters');
+      assert.ok(zipText.includes('hero-photo@2x.webp'), 'naming the files it actually wrote');
+      assert.ok(!zipText.includes('without a browser canvas'), 'and never claiming the opposite');
+      assert.ok(starterFiles.some(n => n.endsWith('.jpg')), 'the original JPEG travelled with the pack');
+      const packHandoff = buildHandoffMarkdown(rasterDeck, 'px', 'react-tailwind-ts', collectScreenAssets(rasterDeck), false, starter.raster);
+      assert.ok(packHandoff.includes('hero-photo@2x.webp'), 'and HANDOFF.md lists it by the name the ZIP uses');
+
+      // --- 7. empty and hostile inputs: this runs inside a download handler
+      assert.deepEqual(planRasterJobs([], {}).jobs, [], 'no assets, no jobs, no throw');
+      assert.deepEqual(planRasterJobs([A('x', 'Broken', 'PNG', { w: 10, h: 10 })], { scales: [1, 2], formats: ['png', 'webp'] }).jobs, [], 'an asset with neither svg nor dataUrl produces nothing');
+      assert.equal(tidySvgMarkup(''), '');
+      assert.equal(tidySvgMarkup(undefined), '');
+      assert.ok(svgByteLength('<svg/>') === 6 && svgByteLength('é') === 2, 'sizes are UTF-8 bytes, not characters');
+      assert.ok(describeRasterReport(emptyRasterPlan()).length === 1, 'an empty plan still explains itself');
+      const bogus = planRasterJobs(assets, { scales: [4, 2], formats: ['gif', 'png'] });
+      assert.ok(
+        bogus.jobs.filter(j => j.kind === 'encode').every(j => j.scale === 2 && j.format === 'png'),
+        `a nonsensical request is filtered, not honoured: ${bogus.jobs.map(j => j.filename).join(', ')}`
+      );
+      assert.ok(
+        bogus.jobs.filter(j => j.kind === 'copy').every(j => j.scale === 1),
+        'copies keep the source density — they are the source'
+      );
+      assert.equal(bogus.rejected.length, 2, `both impossibilities are named: ${bogus.rejected.join(' | ')}`);
+      assert.ok(bogus.rejected.some(r => /gif/.test(r)) && bogus.rejected.some(r => /4×/.test(r)), 'container and density, separately');
+      assert.ok(
+        describeRasterReport({ ...run3.report, rejected: bogus.rejected }).join(' ').includes('could not be expressed'),
+        'the README says so too'
+      );
+      assert.ok(
+        buildAssetsManifest(rasterDeck, deckAssets, { ...deckReport, rejected: bogus.rejected }).includes('Requested, not expressible'),
+        'and the MANIFEST says so inside the ZIP'
+      );
+
+      // --- 8. the new optional asset fields survive a paste round-trip (and cost the wire nothing it kept)
+      const roundTrip = transferMod.validateBundle(JSON.parse(JSON.stringify({ ...rasterDeck, assets: [{ id: 'a1', name: 'Arrow', format: 'SVG', width: 24, height: 24, svg: figmaish }] })));
+      assert.equal(roundTrip.assets.length, 1, 'the asset still validates');
+      const recollected = collectScreenAssets(roundTrip);
+      assert.ok(recollected[0].svg.includes('6.4772'), 'and arrives tidied on the other side of the paste');
+
+      // --- 9. the UI and the library are wired to each other
+      const inspector = fs.readFileSync(path.join(WEB_DIR, 'src/components/RightInspector.tsx'), 'utf8');
+      assert.ok(inspector.includes('canEncodeRasterFormat(f)'), 'the format chips ask the browser before offering a container');
+      assert.ok(inspector.includes('disabled={!supported}'), 'AVIF is disabled, not silently ignored, when it cannot encode');
+      assert.ok(inspector.includes('rasterFormats'), 'the chosen formats reach both ZIP builders');
+      assert.ok((inspector.match(/buildAssetsOnlyZip\(bundle, pngScale, rasterFormats\)/g) || []).length === 1);
+      assert.ok(inspector.includes('sourceFormat: sniffRasterSourceFormat(layer.imageUrl)'), 'the single-asset export sniffs too');
+      assert.ok(inspector.includes('asset-format-note'), 'the panel states declared vs actual to the person exporting');
+      const share = fs.readFileSync(path.join(WEB_DIR, 'src/components/ShareModal.tsx'), 'utf8');
+      assert.ok(/rasterFormats: \['png', 'webp'\]/.test(share), 'the one-click pack carries the lossless master and the modern sibling');
+      assert.ok(share.includes('rasters'), 'and the toast reports how many it wrote');
+      const css = fs.readFileSync(path.join(WEB_DIR, 'src/styles.css'), 'utf8');
+      assert.ok(css.includes('.asset-format-note'), 'the note has a style');
+      assert.ok(!/`assets\/png\/\*@\d+x\.png`/.test(inspector), 'no component hardcodes a file list any more');
+      // --- 9b. generated code inlines the SAME markup the exported asset file ships
+      const longDecimals =
+        '<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" ' +
+        'viewBox="0 0 200 8" preserveAspectRatio="xMidYMid meet">' +
+        '<path id="p9" inkscape:label="l" d="M0.123456789 4.987654321L199.5 4" fill="#112233"/></svg>';
+      const vectorDeck = {
+        version: 1, id: 'vd', name: 'Vector Deck', status: 'ready', source: 'demo', updatedAt: '2026-12-16T00:00:00.000Z',
+        width: 200, height: 40, backgroundColor: '#FFFFFF', tokens: [],
+        root: { id: 'r', name: 'r', type: 'FRAME', x: 0, y: 0, width: 200, height: 40, children: [
+          { id: 'v', name: 'Rule', type: 'VECTOR', x: 0, y: 16, width: 200, height: 8, svg: longDecimals, children: [] }
+        ] },
+        assets: []
+      };
+      const tsxOut = codegenMod.generateCode(vectorDeck.root, 'react-tailwind-ts', 'px');
+      assert.ok(tsxOut.includes('0.1235 4.9877'), `the inline svg keeps the same 4dp the exported file got:\n${tsxOut.slice(0, 400)}`);
+      assert.ok(!tsxOut.includes('0.123456789'), 'never the 10-decimal originals');
+      assert.ok(!/inkscape/i.test(tsxOut), 'no editor namespace reaches a shipped component');
+      assert.ok(!tsxOut.includes('preserveAspectRatio'), 'no spec default reaches a shipped component');
+      const portable = codegenMod.buildStandaloneHtml(vectorDeck);
+      assert.ok(!portable.includes('0.123456789'), 'the portable inspector inlines tidied markup too');
+      // The embed also carries `bundle.assets`, which a root-only walk would leave untouched.
+      const assetDeck = { ...vectorDeck, assets: [{ id: 'a1', name: 'Rule', format: 'SVG', width: 200, height: 8, svg: longDecimals }] };
+      assert.ok(!codegenMod.buildStandaloneHtml(assetDeck).includes('0.123456789'), 'embedded assets are tidied as well');
+      const liveSvg = livePreviewMod.buildLiveLayerHtmlCss(vectorDeck.root, vectorDeck, 'px');
+      assert.ok(!String(liveSvg.html || '').includes('0.123456789'), 'and the Live Preview renders the markup it shows');
+      assert.ok(String(liveSvg.html || '').includes('0.1235 4.9877'), 'without losing the geometry');
+      // One module, no cycle: codegen cannot import assetExport (which imports codegen), so the tidy lives apart.
+      const tidySrc = fs.readFileSync(path.join(WEB_DIR, 'src/lib/svgTidy.ts'), 'utf8');
+      assert.ok(!/from '\.\/(assetExport|codegen)'/.test(tidySrc), 'svgTidy must not import either side of the cycle');
+      assert.ok(fs.readFileSync(path.join(WEB_DIR, 'src/lib/codegen.ts'), 'utf8').includes("from './svgTidy'"), 'codegen uses the shared tidy');
+      assert.ok(assetSrc.includes("from './svgTidy'"), 'and so does the asset exporter');
+      assert.ok(tidySrc.includes('export function tidySvgMarkup'), 'one definition, not a copy');
+      const liveSrc = fs.readFileSync(path.join(WEB_DIR, 'src/lib/livePreview.ts'), 'utf8');
+      assert.ok(liveSrc.includes("tidySvgMarkup(sanitizeSvg(node.svg)"), 'the Live Preview emits tidied markup');
+      const cgSrc = fs.readFileSync(path.join(WEB_DIR, 'src/lib/codegen.ts'), 'utf8');
+      assert.ok(cgSrc.includes('safeScriptJson(tidyBundleSvg(bundle))'), 'the portable page embeds tidied markup');
+      assert.ok((cgSrc.match(/tidySvgMarkup\(/g) || []).length >= 3, 'and every inline emission site uses it');
+
+      const demoSavings = collectScreenAssets(deck).filter(a => a.svg).reduce((s, a) => s + (a.rawBytes - a.bytes), 0);
+      assert.ok(typeof demoSavings === 'number', 'the demo deck reports its own tidy delta');
+      console.log(`      asset export: ${collectScreenAssets(deck).length} assets, tidy saved ${demoSavings} B on the demo fixture set`);
     }
   );
 

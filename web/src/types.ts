@@ -159,6 +159,17 @@ export interface AssetEntry {
   /** Wire-format only, see `InspectLayer.svgRef`. */
   svgRef?: number;
   dataUrl?: string;
+  /**
+   * Computed by `collectScreenAssets`, never carried on the wire: the container the bytes *arrive* in, sniffed
+   * from the data URL. `format` is what the exporting tool declared, and the two disagree — a photo uploaded as a
+   * JPEG is declared `PNG`, which is how a lossy source ends up re-encoded into a lossless container three times
+   * its size. Absent on any asset that has not been through the collector.
+   */
+  sourceFormat?: 'svg' | 'png' | 'jpeg' | 'webp' | 'avif' | 'gif' | null;
+  /** UTF-8 bytes of `svg` after the tidy pass, so an asset list can state a size instead of guessing one. */
+  bytes?: number;
+  /** UTF-8 bytes of `svg` before tidying — the difference is what the export saved, and it is printed. */
+  rawBytes?: number;
 }
 
 export interface ChecklistItem {

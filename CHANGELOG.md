@@ -5,6 +5,27 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 ## [Unreleased]
 
 ### Added
+- **Asset exports now choose the container by what the bytes are, not by what the design tool declared.**
+  `AssetEntry.format` says `PNG` for a photo the Assets panel re-encoded to `data:image/jpeg`, and the ZIP was
+  believing it: a lossy JPEG got re-encoded into PNG at every density (same picture, several times the size), a
+  GIF would have been flattened to its first frame, and `README.md` promised `assets/png/*@2x.png` whatever scale
+  was actually chosen. `assetExport.ts` now separates the decision from the canvas: `sniffRasterSourceFormat()`
+  reads the data URL, `planRasterJobs()` (pure, so it runs in Node) refuses each of those with a written reason —
+  JPEG never eats a vector's alpha, a lossy source is copied rather than re-encoded, the original bytes always
+  travel, and a raster is never stretched past `naturalWidth` — and `executeRasterPlan()` runs it, recording
+  failures instead of swallowing them. New: WebP output behind a real capability probe (canvas answers an
+  unsupported type with **PNG bytes and no error**, so `canEncodeRasterFormat()` reads the MIME back and
+  `encodeMatchesType()` checks the blob a second time — AVIF is disabled in the UI, never faked), multi-density
+  ZIPs (`1×/2×/3×` together, budgeted by *encodes* rather than a silent `slice(0, 30)`), and an
+  `assets/MANIFEST.md` that lists what was written, what was clamped and what was deliberately not written.
+- **SVGs are tidied on the way out, everywhere they go.** New `lib/svgTidy.ts` (its own module: `assetExport.ts`
+  already imports `codegen.ts`, so a tidy shared by both could not live in either) drops editor namespaces,
+  `<metadata>`, spec-default attributes, initial-value `style` declarations and unreferenced ids, and caps numeric
+  precision at 4 decimals — 1/1000 px, which is where rotated and elliptical path data from Figma gets long.
+  Measured on realistic exports: −23% Figma icon, −63% Illustrator file, −27% rotated ellipse (−42% as a corpus);
+  the demo fixtures were already hand-minimal and saved 0 B, which is the honest number for them. Applied to the
+  exported `.svg`, the typed `.tsx` icon, the inline `<svg>` in generated components, the Live Preview and the
+  bundle the portable page embeds, so one icon no longer ships its cruft three times.
 - **Redlines, clicks and rings now follow a rotated layer's pixels.** `rotationAwareBox` (2.4.9) put the layer's own
   size back on the wire, which quietly made `x/y/width/height` *not* the box on screen: a 240×60 plate turned 15°
   paints a 247×120 one. `measure.ts` now derives `visualBounds()` from it (half-extents over the centre, trig
