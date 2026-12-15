@@ -4,6 +4,7 @@ import { imageFillOf, imageSizing, usableImageUrl } from './imageFill';
 import { strokeBorderStyle, strokeIsOutside, strokeSideWidths, strokeWidth } from './strokes';
 import { decorationValue } from './typography';
 import { fontFamilyStack } from './googleFonts';
+import { tidySvgMarkup } from './svgTidy';
 
 export type PreviewInteractiveState = 'default' | 'hover' | 'focus' | 'active' | 'disabled';
 export type PreviewStageSurface = 'dark' | 'light' | 'checker';
@@ -432,7 +433,9 @@ export function buildLiveLayerHtmlCss(
       return `${indent}<${tag} class="${cls}">${escapeHtml(node.text || node.name)}</${tag}>`;
     }
     if (node.svg) {
-      const cleanSvg = sanitizeSvg(node.svg) || '';
+      // Tidied exactly as the asset files and the portable page tidy it, so the preview is showing a developer the
+      // markup they are about to receive rather than the designer's original bytes.
+      const cleanSvg = tidySvgMarkup(sanitizeSvg(node.svg) || '');
       const box = resolveSvgRenderBox(cleanSvg, node.width, node.height);
       if (box.expanded) {
         cssRules.push(`.${cls} > svg {\n  width: ${fmtSize(box.w, unit)};\n  height: ${fmtSize(box.h, unit)};\n  flex-shrink: 0;\n}`);

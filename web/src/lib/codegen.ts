@@ -1,6 +1,7 @@
 import type { AutoLayoutSpec, CodeTarget, DevReadyBundle, InspectLayer, TokenEntry, UnitMode } from '../types';
 import { formatRadius, formatUnit } from './measure';
 import { sanitizeSvg } from './transfer';
+import { tidySvgMarkup } from './svgTidy';
 import { imageFillOf, imageSizing, tailwindSizing, usableImageUrl } from './imageFill';
 import { strokeBorderStyle, strokeIsOutside, strokeSideWidths, strokeWidth } from './strokes';
 import { decorationUtilities, decorationValue } from './typography';
@@ -187,7 +188,9 @@ const JSX_SVG_ATTRS: Record<string, string> = {
  * the component renders as a blank box. Sizing is normalised to 100% so the CSS box drives it.
  */
 function inlineSvgMarkup(svg: string | undefined, jsx: boolean): string | null {
-  const clean = svg ? sanitizeSvg(svg) || '' : '';
+  // Tidied first, and the size gate measured after: the same markup an icon file gets is the markup a component
+  // inlines, so a generated screen does not carry 10-decimal path data that the exported SVG already dropped.
+  const clean = svg ? tidySvgMarkup(sanitizeSvg(svg) || '') : '';
   if (!clean || clean.length > MAX_INLINE_SVG_CHARS) return null;
   const tagMatch = clean.match(/<svg\b[^>]*>/i);
   if (!tagMatch) return null;
@@ -1667,8 +1670,9 @@ export function buildPreviewHtml(bundle: DevReadyBundle, activeMode?: string): s
       return `<div style="${styleAttr}">${escapeHtml(node.text || '')}</div>`;
     }
     if (node.svg) {
-      // Untrusted Figma payloads go through the same sanitiser the canvas uses before hitting srcdoc.
-      const cleanSvg = sanitizeSvg(node.svg) || '';
+      // Untrusted Figma payloads go through the same sanitiser the canvas uses before hitting srcdoc, and the same
+      // tidy pass the exported `.svg` file goes through: `resolveSvgRenderBox` reads width/height, which tidy keeps.
+      const cleanSvg = tidySvgMarkup(sanitizeSvg(node.svg) || '');
       if (!cleanSvg) return '';
       const box = resolveSvgRenderBox(cleanSvg, node.width, node.height);
       const inner = box.expanded
@@ -1759,6 +1763,19 @@ export function makeZip(files: Array<{ name: string; content: string | Uint8Arra
 }
 
 /** Builds a self-contained portable HTML file that works completely offline */
+/** A copy of the bundle with every layer's SVG tidied, for embedding into the portable page. */
+function tidyBundleSvg(b: DevReadyBundle): DevReadyBundle {
+  const walk = (n: InspectLayer): InspectLayer => {
+    const next: InspectLayer = n.svg ? { ...n, svg: tidySvgMarkup(n.svg) } : n;
+    return next.children && next.children.length ? { ...next, children: next.children.map(walk) } : next;
+  };
+  return {
+    ...b,
+    root: walk(b.root),
+    assets: (b.assets || []).map(a => (a.svg ? { ...a, svg: tidySvgMarkup(a.svg) } : a))
+  };
+}
+
 export function buildStandaloneHtml(bundle: DevReadyBundle): string {
   const safeScriptJson = (val: unknown) =>
     JSON.stringify(val)
@@ -1767,7 +1784,9 @@ export function buildStandaloneHtml(bundle: DevReadyBundle): string {
       .replace(/&/g, '\\u0026')
       .replace(/\u2028/g, '\\u2028')
       .replace(/\u2029/g, '\\u2029');
-  const safeJson = safeScriptJson(bundle);
+  // The portable page renders client-side from this embedded bundle, so the tidy has to happen before the embed —
+  // otherwise the file carries the designer's original markup inside a `<script>` and the savings never land.
+  const safeJson = safeScriptJson(tidyBundleSvg(bundle));
   const cssTokens = exportTokens(bundle.tokens, 'css');
   const preview = buildPreviewHtml(bundle);
   return `<!doctype html>

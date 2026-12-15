@@ -231,14 +231,23 @@ export const ShareModal: React.FC<ShareModalProps> = ({
     if (exportingPack) return;
     setExportingPack(true);
     try {
-      const { blob, filename, fileCount } = await buildDevStarterPackZip(bundle, {
+      const { blob, filename, fileCount, raster } = await buildDevStarterPackZip(bundle, {
         codeTarget: 'react-tailwind-ts',
         unit: 'px',
         includePngs: true,
-        pngScale: 2
+        // 1× for a developer's own asset pipeline, 2× for retina. The plan clamps each asset to the pixels its
+        // source really holds, so asking for both never invents resolution.
+        rasterScales: [1, 2] as const,
+        // The one-click pack is the artefact a developer actually opens, so it carries the lossless master and the
+        // small modern sibling for every raster; MANIFEST.md inside explains whatever was refused.
+        rasterFormats: ['png', 'webp']
       });
       triggerBlobDownload(blob, filename);
-      onNotify(`Exported ${filename} (${fileCount} files)`);
+      onNotify(
+        `Exported ${filename} (${fileCount} files${
+          raster.ran ? ` · ${raster.files.length} rasters${raster.skipped.length ? `, ${raster.skipped.length} skipped` : ''}` : ''
+        })`
+      );
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to package Dev Starter Pack');
     } finally {

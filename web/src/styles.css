@@ -9847,6 +9847,18 @@ button:focus-visible,
   text-decoration: line-through;
   text-decoration-color: rgba(255, 255, 255, 0.28);
 }
+/* The asset panel's honest one-liner: declared format vs the bytes, and what the last ZIP actually held. */
+.asset-format-note {
+  margin: 2px 0 8px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #8a94a6;
+}
+.asset-format-note strong {
+  color: #e6e9ef;
+  font-weight: 600;
+}
+
 .rg-ack-open,
 .rg-ack-undo {
   flex: none;

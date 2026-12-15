@@ -370,6 +370,70 @@ const { createBuilders, loadEngine } = require('./tests/harness');
         check(f'[{label}] panel can still measure the preview height', h >= 900, f'{h}px')
         check(f'[{label}] no JS errors in the panel', not errs, '; '.join(errs[:2]))
         pg.close()
+    # --- 6. what a real canvas will actually encode ---------------------------------------------------
+    # The exporter offers a container only after canEncodeRasterFormat() asks the browser, and encodeMatchesType()
+    # refuses a blob whose own MIME disagrees with the request. Both rules rest on canvas behaviour that Node
+    # cannot observe: per spec toBlob() does NOT reject an unsupported type — it answers with PNG bytes and no
+    # error — so an AVIF button would ship a file that opens fine and lies about itself. These are the invariants
+    # that makes that design correct, asserted in the engine the app actually ships to. Deliberately written as
+    # invariants rather than expectations: a browser that later gains AVIF must pass, because the probe is what
+    # decides whether the chip is enabled.
+    pg = b.new_page()
+    pg.goto('about:blank')
+    enc = pg.evaluate("""async () => {
+  const c = document.createElement('canvas');
+  c.width = c.height = 8;
+  const x = c.getContext('2d');
+  x.fillStyle = '#00aa33';
+  x.fillRect(0, 0, 8, 8);
+  const magic = h =>
+    h[0] === 137 && h[1] === 80
+      ? 'png'
+      : h[0] === 82 && h[1] === 73 && h[2] === 70 && h[3] === 70 && h[8] === 87 && h[9] === 69 && h[10] === 66 && h[11] === 80
+      ? 'webp'
+      : h[4] === 102 && h[5] === 116 && h[6] === 121 && h[7] === 112 && h[8] === 97 && h[9] === 118 && h[10] === 105 && h[11] === 102
+      ? 'avif'
+      : 'other';
+  const out = {};
+  for (const mime of ['image/png', 'image/webp', 'image/avif', 'image/heic']) {
+    const url = String(c.toDataURL(mime)).slice(0, 24);
+    const blob = await new Promise(res =>
+      c.toBlob(bl => {
+        if (!bl) return res({ type: null, size: 0, magic: 'none' });
+        return bl.slice(0, 16).arrayBuffer().then(buf => res({ type: bl.type, size: bl.size, magic: magic(Array.from(new Uint8Array(buf))) }));
+      }, mime)
+    );
+    out[mime] = { url, claims: url.startsWith('data:' + mime), blob };
+  }
+  return out;
+}""")
+    sig = {'png': 'png', 'webp': 'webp', 'avif': 'avif'}
+    for mime, row in sorted(enc.items()):
+        short = mime.split('/')[-1]
+        blob = row['blob']
+        subtype = (blob['type'] or '').split('/')[-1]
+        # (a) a blob's own label must match its own magic bytes — the one thing every consumer of the ZIP trusts
+        if subtype in sig:
+            check(f'[canvas] {short} blob label matches its bytes', blob['magic'] == sig[subtype],
+                  f"type={blob['type']} bytes={blob['magic']}")
+        # (b) the probe the UI reads must agree with what the encoder then delivers, or a chip can be enabled on
+        #     a toDataURL that the toBlob path contradicts — a false positive is exactly what the probe is for
+        if row['claims']:
+            check(f'[canvas] {short} probe is not a false positive',
+                  blob['type'] == mime and blob['magic'] == sig.get(short, 'other'),
+                  f"toDataURL claims {mime}, blob says type={blob['type']} bytes={blob['magic']}")
+    webp = enc['image/webp']
+    check('[canvas] WebP is really encodable here, so the offer is honest',
+          webp['claims'] and webp['blob']['magic'] == 'webp', f"url={webp['url']} type={webp['blob']['type']}")
+    avif = enc['image/avif']
+    check('[canvas] an unsupported request is refused, never faked',
+          not avif['claims'] or avif['blob']['magic'] == 'avif',
+          f"AVIF: probe={avif['claims']} type={avif['blob']['type']} bytes={avif['blob']['magic']} ({avif['blob']['size']}B)")
+    heic = enc['image/heic']
+    check('[canvas] a format nobody supports comes back as the fallback, not as itself',
+          not heic['claims'] and heic['blob']['magic'] != 'heic', f"type={heic['blob']['type']} bytes={heic['blob']['magic']}")
+    pg.close()
+
     b.close()
 
 print('\n' + ('all passed' if not failures else f'{len(failures)} failed'))
