@@ -21,11 +21,12 @@ import {
   Sparkles,
   X
 } from 'lucide-react';
-import type { AssetEntry, DevReadyBundle, InspectLayer, ScreenStatus } from '../types';
+import type { AssetEntry, DevReadyBundle, ScreenStatus } from '../types';
 import { ArtboardVectorView } from './ArtboardVectorView';
 import { PopoverSelect } from './PopoverSelect';
 import { makeZip } from '../lib/codegen';
 import { sanitizeSvg } from '../lib/transfer';
+import { buildStyleguide } from '../lib/styleguide';
 
 interface ReadyForDevFeedProps {
   screens: DevReadyBundle[];
@@ -41,25 +42,6 @@ type HubView = 'feed' | 'board' | 'styleguide';
 type StatusFilter = 'all' | ScreenStatus;
 type SortBy = 'recent' | 'name' | 'status';
 
-interface StyleColorEntry {
-  hex: string;
-  tokenName?: string;
-  screensCount: number;
-}
-
-interface StyleTypeEntry {
-  key: string;
-  fontFamily: string;
-  fontWeight: number;
-  fontSize: number;
-  lineHeight: number;
-  sample: string;
-  count: number;
-}
-
-interface StyleAssetEntry extends AssetEntry {
-  screenName: string;
-}
 
 function fmtRelDate(iso: string): string {
   const diffMs = Date.now() - new Date(iso).getTime();
@@ -70,13 +52,6 @@ function fmtRelDate(iso: string): string {
   const days = Math.round(hrs / 24);
   if (days <= 14) return `${days}d ago`;
   return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-}
-
-function walkLayers(layer: InspectLayer, fn: (l: InspectLayer) => void) {
-  fn(layer);
-  if (layer.children) {
-    for (const c of layer.children) walkLayers(c, fn);
-  }
 }
 
 export const ReadyForDevFeed: React.FC<ReadyForDevFeedProps> = ({
@@ -137,108 +112,9 @@ export const ReadyForDevFeed: React.FC<ReadyForDevFeedProps> = ({
     });
   }, [screens, hubView, filter, sortBy, query]);
 
-  // Zeplin-style Project-Wide Auto Styleguide (Colors, Typography Scale, Spacing/Radius, All SVG Assets)
-  const styleguide = useMemo(() => {
-    const colorMap = new Map<string, { tokenName?: string; screenIds: Set<string> }>();
-    const typeMap = new Map<string, StyleTypeEntry>();
-    const spacingSet = new Set<number>();
-    const radiusSet = new Set<number>();
-    const assets: StyleAssetEntry[] = [];
-    const seenAssetKey = new Set<string>();
-
-    for (const sc of screens) {
-      for (const tok of sc.tokens || []) {
-        if (tok.category === 'color' && /^#[0-9a-f]{3,8}$/i.test(tok.value)) {
-          const hex = tok.value.toUpperCase();
-          const cur = colorMap.get(hex) || { tokenName: tok.name, screenIds: new Set<string>() };
-          if (!cur.tokenName) cur.tokenName = tok.name;
-          cur.screenIds.add(sc.id);
-          colorMap.set(hex, cur);
-        }
-        if (tok.category === 'spacing') {
-          const n = parseFloat(tok.value);
-          if (!Number.isNaN(n) && n > 0) spacingSet.add(Math.round(n));
-        }
-        if (tok.category === 'radius') {
-          const n = parseFloat(tok.value);
-          if (!Number.isNaN(n) && n > 0) radiusSet.add(Math.round(n));
-        }
-      }
-
-      walkLayers(sc.root, layer => {
-        if (layer.fills) {
-          for (const f of layer.fills) {
-            if (f.type === 'SOLID' && f.color) {
-              const hex = f.color.toUpperCase();
-              const cleanTok = f.token ? f.token.replace(/^--/, '') : undefined;
-              const cur = colorMap.get(hex) || { tokenName: cleanTok, screenIds: new Set<string>() };
-              if (!cur.tokenName && cleanTok) cur.tokenName = cleanTok;
-              cur.screenIds.add(sc.id);
-              colorMap.set(hex, cur);
-            }
-          }
-        }
-        if (layer.typography) {
-          const t = layer.typography;
-          const k = `${t.fontFamily}|${t.fontWeight}|${t.fontSize}|${t.lineHeight}`;
-          const prev = typeMap.get(k);
-          if (prev) {
-            prev.count++;
-          } else {
-            typeMap.set(k, {
-              key: k,
-              fontFamily: t.fontFamily,
-              fontWeight: t.fontWeight,
-              fontSize: t.fontSize,
-              lineHeight: t.lineHeight,
-              sample: (layer.text || 'The quick brown fox').slice(0, 48),
-              count: 1
-            });
-          }
-        }
-        if (layer.autoLayout) {
-          if (layer.autoLayout.gap > 0) spacingSet.add(Math.round(layer.autoLayout.gap));
-          if (layer.autoLayout.paddingTop > 0) spacingSet.add(Math.round(layer.autoLayout.paddingTop));
-          if (layer.autoLayout.paddingLeft > 0) spacingSet.add(Math.round(layer.autoLayout.paddingLeft));
-        }
-        if (typeof layer.radius === 'number' && layer.radius > 0 && layer.radius <= 64) {
-          radiusSet.add(Math.round(layer.radius));
-        }
-      });
-
-      for (const a of sc.assets || []) {
-        const k = `${a.name}|${a.svg || a.id}`;
-        if (!seenAssetKey.has(k)) {
-          seenAssetKey.add(k);
-          assets.push({ ...a, screenName: sc.name });
-        }
-      }
-    }
-
-    const q = query.trim().toLowerCase();
-    const colors: StyleColorEntry[] = Array.from(colorMap.entries())
-      .map(([hex, v]) => ({ hex, tokenName: v.tokenName, screensCount: v.screenIds.size }))
-      .filter(c => !q || c.hex.toLowerCase().includes(q) || (c.tokenName || '').toLowerCase().includes(q))
-      .sort((a, b) => b.screensCount - a.screensCount || (b.tokenName ? 1 : 0) - (a.tokenName ? 1 : 0));
-
-    const typography = Array.from(typeMap.values())
-      .filter(
-        t =>
-          !q ||
-          t.fontFamily.toLowerCase().includes(q) ||
-          t.sample.toLowerCase().includes(q) ||
-          String(t.fontSize).includes(q)
-      )
-      .sort((a, b) => b.fontSize - a.fontSize || b.fontWeight - a.fontWeight);
-
-    const spacing = Array.from(spacingSet).sort((a, b) => a - b).slice(0, 14);
-    const radii = Array.from(radiusSet).sort((a, b) => a - b).slice(0, 12);
-    const filteredAssets = assets.filter(
-      a => !q || a.name.toLowerCase().includes(q) || a.screenName.toLowerCase().includes(q)
-    );
-
-    return { colors, typography, spacing, radii, assets: filteredAssets };
-  }, [screens, query]);
+  // Zeplin-style Project-Wide Auto Styleguide — the computation itself lives in `lib/styleguide.ts`
+  // so it can be tested without a DOM, and so a handoff that carried vectors but no asset list still gets one.
+  const styleguide = useMemo(() => buildStyleguide(screens, query), [screens, query]);
 
   const downloadSvg = (asset: AssetEntry) => {
     if (!asset.svg) return;

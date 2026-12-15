@@ -228,6 +228,12 @@ const PHOTO_MAX_DIM = 1400;
 const PHOTO_CHAR_BUDGET = 250000;
 const PHOTO_SCALES = [1, 0.72, 0.5, 0.34];
 const PHOTO_QUALITIES = [0.82, 0.68, 0.54, 0.4];
+// Lossless first. A flat illustration or a UI shot JPEG'd at 0.82 rings around every hard edge and blocks the
+// background — that is the "it is pixelated at 300%%" the design was not. And a canvas starts TRANSPARENT, so
+// JPEG'ing a cut-out PNG paints it on black. PNG keeps both the edges and the alpha; the budget sits just under
+// the 400k `usableImageUrl` refuses, and only when no PNG rung fits does the JPEG ladder run — onto white.
+const PHOTO_PNG_CHAR_BUDGET = 380000;
+const PHOTO_PNG_SCALES = [1, 0.78, 0.6, 0.45];
 // A copy of 12 artboards x 12 photos is 144 image reads and hundreds of megabytes of raw bytes on the message
 // channel. Two ceilings say when to stop, and the deck reports the number it left behind rather than
 // quietly arriving short. 3 MB of pixels is ~4 MB of base64, which is already a lot for a plugin iframe.
@@ -315,8 +321,7 @@ async function resizePhoto(bytes) {
     decoded = await decodePhoto(bytes);
     if (!decoded || !decoded.w || !decoded.h) return null;
     const fit = Math.min(1, PHOTO_MAX_DIM / Math.max(decoded.w, decoded.h));
-    for (let i = 0; i < PHOTO_SCALES.length; i++) {
-      const eff = Math.max(0.05, PHOTO_SCALES[i] * fit);
+    const paint = (eff, matte) => {
       const cw = Math.max(1, Math.round(decoded.w * eff));
       const ch = Math.max(1, Math.round(decoded.h * eff));
       const canvas = document.createElement('canvas');
@@ -325,10 +330,27 @@ async function resizePhoto(bytes) {
       const ctx = canvas.getContext('2d');
       if (!ctx) return null;
       ctx.imageSmoothingQuality = 'high';
+      if (matte) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, cw, ch);
+      }
       ctx.drawImage(decoded.img, 0, 0, cw, ch);
+      return { canvas: canvas, cw: cw, ch: ch };
+    };
+    // 1. lossless, at the sharpest dimension the PNG budget still accepts
+    for (let i = 0; i < PHOTO_PNG_SCALES.length; i++) {
+      const shot = paint(Math.max(0.05, PHOTO_PNG_SCALES[i] * fit), false);
+      if (!shot) return null;
+      const png = shot.canvas.toDataURL('image/png');
+      if (png.length <= PHOTO_PNG_CHAR_BUDGET) return png;
+    }
+    // 2. photographic: the JPEG ladder, sharpest rung that fits, laid on white so alpha cannot turn black
+    for (let i = 0; i < PHOTO_SCALES.length; i++) {
+      const shot = paint(Math.max(0.05, PHOTO_SCALES[i] * fit), true);
+      if (!shot) return null;
       let best = null;
       for (let q = 0; q < PHOTO_QUALITIES.length; q++) {
-        const url = canvas.toDataURL('image/jpeg', PHOTO_QUALITIES[q]);
+        const url = shot.canvas.toDataURL('image/jpeg', PHOTO_QUALITIES[q]);
         if (url.length <= PHOTO_CHAR_BUDGET && (!best || url.length > best.length)) best = url;
       }
       if (best) return best;

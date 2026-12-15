@@ -90,6 +90,7 @@ try {
       path.join(WEB_DIR, 'src/lib/imageResolution.ts'),
       path.join(WEB_DIR, 'src/lib/photoUpload.ts'),
       path.join(WEB_DIR, 'src/lib/renderMode.ts'),
+      path.join(WEB_DIR, 'src/lib/styleguide.ts'),
       path.join(WEB_DIR, 'src/lib/livePreview.ts'),
       path.join(WEB_DIR, 'src/lib/googleFonts.ts'),
       path.join(WEB_DIR, 'src/lib/measure.ts'),
@@ -156,6 +157,7 @@ try {
   const typographyMod = await loadBuilt('lib/typography.js');
   const imageResMod = await loadBuilt('lib/imageResolution.js');
   const renderMod = await loadBuilt('lib/renderMode.js');
+  const styleguideMod = await loadBuilt('lib/styleguide.js');
   const { InspectCanvas } = await loadBuilt('components/InspectCanvas.js');
   const { ComponentPlaygroundModal } = await loadBuilt('components/ComponentPlaygroundModal.js');
   const { TrustSecurityModal } = await loadBuilt('components/TrustSecurityModal.js');
@@ -1355,7 +1357,7 @@ try {
         bridgeCode.includes('isPureIconContainer') &&
         bridgeCode.includes('collectPageArtboards') &&
         bridgeCode.includes('resolveExtractionTargets') &&
-        bridgeCode.includes("pluginVersion: '2.4.6'")
+        bridgeCode.includes("pluginVersion: '2.4.7'")
     );
 
     // An `IMAGE` fill is marked before it is ever carried: `{ type: 'IMAGE', scaleMode, imageHash }` is what lets
@@ -1399,7 +1401,9 @@ try {
       'the plugin reads photo bytes through the Plugin API — no REST call, so no Tier-1 quota is spent'
     );
     assert.ok(
-      bridgeCode.includes('base64: bytesToBase64(bytes)') && !/out\.push\({ hash: hashes\[k\], bytes: bytes }\)/.test(bridgeCode),
+      bridgeCode.includes('base64: encodeBytes(bytes)') &&
+        /function encodeBytes\(bytes\)[\s\S]{0,220}figma\.base64Encode[\s\S]{0,140}bytesToBase64\(bytes\)/.test(bridgeCode) &&
+        !/out\.push\({ hash: hashes\[k\], bytes: bytes }\)/.test(bridgeCode),
       'the sandbox ships base64, not a typed array: a serialized Uint8Array reads back as an empty array and loses the photo without an error'
     );
     assert.ok(
@@ -1573,15 +1577,30 @@ try {
         }
       }
       const perPixel = stubs.perPixel || 40;
+      // PNG default = 2 characters per pixel, i.e. a photographic raster no PNG budget will ever accept, so the
+      // tests below exercise the JPEG ladder unless they ask for flat art. A real UI screenshot or cut-out is
+      // nearer 0.1, which is the case that must come back lossless.
+      const pngPerPixel = stubs.pngPerPixel === undefined ? 2 : stubs.pngPerPixel;
       const documentStub = {
+        matte: 0,
         // Output length scales with pixels x quality, like a real JPEG: that is what makes the
         // budget ladder (and a regression in it) observable from the outside.
         createElement() {
           return {
             width: 0,
             height: 0,
-            getContext: () => ({ drawImage: () => {}, imageSmoothingQuality: '' }),
+            getContext: () => ({
+              imageSmoothingQuality: '',
+              fillStyle: '',
+              drawImage: () => {},
+              fillRect: () => {
+                documentStub.matte++;
+              }
+            }),
             toDataURL(type, quality) {
+              if (type === 'image/png') {
+                return 'data:image/png;base64,' + 'A'.repeat(Math.round(this.width * this.height * pngPerPixel));
+              }
               const chars = Math.round((this.width * this.height * (quality || 0.8)) / perPixel);
               return 'data:image/jpeg;base64,' + 'A'.repeat(chars);
             }
@@ -1607,7 +1626,7 @@ try {
       const overridden = body
         .replace(/const MAX_PHOTOS_PER_COPY = \d+;/, 'const MAX_PHOTOS_PER_COPY = ' + (stubs.maxPhotos || 24) + ';')
         .replace(/const MAX_PHOTO_BYTES_TOTAL = \d+;/, 'const MAX_PHOTO_BYTES_TOTAL = ' + (stubs.maxBytes || 5000000) + ';');
-      return new Function('Blob', 'URL', 'document', 'Image', 'btoa', 'atob', overridden)(
+      const mod = new Function('Blob', 'URL', 'document', 'Image', 'btoa', 'atob', overridden)(
         BlobStub,
         { createObjectURL: () => 'blob:stub', revokeObjectURL: () => {} },
         documentStub,
@@ -1615,6 +1634,8 @@ try {
         b64Stub,
         atob
       );
+      mod.__canvas = documentStub;
+      return mod;
     }
     // The base64 encoder lives in the sandbox, so the fixtures are built with it: if it is wrong, this test is
     // wrong with it, which is exactly the coupling a hand-rolled encoder needs.
@@ -1711,15 +1732,30 @@ try {
       (bridgeCode.match(/^var MAX_PHOTO_BYTES = \d+;/m) || [])[0],
       (bridgeCode.match(/^var B64_CHARS = '[^']+';/m) || [])[0],
       extractPluginFn(bridgeCode, 'function bytesToBase64(bytes) {'),
+      extractPluginFn(bridgeCode, 'function encodeBytes(bytes) {'),
       extractPluginFn(bridgeCode, 'async function collectPhotoBytes(root, budget) {')
     ];
     assert.ok(
       sandboxSrc.every(Boolean) && sandboxSrc[0].includes('600000') === false && sandboxSrc[1].includes('600000'),
       'the sandbox declares 12 images per deck and 600 kB per image, and the harness reads those numbers from the file'
     );
-    const collectBytes = new Function(
-      'figma',
-      sandboxSrc.filter(Boolean).join('\n') + '\nreturn collectPhotoBytes;'
+    const sandboxBody = sandboxSrc.filter(Boolean).join('\n');
+    const collectBytes = new Function('figma', sandboxBody + '\nreturn collectPhotoBytes;');
+    const encodeWith = (host) => new Function('figma', sandboxBody + '\nreturn encodeBytes;')(host);
+    assert.equal(
+      encodeWith({ base64Encode: () => 'FROM-HOST' })(new Uint8Array([137, 80])),
+      'FROM-HOST',
+      'the sandbox prefers figma.base64Encode, which is the same host call the PNG preview already uses'
+    );
+    assert.equal(
+      encodeWith({})(new Uint8Array([137, 80])),
+      Buffer.from([137, 80]).toString('base64'),
+      'and falls back to its own table when the host has none'
+    );
+    assert.equal(
+      encodeWith({ base64Encode: undefined })(new Uint8Array([137, 80, 78, 71])),
+      Buffer.from([137, 80, 78, 71]).toString('base64'),
+      'a host that exposes the name but not a function must not be called'
     );
     const imageTree = (hashes) => ({
       type: 'FRAME',
@@ -1764,7 +1800,7 @@ try {
         'a photo arrives as ' + shape + ' too — this is the shape the message channel actually delivers'
       );
       assert.ok(
-        /^data:image\/jpeg;base64,/.test(shapedBundles[0].root.children[0].imageUrl),
+        /^data:image\/(png|jpeg);base64,/.test(shapedBundles[0].root.children[0].imageUrl),
         shape + ' bytes end up as a paintable url, not a marker'
       );
     }
@@ -1775,6 +1811,24 @@ try {
       { carried: 0, skipped: 1 },
       'an empty payload is reported as skipped instead of painting nothing'
     );
+    // Flat art must not be JPEG'd, and a cut-out must not be matted on black.
+    const flat = photoPassHarness({ pngPerPixel: 0.1 });
+    const flatBundles = [photoFrame(1)];
+    await flat.attachPhotos(flatBundles);
+    const flatUrl = flatBundles[0].root.children[0].imageUrl;
+    assert.ok(
+      /^data:image\/png;base64,/.test(flatUrl),
+      'an illustration that fits as PNG stays lossless — JPEG rings every hard edge and is what reads as pixelated at 300%'
+    );
+    assert.equal(flat.__canvas.matte, 0, 'the PNG path paints no white ground, so transparency survives');
+    const photo = photoPassHarness({ pngPerPixel: 2 });
+    const photoBundles = [photoFrame(1)];
+    await photo.attachPhotos(photoBundles);
+    assert.ok(
+      /^data:image\/jpeg;base64,/.test(photoBundles[0].root.children[0].imageUrl),
+      'a raster too big for PNG still falls back to the JPEG ladder instead of being dropped'
+    );
+    assert.ok(photo.__canvas.matte >= 1, 'and the JPEG gets a white ground, because an empty canvas would matte it on black');
     // Resample math: a 4000x3000 photo must come in at the 1400px cap, not at full size.
     const bigSource = photoPassHarness({ naturalWidth: 4000, naturalHeight: 3000 });
     const bigBundles = [photoFrame(1)];
@@ -2871,9 +2925,36 @@ try {
         ]
       };
       assert.ok(renderMod.hasCrispVectorTree(treeWith), 'a carried photo counts as pixels, so the faithful vector tree is allowed');
+      // Deliberate change of rule, and it needs saying: a 48px marker is now tolerated, because the alternative
+      // was the entire screen painted from a scale-2 PNG and upscaled — "the plugin sent my design as pixels".
+      const avatarStripped = { ...treeWith, children: [treeWith.children[0], { ...treeWith.children[1], imageUrl: undefined }] };
       assert.ok(
-        !renderMod.hasCrispVectorTree({ ...treeWith, children: [treeWith.children[0], { ...treeWith.children[1], imageUrl: undefined }] }),
-        'and the same tree without pixels is not: the render guard reads a data url and a Figma url the same way'
+        renderMod.hasCrispVectorTree(avatarStripped),
+        'a missing avatar-sized photo keeps the crisp DOM tree: stripes in one 48px box beats a blurry copy of the whole screen'
+      );
+      assert.ok(
+        !renderMod.hasCrispVectorTree({
+          ...avatarStripped,
+          children: [avatarStripped.children[0], { ...avatarStripped.children[1], width: 320, height: 200 }]
+        }),
+        'but a marker the size of the screen still demotes to the screenshot — the pale-hero-with-white-text regression stays dead'
+      );
+      assert.ok(
+        !renderMod.hasCrispVectorTree({
+          ...avatarStripped,
+          children: [
+            avatarStripped.children[0],
+            ...Array.from({ length: 8 }, (_, i) => ({ ...avatarStripped.children[1], id: 'many-' + i, imageUrl: undefined }))
+          ]
+        }),
+        'and so does a deck where the icons all lost their pixels: more than six small holes is not a faithful render either'
+      );
+      assert.ok(
+        !renderMod.hasCrispVectorTree({
+          ...avatarStripped,
+          children: [avatarStripped.children[0], { ...avatarStripped.children[1], width: 0, height: 0, imageUrl: undefined }]
+        }),
+        'a marker with no box is treated as large, because nothing in the deck says how big the loss is'
       );
       const keptCarry = transferMod.validateBundle({
         version: 1,
@@ -5402,7 +5483,120 @@ try {
     }
   );
 
+  await runTest(
+    'Styleguide handoff: the Zeplin-style guide is rebuilt from the layers a shared code actually carries',
+    async () => {
+      const { buildStyleguide, assetNameOf } = styleguideMod;
+      const heart = '<svg viewBox="0 0 24 24"><path d="M12 21"/></svg>';
+      const deck = {
+        id: 'sc1',
+        name: 'Wellness',
+        tokens: [
+          { name: 'brand/green', category: 'color', value: '#1f6f5c' },
+          { name: 'space/md', category: 'spacing', value: '22' },
+          { name: 'radius/card', category: 'radius', value: '16' }
+        ],
+        // What a receiver of a handoff code is handed: the vectors are on the layers, the asset list is empty.
+        assets: [],
+        root: {
+          id: 'r',
+          name: 'Wellness',
+          type: 'FRAME',
+          width: 402,
+          height: 874,
+          children: [
+            {
+              id: 'v1',
+              name: 'Icon / Heart Plus',
+              type: 'VECTOR',
+              width: 24,
+              height: 24,
+              svg: heart,
+              radius: 12,
+              fills: [{ type: 'SOLID', color: '#1F6F5C', token: '--brand-green' }],
+              typography: { fontFamily: 'Inter', fontWeight: 600, fontSize: 16, lineHeight: 24 }
+            },
+            { id: 'v2', name: 'Icon / Heart Plus', type: 'VECTOR', width: 24, height: 24, svg: heart },
+            {
+              id: 'v3',
+              name: 'Icon / Chevron',
+              type: 'VECTOR',
+              width: 20,
+              height: 20,
+              svg: '<svg viewBox="0 0 20 20"><path d="M7 4l6 6-6 6"/></svg>',
+              typography: { fontFamily: 'Inter', fontWeight: 600, fontSize: 16, lineHeight: 24 }
+            },
+            { id: 'al', name: 'Programs', type: 'FRAME', width: 402, radius: 80, autoLayout: { gap: 14, paddingTop: 22, paddingLeft: 22 } }
+          ]
+        }
+      };
+      const guide = buildStyleguide([deck]);
+      assert.deepEqual(
+        guide.assets.map(a => `${a.name}:${a.width}x${a.height}:${a.format}`),
+        ['icon-heart-plus:24x24:SVG', 'icon-chevron:20x20:SVG'],
+        'the icon list comes back from the tree, deduped by markup, with Figma layer names slugified into ids'
+      );
+      assert.ok(guide.assets.every(a => a.screenName === 'Wellness'), 'and each asset says which screen it came from');
+      assert.ok(!('root' in guide.assets[0]), 'an asset entry is wire-shaped, not a whole layer');
+      assert.ok(
+        guide.colors.some(c => c.hex === '#1F6F5C' && c.screensCount === 1),
+        'colours are read off the fills too, so a deck with no variables still has a palette'
+      );
+      assert.ok(guide.spacing.includes(14) && guide.spacing.includes(22), 'auto-layout gaps and padding become the spacing scale');
+      assert.ok(guide.radii.includes(12) && !guide.radii.includes(80), 'pill radii are noise and stay out of the scale');
+      assert.equal(guide.typography.length, 1, 'identical type styles collapse into one row with a count');
+      assert.equal(guide.typography[0].count, 2, 'and the count is how often the project actually uses it');
+      assert.deepEqual(
+        buildStyleguide([deck], 'chevron').assets.map(a => a.name),
+        ['icon-chevron'],
+        'the same query that filters colours filters the asset list'
+      );
+      assert.equal(buildStyleguide([deck], '   ').assets.length, 2, 'whitespace is not a search');
+      assert.equal(buildStyleguide([]).assets.length, 0, 'an empty workspace has an empty guide, not a crash');
+      // A full deck (the .devready.json / cloud path) lists assets explicitly — no double entries.
+      const fullDeck = { ...deck, assets: [{ id: 'v1', name: 'icon-heart-plus', format: 'SVG', width: 24, height: 24, svg: heart }] };
+      assert.deepEqual(buildStyleguide([fullDeck]).assets.map(a => a.name), ['icon-heart-plus', 'icon-chevron'], 'an explicit asset list and the same markup inline is still one asset');
+      assert.equal(buildStyleguide([fullDeck]).assets[0].id, 'v1', 'and the explicit entry keeps its metadata');
+      const rasterOnly = { id: 'sc2', name: 'Shot', assets: [{ id: 'p1', name: 'logo', format: 'PNG', width: 64, height: 24, dataUrl: 'data:image/png;base64,AA' }], root: { id: 'r2', type: 'FRAME', children: [] } };
+      assert.equal(buildStyleguide([fullDeck, rasterOnly]).assets.length, 3, 'a PNG asset with no markup still counts');
+      assert.equal(assetNameOf('   '), 'icon', 'a layer with no usable name still gets one');
+      assert.equal(assetNameOf('Frame 1234'), 'frame-1234', 'spaces and slashes become single hyphens');
+      const feedSrc = fs.readFileSync(path.join(WEB_DIR, 'src/components/ReadyForDevFeed.tsx'), 'utf8');
+      assert.ok(
+        /buildStyleguide\(screens, query\)/.test(feedSrc) && !/Zeplin-style Project-Wide Auto Styleguide\(Colors/.test(feedSrc),
+        'the component calls the module — logic that lives inside a useMemo cannot be tested, which is how this regressed once'
+      );
+      // The plugin half: the caps that decide how many icons are vectors at all.
+      const bridgeCode = fs.readFileSync(path.join(WEB_DIR, 'figma-bridge-plugin/code.js'), 'utf8');
+      assert.ok(
+        /var MAX_ASSETS = 96;/.test(bridgeCode) && /var MAX_ICON_BOX = 256;/.test(bridgeCode),
+        'a deck exports vectors for 96 icons up to 256px, because 32 icons and a 96px cut-off were both being hit'
+      );
+      assert.ok(
+        /\[3, 2, 1\]/.test(bridgeCode) && /\[2, 1\.5, 1\]/.test(bridgeCode) && /constraint: \{ type: 'SCALE', value: ladder\[i\] \}/.test(bridgeCode),
+        'the PNG backdrop is captured on a descending scale ladder, so 300% zoom has pixels to show'
+      );
+      const bridgeUi = fs.readFileSync(path.join(WEB_DIR, 'figma-bridge-plugin/ui.html'), 'utf8');
+      assert.ok(
+        /const PHOTO_PNG_CHAR_BUDGET = 380000;/.test(bridgeUi) && /toDataURL\('image\/png'\)/.test(bridgeUi),
+        'the photo pass tries lossless PNG first, inside a budget that usableImageUrl still accepts'
+      );
+      assert.ok(
+        /ctx\.fillStyle = '#ffffff';/.test(bridgeUi),
+        'and a JPEG is laid on white, because an empty canvas mattes a cut-out on black'
+      );
+      const renderSrc = fs.readFileSync(path.join(WEB_DIR, 'src/lib/renderMode.ts'), 'utf8');
+      assert.ok(
+        /SMALL_MARKER_MAX_SIDE = 96/.test(renderSrc) && /SMALL_MARKERS_TOLERATED = 6/.test(renderSrc),
+        'the raster fallback is decided by how big the loss is, not by whether any loss exists'
+      );
+    }
+  );
+
+  // Computed AFTER every suite has run: hoisting this above a runTest call hides that suite's failures
+  // from the summary and from the exit code, which is how a green CI once shipped a red assertion.
   const failed = results.filter(r => !r.ok);
+
   console.log(`\nSummary: ${results.length - failed.length}/${results.length} regression suites passed.\n`);
   if (failed.length > 0) process.exitCode = 1;
 } finally {
