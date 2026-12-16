@@ -23,16 +23,24 @@ import { createRequire } from 'node:module';
 
 const WEB_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const OUT_DIR = path.join(WEB_DIR, '.cache', 'share-gate');
-const require2 = createRequire(path.join(WEB_DIR, 'noop.js'));
+// Anchor the resolution on web/ so `jsdom` and `esbuild` come from web/node_modules rather than
+// whatever the caller happened to install at the repository root. The path does not have to name an
+// existing file — createRequire only derives the lookup directories from it — but pointing it at
+// package.json means a reader never stops to wonder whether a file is missing from the checkout.
+const require2 = createRequire(path.join(WEB_DIR, 'package.json'));
 const href = p => pathToFileURL(p).href;
 
 let JSDOM;
 try {
   ({ JSDOM } = require2('jsdom'));
-} catch {
-  console.log('jsdom is not installed — skipping the share-gate mount check.');
-  console.log('  npm --prefix web install --no-save jsdom && npm --prefix web run check:share');
-  process.exit(0);
+} catch (err) {
+  // Same rule as reload-boot-check.mjs: skipping must not be indistinguishable from passing — and the reason has
+  // to be printed, not guessed. Discarding the error made a present-but-unloadable jsdom read as "not installed".
+  console.error(`[check:share] loading jsdom failed (${(err && err.code) || 'no code'}): `
+    + String((err && err.message) || err).split('\n')[0]);
+  console.error('[check:share] the step would have passed by doing nothing, had skipping been allowed.');
+  console.error('  Fix: npm --prefix web install   (or DEVREADY_ALLOW_SKIP=1 if devDependencies are stripped on purpose)');
+  process.exit(Number(process.env.DEVREADY_ALLOW_SKIP) === 1 ? 0 : 1);
 }
 const esbuild = require2('esbuild');
 

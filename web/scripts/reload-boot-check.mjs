@@ -30,15 +30,29 @@ import { createRequire } from 'node:module';
 
 const WEB_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const OUT_DIR = path.join(WEB_DIR, '.cache', 'reload-boot');
-const require2 = createRequire(path.join(WEB_DIR, 'noop.js'));
+// Anchor the resolution on web/ so `jsdom` and `esbuild` come from web/node_modules rather than
+// whatever the caller happened to install at the repository root. The path does not have to name an
+// existing file — createRequire only derives the lookup directories from it — but pointing it at
+// package.json means a reader never stops to wonder whether a file is missing from the checkout.
+const require2 = createRequire(path.join(WEB_DIR, 'package.json'));
 
 let JSDOM;
 try {
   ({ JSDOM } = require2('jsdom'));
-} catch {
-  console.log('jsdom is not installed — skipping the mount-level boot check.');
-  console.log('  npm --prefix web install --no-save jsdom && npm --prefix web run check:reload');
-  process.exit(0);
+} catch (err) {
+  // A gate step that exits 0 because it could not run is not a gate: this one printed "skipping" and stayed green
+  // for as long as jsdom was installed with --no-save, which meant 13 mount-level checks were silently absent from
+  // any run on a fresh clone. jsdom is a declared devDependency now, so its absence means the install is broken —
+  // say so loudly, and keep an explicit opt-out for anyone who strips devDependencies on purpose.
+  // Name the failure instead of assuming it. "jsdom is not installed" was this branch's own red herring: CI
+  // printed exactly that while the package was present, because the catch discarded the error — a module that
+  // loads and then throws looked identical to one that is missing.
+  console.error(`[check:reload] loading jsdom failed (${(err && err.code) || 'no code'}): `
+    + String((err && err.message) || err).split('\n')[0]);
+  console.error('[check:reload] the step would have passed by doing nothing, had skipping been allowed.');
+  console.error('  Fix: npm --prefix web install   (jsdom is a declared devDependency of web/)');
+  console.error('  Deliberately stripped devDependencies? Set DEVREADY_ALLOW_SKIP=1 to skip with a red-free exit.');
+  process.exit(Number(process.env.DEVREADY_ALLOW_SKIP) === 1 ? 0 : 1);
 }
 const esbuild = require2('esbuild');
 

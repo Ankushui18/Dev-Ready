@@ -204,13 +204,21 @@ The mount-level check boots the real `App` in jsdom and asks what the *first pai
 thing a unit test cannot answer, and the exact shape of every bug reported about this flow. Each scenario owns a
 jsdom window and can paste, click a card, and `reload()`; a reload re-imports `App.js` under a fresh query string
 because `App` memoises its first-paint decision at module scope, so mounting the same instance twice would report
-the previous scenario's answer rather than proving anything. It needs `jsdom`, deliberately not a declared
-dependency (CI installs `jsdom@31` for the job), so it skips with instructions when absent:
+the previous scenario's answer rather than proving anything. `jsdom` is a declared devDependency of `web/`, and both
+scripts **fail** instead of skipping when it cannot be loaded: a gate step that reports success because it did not
+run is not a gate.
 
 ```bash
-npm --prefix web install --no-save jsdom
+npm --prefix web ci              # jsdom comes with everything else; no --no-save dance
 npm --prefix web run check:reload
+npm --prefix web run check:share
 ```
+
+These two need **Node ≥ 22.22.2**, because jsdom 31.3.0 declares `engines.node` of
+`^22.22.2 || ^24.15.0 || >=26.0.0`. On 22.13.0 the require does not report a version problem — it throws
+`Cannot read properties of undefined (reading 'bind')`, which is why CI pinned to that version looked like a missing
+install for a round. `tests/api-security.js` checks every Node version pinned in `.github/workflows/ci.yml` against
+the locked engines of the packages these scripts load, so the workflow cannot drift under them again.
 
 ---
 
@@ -288,7 +296,41 @@ Open `http://localhost:5173`. Both the Web Studio and local `/api/handoff` encry
    can only find hosts that were typed in, so it cannot prove a policy entry is unused; `tests/api-security.js`
    pins both directives instead.
 
-## CORS Modes, `Origin: null`, and the Figma Login
+## Environment Variables
+
+Every variable the serverless API reads, and what happens when it is missing. The point of writing them all down is
+that a deployment can be *half-configured* in ways that look like working: with no `SUPABASE_URL` the store silently
+becomes a per-instance memory map, so share links survive a reload until the container recycles, and nothing reports
+that. `tests/api-security.js` fails if this list and the code drift apart.
+
+| Var | Used by | If unset |
+| --- | --- | --- |
+| `SUPABASE_URL` | the durable store | no Postgres backend; falls through to Upstash, then memory |
+| `SUPABASE_PROJECT_URL` | same | accepted as an alias of `SUPABASE_URL` (checked second) |
+| `SUPABASE_SERVICE_ROLE_KEY` | the durable store | no Postgres backend — the key is required alongside the URL |
+| `SUPABASE_KEY`, `SUPABASE_ANON_KEY` | same | aliases, tried in that order after the service-role key. An anon key **cannot** write the table; the store answers with a backend error, not a silent no-op |
+| `SUPABASE_KV_TABLE` | the durable store | defaults to `devready_kv`, the table in [`supabase/schema.sql`](supabase/schema.sql) |
+| `SUPABASE_KV_RPC` | rate limiting | defaults to `devready_incr`. The other two RPC names are derived from this prefix (`_cas`, `_rev`), so a renamed schema needs one var, not three |
+| `SUPABASE_CAS_RPC`, `SUPABASE_REV_RPC` | compare-and-set writes, rev reads | derived from the prefix above; override individually only if the functions are named differently |
+| `UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN` | the durable store | no Redis backend. **When both are configured Upstash wins over Supabase** — native TTL, cheaper `INCR` |
+| `DEVREADY_STORE` | backend choice | auto-detect. `upstash`, `supabase` or `memory` pins one — what the suite and any migration use |
+| `DEVREADY_STORE_TIMEOUT_MS` | store calls | defaults to 6000 ms (Supabase) / 4500 ms (Upstash). Clamped to 100–30000, so a typo like `5` cannot turn every read into a fake outage |
+| `CRON_SECRET` | `/api/keepalive` | on `VERCEL_ENV=production` the route answers **503 `cron_secret_unset`** rather than running unauthenticated; elsewhere it stays open for local dev |
+| `HEALTH_SECRET` | `/api/health` | details (`runtime`, metrics) are withheld on Vercel; header-only, never a query parameter |
+| `DEVREADY_ALLOWED_ORIGINS` | write trust | third-party `POST`/`DELETE` refused with 403. Same-origin and the production host keep working without it — see the order of checks below |
+| `DEVREADY_IP_SALT` | viewer digests | falls back to a plain SHA-256 of the address; an IPv4 space is enumerable, see [PRIVACY.md](../PRIVACY.md) |
+| `DEVREADY_URL` | `npm --prefix web run smoke` | the deployment the smoke script targets; defaults to the production host. Pass it as `argv[2]` instead when you can |
+| `DEVREADY_ALLOW_SKIP=1` | the two mount-level checks | lets `check:reload` / `check:share` exit 0 when `jsdom` is genuinely absent. Without it they **fail**, because a gate step that skips and reports success is how 13 checks went unnoticed for a round |
+| `DEVREADY_SILENT_LOGS=1` | logging | suppresses structured log emission. Set by the test suite; not something to ship with |
+| `FIGMA_CLIENT_ID` + `FIGMA_CLIENT_SECRET` | `/api/figma-auth` | the route reports `unconfigured` and the panel offers a personal access token instead |
+| `FIGMA_REDIRECT_URI` | `/api/figma-auth` | defaults to `<request origin>/api/figma-auth?action=callback`; must match one registered with Figma exactly |
+| `DEVREADY_FIGMA_TIMEOUT_MS` | the three Figma calls | defaults to 8000 ms; a stall is then reported as `figma_request_timeout` instead of hanging the function |
+
+Provided by the platform and never set by you: `NODE_ENV`, `VERCEL`, `VERCEL_ENV`, `VERCEL_REGION`,
+`VERCEL_DEPLOYMENT_ID`, `VERCEL_GIT_COMMIT_SHA`. `VERCEL_ENV` is the one the code *reads* for a decision — it is what
+makes the keepalive route refuse without a secret.
+
+
 
 `applyCommonHeaders` in `web/api/_lib/runtime.js` has three CORS modes, and two of them look like mistakes until you
 know what is calling.

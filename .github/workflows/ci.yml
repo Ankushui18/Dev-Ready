@@ -47,12 +47,20 @@ jobs:
   web-studio:
     name: Web Studio (typecheck + build + regression)
     runs-on: ubuntu-24.04
+    # Only the failure reporter needs pull-requests: write; contents stays read.
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22.13.0'
+          # jsdom 31.3.0 declares engines.node "^22.22.2 || ^24.15.0 || >=26.0.0". Pinning 22.13.0 here made
+          # `require('jsdom')` throw "Cannot read properties of undefined (reading 'bind')" on the runner while
+          # every local repro passed, because development happens on a newer 22.x. The version is now asserted
+          # against the lockfile's engines in tests/api-security.js, so this line cannot rot silently again.
+          node-version: '22.22.3'
           cache: npm
           cache-dependency-path: web/package-lock.json
 
@@ -74,13 +82,37 @@ jobs:
       - name: Automated regression suite (MCP, Team Sync, OAuth, Handoff, Export)
         run: npm --prefix web test
 
-      # Mount-level boot check: what the *first paint* contains. jsdom is deliberately not a declared
-      # dependency (a $0 hobby deploy keeps the install list honest), so this installs it for the job only
-      # and the script itself skips, with instructions, if the install cannot happen.
+      # Mount-level boot check: what the *first paint* contains. jsdom is a declared devDependency of web/ now,
+      # so the job runs the script as-is; the script itself exits non-zero if a declared dependency is missing,
+      # because a gate step that skips and passes is how thirteen checks went unnoticed for a round.
       - name: Reload & paste boot check (jsdom)
+        run: npm --prefix web run check:reload
+
+      # Why this step exists: a red job here could not be read from the development sandbox (the Actions log
+      # bucket lives on a host outside its egress allowlist), so three faithful local repros all passing left the
+      # failure unverifiable. The job now reports what the runner actually printed, onto the pull request, on
+      # failure only. Keeping the payload in scripts/ci-report-boot-failure.mjs rather than inline YAML is not
+      # cosmetic — the inline version broke GitHub's workflow validation silently, which is how you get a run with
+      # zero jobs, no log and no annotation.
+      - name: Report a failing boot check on the pull request
+        if: failure() && github.event_name == 'pull_request'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          npm --prefix web install --no-save --no-audit --no-fund jsdom@31
-          npm --prefix web run check:reload
+          { npm --prefix web run check:reload; echo "exit=$?"; } >/tmp/boot.log 2>&1 || true
+          # The step's own message is not evidence: a catch that prints only "not installed" cannot tell a missing
+          # package from one that is present and fails to load. Ask the runner directly, and put the answer in the
+          # same report — package count, what node resolves for jsdom from web/, and the engines it is running on.
+          {
+            echo '--- runner state ---'
+            node -v; npm -v; echo "NODE_ENV=${NODE_ENV:-<unset>}"
+            npm config get omit
+            echo "web/node_modules entries: $(ls web/node_modules 2>/dev/null | wc -l)"
+            ls web/node_modules 2>/dev/null | grep -c '^jsdom$' | sed 's/^/jsdom dir present: /'
+            node -e "const{createRequire}=require('module');const r=createRequire(process.cwd()+'/web/package.json');try{console.log('jsdom resolves to',r.resolve('jsdom'))}catch(e){console.log('jsdom resolve failed:',e.code,e.message.split(String.fromCharCode(10))[0])}"
+          } >>/tmp/boot.log 2>&1 || true
+          node scripts/ci-report-boot-failure.mjs /tmp/boot.log
 
   browser:
     name: Browser (panel + preview sandbox)

@@ -15,8 +15,21 @@
  */
 import crypto from 'node:crypto';
 
+/**
+ * Store deadlines. Both durable paths were already bounded — a hung PostgREST or Upstash call would otherwise pin
+ * a Lambda until the platform kills it — but the numbers were module constants, so the guarantee could not be
+ * exercised without waiting six seconds per test case, and an untestable bound is a claim rather than a property.
+ * Overridable via `DEVREADY_STORE_TIMEOUT_MS`, read per call instead of once at import so a test can shorten it
+ * after the module loads. Clamped to 100ms–30s: a typo of `5` would turn every store read into a failure, which
+ * looks to an operator exactly like an outage.
+ */
 const UPSTASH_TIMEOUT_MS = 4500;
 const SUPABASE_TIMEOUT_MS = 6000;
+
+function storeTimeoutMs(fallback) {
+  const n = Number(process.env.DEVREADY_STORE_TIMEOUT_MS);
+  return Number.isFinite(n) && n >= 100 && n <= 30000 ? n : fallback;
+}
 const MAX_MEMORY_ENTRIES = 120;
 
 const memoryKv = new Map(); // key -> { value: string, expiresAt: number }
@@ -434,7 +447,7 @@ async function supabaseFetch(cfg, path, init = {}) {
   let lastErr = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), SUPABASE_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), storeTimeoutMs(SUPABASE_TIMEOUT_MS));
     try {
       const res = await fetch(`${cfg.url}${path}`, {
         ...init,
@@ -527,7 +540,7 @@ async function upstashFetch(cfg, path, init = {}) {
   let lastErr = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), UPSTASH_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), storeTimeoutMs(UPSTASH_TIMEOUT_MS));
     try {
       const res = await fetch(`${cfg.url}${path}`, {
         ...init,
