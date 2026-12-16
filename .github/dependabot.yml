@@ -1,0 +1,40 @@
+version: 2
+updates:
+  # CI runs these action repos as root on every push. Pinning by SHA (see ci.yml) makes a retagged release
+  # harmless; it does not notice an upstream fix, so this does.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  # Root devDependencies are what builds and tests the code-generation engine.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    versioning-strategy: lockfile-only
+    open-pull-requests-limit: 5
+    groups:
+      root:
+        patterns:
+          - '*'
+
+  # The web studio has its own lockfile, and a bump here changes what users download.
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: weekly
+    versioning-strategy: lockfile-only
+    open-pull-requests-limit: 5
+    groups:
+      web:
+        patterns:
+          - '*'
+
+  # tests/requirements-browser.txt drives the chromium job.
+  - package-ecosystem: pip
+    directory: /tests
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3

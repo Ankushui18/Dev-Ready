@@ -1,0 +1,57 @@
+name: CodeQL
+
+# Static analysis over the two trees that actually ship: the plugin's main thread and the studio's API + client.
+# The audit asked for this (P-03) and it earns its place here — `web/api/*.js` takes untrusted input from a
+# public host, which is exactly what a taint analysis is for. Only the build step is real work; the rest is
+# GitHub's own analyser, so the job costs quota and nothing else.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # 06:40 UTC on Mondays. A weekly run catches findings in code nobody touched this week, which is the whole
+    # point of running it on a branch trigger as well.
+    - cron: '40 6 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze (${{ language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: javascript-typescript
+            build-mode: none
+
+    steps:
+      - name: Checkout
+        # Pinned by SHA, as in ci.yml: an analyser that runs on pull_request code has to be the version reviewed.
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@51f77329afa6477de8c49fc9c7046c15b9a4e79d # v3.29.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          queries: security-and-quality
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@51f77329afa6477de8c49fc9c7046c15b9a4e79d # v3.29.7
+        with:
+          category: '/language:${{ matrix.language }}'

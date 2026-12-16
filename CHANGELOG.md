@@ -4,6 +4,667 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+- **ESLint now covers `web/src`, and CodeQL runs on every pull request.** The audit was right (P-03) that the root
+  `npm run lint` covered the plugin, the tests and the scripts and never once looked at the studio — 100+ files,
+  the entire product, guarded only by `tsc` and a build. The new config is deliberately narrow (unreachable code,
+  swallowed catches, dead expressions, conditional hooks) rather than `recommended` wholesale, because a linter
+  that reports 300 style findings is a linter that gets ignored; it currently reports **0 errors and 10 warnings**
+  and CI fails on errors. It found no correctness bugs in the studio, which is worth writing down as loudly as the
+  findings it did produce: four useless escapes, two `let`s that were never reassigned, and one `eslint-disable`
+  comment that no longer suppresses anything.
+
+
+- **`jsdom` is a declared devDependency of `web/`, not a `--no-save` install.** The reload/paste boot check
+  prints *"jsdom is not installed — skipping"* and exits successfully, so on a fresh clone — and on any machine
+  where someone ran `npm ci` after a reset — 13 mount-level checks were silently not running while the job stayed
+  green. The audit flagged the `--no-save` habit (X-14); the sharper problem is a gate step whose skip is a pass.
+
+### Fixed
+- **A failed delete could be reported as a successful revoke.** `kvDelete` returned
+  `deleted: deletedFromRemote || deletedFromMem`, and in production the in-process map never holds a durable key —
+  so when the store's DELETE threw, a key that happened to be cached locally answered `true`, and all six call
+  sites ignored the return value anyway. `/api/handoff` and `/api/mcp` revoke and `/api/project` delete now check
+  it and answer **502 with `retry: true`** and a message that says the link is *still live*: telling someone their
+  secret share was revoked when it is not is worse than an outage, because they stop trying. The three best-effort
+  deletes on the read path (expired record, exhausted burn-after-N, final view) stay best-effort, because the
+  stored counter already refuses the next read. `deleted` now follows whichever backend owns the key.
+- **`/api/keepalive` was an anonymous ping target on production.** It only enforced `CRON_SECRET` when that
+  variable happened to be set, so a deployment that forgot it exposed a route that reads the store and sweeps
+  expired rows — and answered `Cache-Control: public, max-age=3600` on top. It now refuses with 503 on
+  `VERCEL_ENV=production` when the secret is missing, and local dev plus self-hosting without cron stay open.
+- **The error boundary deleted your work on the first click, and could not do the two things it advertised.**
+  `ErrorBoundary.tsx` called `indexedDB.deleteDatabase('devready-studio-db')` — every screen you had imported —
+  with no confirmation, while removing `devready:recents` and `devready:pinned`: key names the app stopped writing
+  long ago, so the button destroyed the database and silently failed at clearing recents and pinned. Deletion now
+  lives in one module (`web/src/lib/localData.ts`) that refuses to touch anything unless the caller passes
+  `confirmed: true` literally — not `'yes'`, not `1`, not `{}` — removes only the scopes it was named for, and
+  keeps credentials out of a design clear, because "the UI is stuck" is not a request to be signed out of Figma.
+  The panel asks first and lists what goes. Its key inventory is checked against the `devready-*` constants the
+  source actually writes, which found three more keys nothing described.
+- **`prefers-reduced-motion` did not exist.** 99 `transition:` declarations and three keyframe animations in a
+  9,954-line stylesheet, and no rule anywhere in `web/src`. Durations now collapse to `0.01ms` rather than `none`,
+  because an entry animation that also carries an element's final opacity would strand it at its start value. The
+  declarations are `!important`, which is not a style note: `*` is the weakest selector in the cascade, so the
+  first version of this block matched, existed in the sheet, and changed nothing — `.fig-btn-primary`'s own
+  `transition: background 0.12s` simply outranked it. The text scan passed that version; the Playwright suite,
+  which now measures the same probe element in two contexts, failed it with `0.12s, 0.12s`. The two loops that carry meaning rather than
+  motion — the busy `.spin` and the `.team-status-dot` pulse that marks a conflict — are re-declared after the
+  wildcard, and a test fails if either one loses its `infinite` keyword there.
+- **A Team Sync room was named after whatever you typed.** There are no accounts, so a room id is not an address,
+  it is the credential: whoever can name a room can post in it. Rooms for local screens were derived from the
+  screen's name (`scr-design-1`) — the same string that ships in exported code, READMEs and ZIPs — so a thread was
+  enumerable rather than merely private-to-the-link. Local rooms now end in a per-device random salt, and
+  `/api/sync` refuses to *create* a room whose last segment is shorter than the shortest id this product generates
+  (11 characters, a share code); rooms that already exist keep accepting writes, because their records are in the
+  store and nobody can hand their owner a new id. Writes gained a per-room counter keyed on a digest, alongside the
+  per-visitor one. PRIVACY.md now says the part users get wrong: an author name on a comment is a label, not an
+  identity, and a team thread is stored as plain JSON rather than encrypted the way a share link is.
+- **The trust panel claimed `zero-knowledge` and the command palette claimed `AES-256 E2E`.** Both were pinned by
+  the web suite — which is how a slogan becomes load-bearing: the test asserted the string was *present*. The copy
+  now describes what the client really does (AES-256-GCM before upload, key in the URL fragment) and what the
+  server keeps in the clear anyway (that a link exists, its name, permissions, view count, one audit entry per
+  open). The suite's assertion was rewritten to the behaviour, and `tests/ui-safety.js` scans user-visible string
+  literals — comments stripped, or it fails on prose about the Playwright suite — for the phrases that overreach.
+
+### Fixed
+- **The serverless API had no tests, and the four P0s that needed them now have them.** An external audit arrived
+  claiming thirteen backend issues; none of `web/api/*.js` was reachable from `npm test`, so the coverage came
+  first and then the fixes it could prove. `rateScope()` keeps client-controlled `action` values out of rate-limit
+  keys (each one was a fresh bucket *and* a fresh KV row), `failClosed` refuses writes when a *configured* durable
+  store stops answering — while still serving them in a memory-backed deployment, which is a mode, not an outage —
+  and `isTrustedOrigin()` now requires same-origin, the exact production host, or `DEVREADY_ALLOWED_ORIGINS`
+  before a wildcard-matching host may **write**, because `devready-studio-*.vercel.app` and `*.e2b.app` are
+  patterns anyone can register. In `web/supabase/schema.sql` the `REVOKE/GRANT EXECUTE` pair for
+  `devready_incr` ran nine lines before the function existed — Postgres errors instead of shrugging, so a fresh
+  project could not be initialised — and a test now walks every function grant in the file to keep that order.
+  `DEVREADY_IP_SALT` turns the viewer digest into an HMAC (SHA-256 of an IPv4 address is a 4.3-billion-entry
+  lookup table, and a pepper in public source is not a secret).
+- **PRIVACY.md and the site copy said more than the code does.** "There is no IP log to keep" was written while
+  `/api/handoff` was appending a per-view audit entry containing an IP digest to each link's record, and
+  "zero-knowledge" was written while the server stored the share's bookkeeping, the MCP design context, and a
+  plaintext upload from any client without WebCrypto. Both now say what is secret (the design, because the key
+  never leaves the URL fragment) and what is not (that a link exists, who opened it, and roughly from where).
+
+### Added
+- **Asset exports now choose the container by what the bytes are, not by what the design tool declared.**
+  `AssetEntry.format` says `PNG` for a photo the Assets panel re-encoded to `data:image/jpeg`, and the ZIP was
+  believing it: a lossy JPEG got re-encoded into PNG at every density (same picture, several times the size), a
+  GIF would have been flattened to its first frame, and `README.md` promised `assets/png/*@2x.png` whatever scale
+  was actually chosen. `assetExport.ts` now separates the decision from the canvas: `sniffRasterSourceFormat()`
+  reads the data URL, `planRasterJobs()` (pure, so it runs in Node) refuses each of those with a written reason —
+  JPEG never eats a vector's alpha, a lossy source is copied rather than re-encoded, the original bytes always
+  travel, and a raster is never stretched past `naturalWidth` — and `executeRasterPlan()` runs it, recording
+  failures instead of swallowing them. New: WebP output behind a real capability probe (canvas answers an
+  unsupported type with **PNG bytes and no error**, so `canEncodeRasterFormat()` reads the MIME back and
+  `encodeMatchesType()` checks the blob a second time — AVIF is offered in the UI only when the probe says yes, never faked), multi-density
+  ZIPs (`1×/2×/3×` together, budgeted by *encodes* rather than a silent `slice(0, 30)`), and an
+  `assets/MANIFEST.md` that lists what was written, what was clamped and what was deliberately not written.
+- **SVGs are tidied on the way out, everywhere they go.** New `lib/svgTidy.ts` (its own module: `assetExport.ts`
+  already imports `codegen.ts`, so a tidy shared by both could not live in either) drops editor namespaces,
+  `<metadata>`, spec-default attributes, initial-value `style` declarations and unreferenced ids, and caps numeric
+  precision at 4 decimals — 1/1000 px, which is where rotated and elliptical path data from Figma gets long.
+  Measured on realistic exports: −23% Figma icon, −63% Illustrator file, −27% rotated ellipse (−42% as a corpus);
+  the demo fixtures were already hand-minimal and saved 0 B, which is the honest number for them. Applied to the
+  exported `.svg`, the typed `.tsx` icon, the inline `<svg>` in generated components, the Live Preview and the
+  bundle the portable page embeds, so one icon no longer ships its cruft three times.
+- **Redlines, clicks and rings now follow a rotated layer's pixels.** `rotationAwareBox` (2.4.9) put the layer's own
+  size back on the wire, which quietly made `x/y/width/height` *not* the box on screen: a 240×60 plate turned 15°
+  paints a 247×120 one. `measure.ts` now derives `visualBounds()` from it (half-extents over the centre, trig
+  snapped at exact right angles so a half-turned plate measures integer-identical to an unturned one),
+  `computeMeasurements` measures to the painted edge — a bar's inset reads ~170 instead of 200 — and
+  `pointHitsLayer()` rotates the click back into the layer's frame, so a 400×8 rule at 30° is clickable along the
+  rule rather than across its 350×207 shadow. Every overlay turns with it: selection, hover, locked compare,
+  measure-from, outlines, lint rings, padding/gap bands (one transform on the auto-layout parent), the diff ring,
+  and the standalone page's hit boxes, which now also print the angle and its CSS. Distances for an unrotated pair
+  are bit-identical, pinned first. Suite 26 (26/26), 19/19 mutations red — including the turn dropped from each of
+  `runDesignLint`'s three issue literals separately.
+- **You can now answer a review finding, and the answer is what ships.** `reviewAcks` on the bundle records *"this
+  value is off-system on purpose, and here is why"* from the share dialog. The ack's key is the finding's id
+  hashed with the values it measured (FNV-1a — stable across reloads, machines and pastes, unlike a label hash or
+  a timestamp), so an answer cannot outlive the numbers it was written for: change the spacing under it and the
+  finding returns, with a row saying the accepted reason no longer matches. Accepted rows never disappear —
+  `HANDOFF.md`, the AI prompt and `get_design_context` print `[ACCEPTED] … decided as intentional: "<reason>"`,
+  which is what stops a developer normalising a deliberate 9px gap. Contrast and tap-target findings have no
+  ignore affordance at all: a WCAG failure is not a style preference. Reasons are capped (240 chars), newline-
+  collapsed so a typed reason cannot forge a bullet in a markdown artefact, key-shape-checked on import (a paste
+  cannot inject an ack the review would honour), capped at 200, and they ride the wire — `leanShareBundle`,
+  `validateBundle`, the portable `#b=` link, the cloud handoff and the team workspace all carry them. Suite 25
+  (25/25), **16/16 mutations red**, mount check 7/7 (typing a reason, saving it, undoing it), clipboard still 75×.
+- **The pre-handoff review, and it is a gate rather than a tab.** `web/src/lib/review.ts` answers the question
+  Zeplin sells as "AI Design Review" — does this design follow its own system — with arithmetic over the layer
+  tree instead of a model, a meter or an account: how much of the palette carries a token name, which spacing
+  values sit off the scale *this file* uses, how many painted text styles are absent from the guide, and how many
+  contrast and tap-target failures the screen holds. It composes the four modules that already knew these answers
+  (`lint`, `styleguide`, `a11y`, `preflight`) and deliberately reprints none of their rows, because a spec that
+  states a warning twice is a spec that stops being read. Off-grid rows are grouped by value rather than by layer
+  — four nav items sharing one `gap 9px` is one mistake, printed once. The output goes to three places at once:
+  the share dialog ("Before you share", with a Copy review button), `buildAiPrompt`/`HANDOFF.md`, and a new
+  additive `review` object in `devready.mcp.design-context/v1` (the schema string stays at v1). Totality is the
+  contract, like `preflight.ts`: the review runs inside a share path, so a malformed deck yields an empty review
+  and never a dead button. Suite 24 (24/24) pins the numbers against their sources, the artefact plumbing, count
+  agreement across every deck, and 17 mutations of the module — all red. `npm --prefix web run check:share` mounts
+  the real dialog in jsdom (4/4) to prove the gate renders and its Copy button carries the same text as the pack.
+- **The conversion check, and it ships with the pack.** A new pure module (`web/src/lib/preflight.ts`) scores the
+  subtree the Copy button will actually emit — stacks committed to Auto Layout vs held by x/y, text layers whose
+  string never reached the bundle, vectors that inline vs those that ship as an Assets-tab stub, the 600-node
+  generation budget, and whether any layer name says what it is — and the Code tab shows it above the target
+  picker, actionable rows open, passes folded away. The number is 100 minus the penalties printed beside the rows.
+  The same report now travels into `buildAiPrompt`, `buildMcpJson`, `HANDOFF.md` in the project ZIP and the
+  published `get_design_context`, with a second sentence per row addressed to the agent rather than the designer:
+  an AI cannot add Auto Layout to the Figma file, so it is told which values not to read as intent and which
+  strings to ask for instead of inventing. `preflight` is an additive field on `devready.mcp.design-context/v1`
+  (the server only pins that string), and `get_design_context` omits it when a caller re-scopes to one layer —
+  the score describes the subtree that was published, not whichever node is being asked about now.
+- **A Next.js target, and a conversion check that says why the code will need editing.** `next-tailwind-ts` is the
+  React + TS + Tailwind emitter wrapped as a route file: `app/<kebab-name>/page.tsx`, a `metadata` export, a
+  default export, and no `"use client"` — nothing we generate holds state, and the absence is asserted by a test
+  rather than assumed. It deliberately does not rewrite image fills to `next/image` (a layer's `imageUrl` is a
+  snapshot the plugin captured, which would need the *user's* `remotePatterns` or the build fails) and ships no
+  `next.config.js` or `package.json` (the target's job is the shape; the versions belong to the repo being pasted
+  into). The project ZIP keeps that route path instead of forcing every target under `src/`, and "is this a
+  Tailwind target" moved into one `isTailwindTarget()` set, so a new target cannot silently print `var(--token)`
+  where its sibling prints `bg-token`. `web/src/lib/preflight.ts` scores the subtree the Copy button will
+  actually emit — stacks committed to Auto Layout vs held by x/y, text strings that never reached the bundle
+  (codegen prints `layer.text || layer.name`, so a dropped string ships its Figma layer name to real users),
+  vectors that inline vs those that ship as an Assets-tab stub, the 600-layer generation budget, and whether any
+  layer name says what it is. The panel sits above the target picker, opens with the actionable rows and folds the
+  passes away, and the score is exactly 100 minus the penalties printed beside the rows — no gauge to trust.
+  Contrast, colour binding and spacing stay the screen-wide `lint.ts` counts (re-rooting them on a selection
+  would drop the background a text layer is contrasted against), while structure and naming read through
+  codegen's own `planNodeBudget`, `hasAbsoluteChildren`, `inlineSvgMarkup` and a shared `TAG_BY_NAME`, so a check
+  cannot disagree with the emitter it describes. Docs that say "12 targets" about the Figma plugin still say 12:
+  the plugin is unchanged, and the plugin panel is where Figma's own Dev Mode dropdown comes from.
+- **`web/src/lib/boot.ts` + a reload check at the mount level.** `decideBoot()` answers the whole first-paint
+  question (URL markers, then the saved session, then the sample) in one pure module, `mergeHydration()` folds a
+  slow store read into live state instead of replacing it, and `web/scripts/reload-boot-check.mjs`
+  (`npm --prefix web run check:reload`, self-skipping without `jsdom`) mounts the real app to assert what the
+  first frame contains.
+- **Multiple people can now work in one workspace, from a short link.** `/api/project` stores a whole
+  imported workspace — screens, layers, tokens, redlines, annotations, generated code — as one row keyed by
+  an 11-character id, and the row carries a revision. A save must name the revision it was based on and
+  matches it in a single Postgres statement (`devready_cas`), so two people writing at once cannot both win:
+  the loser gets `409 {rev, localRev, atomic}` and chooses between *load their version* and *keep mine and
+  save*. Nothing is ever silently rebased. The read link is a capability (no account, no login) and the write
+  link is a different one (`#k=<token>`, held only by the device that created the workspace), so "can look"
+  and "can save" are separate strings. What travels is structure only: the client projects each screen before
+  sending and the server re-applies the same strip list rather than trusting the sender — the 2× PNG backdrop,
+  `previewHtml`, `history[].rootSnapshot` and `assets[].dataUrl` stay where they were made, which is how a
+  400 kB payload becomes a 1,040-byte row that every joiner re-reads cheaply. A 5-minute presence list lives
+  on its own key so "who is here" cannot bump the revision; `GET /api/health`'s `durableCloudStorage` is what
+  the UI uses to promise (or refuse to promise) that the link survives a cold start, and `atomic: false` in a
+  conflict response is the app telling you the store behind it cannot arbitrate. Caps: 24 screens, 20,000
+  nodes, depth 60, 200 kB per vector, 3 MB per workspace, 90-day TTL refreshed on write.
+- **`GET /api/keepalive`, and a `web/vercel.json` cron to call it once a day.** A free-tier Supabase project
+  pauses when nothing touches it and cannot schedule its own cleanup, so one route does both: it pings the
+  store and `DELETE`s rows whose `expires_at` has passed. It requires Vercel's
+  `Authorization: Bearer $CRON_SECRET` whenever that variable is set, and is open only when it is not (which
+  is how local development runs it by hand).
+- **`/api/handoff` can now be backed by Supabase (Postgres/PostgREST), not just Upstash Redis.** A share link is only as short as the store behind it: with no durable store the API answers `durable: false`, and the studio hands out a self-contained `#b=` link that carries the whole screen in the URL. `web/supabase/schema.sql` creates one table (`devready_kv`: key, jsonb value, `expires_at`) and one `security definer` function (`devready_incr`) — no client library, no runtime dependency, just `fetch()`. Setting `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` makes every handoff link ~120 characters, revocable, TTL'd 1–30 days, and queryable SQL. The same store now backs team sync, MCP tokens and the per-IP rate limiter: rate-limit and metric counters go through `devready_incr` because a read-then-write would let two concurrent requests both see the old count, and expired rows are treated as missing on read rather than waiting for a cron sweep. `GET /api/health` reports `backend: 'supabase'` and a 404 there names the schema file to run.
+
+### Fixed
+- **The crisp-render switch fired on decks that had nothing crisp to show.** `hasCrispVectorTree` counted
+  vectors and painted layers and ignored the one thing that matters: an `IMAGE` marker whose pixels never
+  arrived. A deck whose hero photo failed to resolve therefore stopped showing the (soft but faithful) Figma
+  screenshot and started showing the light striped placeholder under white text — which is how "the pixelation
+  fix made it worse" happened, from both doors. One unresolved marker now sends the canvas back to the raster;
+  the tree only wins when it can draw what the design actually shows. Same cause, second half: the new bucketed
+  image requests turned one call into several, and the images endpoint is rate-limited while every failure in
+  this file is swallowed with `continue` — a 429 lost the photos *and* the icons silently. The vector pass is
+  now a single capped call (`format=svg` without `scale`, 24 nodes) and the fill pass batches 24 ids per
+  request instead of 12.
+### Fixed
+- **The crisp render must not beat a screenshot it cannot reproduce** (#59 follow-up). `hasCrispVectorTree`
+  counted vectors and painted layers but never checked whether an `IMAGE` marker had pixels, so a deck whose
+  hero photo failed to resolve lost the Figma screenshot — soft but faithful — and gained the light striped
+  placeholder under white text. One unresolved marker now keeps the raster. And the new bucketing had turned one
+  image request into several against a rate-limited endpoint whose failures are swallowed: a 429 silently cost
+  both photos and icons. The vector pass is a single capped call (`format=svg`, no `scale`, 24 nodes) and the
+  fill pass batches 24 ids per request.
+- **A lost photo says so, with a reason and a retry.** Every image/vector failure in `figmaApi.ts` was a bare
+  `continue`, so a deck could lose everything to a 403 or a rate limit and merely look *different* — the silence
+  that made this bug take four rounds of screenshots. `hydrateImageFills` now reports the reason, `pullDeckImages`
+  counts the markers still empty after an import, and toasts *"3 photos could not come from Figma — Figma
+  rejected the credential (403)"* with a **Try again** action that re-fetches that saved deck. The toast's action
+  button was hardcoded to read "Undo"; it takes a label now, because a button promising undo that performs a
+  retry is the same class of lie as a placeholder that never mentions the missing photo.
+- **A token import now carries vectors, and inspect mode paints the design instead of a photo of it.** Two
+  halves of one complaint ("the design is not the same"). `grep -n svg web/src/lib/figmaApi.ts` returned
+  nothing: the plugin ships exported SVGs for icon layers and the personal-access-token import shipped none, so
+  the same file looked different depending on which door it came through. The REST path now asks Figma to
+  render vector nodes (`VECTOR`, `BOOLEAN_OPERATION`, `STAR`, `LINE`, `POLYGON`) as `format=svg`, sanitises every
+  response through `sanitizeSvg`, caps one icon at 120 kB, and puts it on the layer exactly where a plugin copy
+  would have. And `web/src/lib/renderMode.ts` decides the canvas's base render: inspect mode was painting
+  `bundle.screenshotDataUrl` — one PNG rendered once at import time — *even when the app was holding the real
+  layer tree*, so the user saw a soft (and past 2.5x, deliberately blocky) copy of a design it could draw
+  exactly. The vector tree wins whenever the deck actually has geometry to draw; the raster stays for decks that
+  have none, and for QA diff mode, where comparing pixels is the whole feature.
+### Fixed
+- **Imported images stopped arriving at half resolution.** The design was not wrong — the *order* was. Both
+  paths that ask Figma to rasterise a layer hardcoded `scale=1`: `fetchFillImageUrls` sent
+  `format=png&scale=1`, and the deck-hydration path sent `format=jpg&scale=1`. Figma renders a node at
+  `scale × its own size`, the studio paints it at CSS size on a display with two physical pixels per CSS pixel,
+  and then the canvas zooms — so every icon, avatar and photo came in at half the resolution the screen can
+  address, and JPEG-compressed on top of that when it was an icon with hard edges. `web/src/lib/imageResolution.ts`
+  is now the single rule both paths use: ≤ 320px → lossless PNG at 2x (icons stay crisp, and 2x of an icon costs
+  kilobytes), ≤ 1600px → JPEG at 2x (cards, list rows, a phone hero), larger → JPEG at 1x, because a 4800px
+  bitmap is a megabyte nobody crops. Since `/v1/images` takes one format+scale per call, nodes are **bucketed**
+  by request and each bucket is chunked at 12 ids — a deck of icons and heroes is now three calls instead of one
+  wrong one. A pin asserts neither importer hardcodes a 1x raster again.
+### Fixed
+- **Underlined links and struck-through prices are no longer plain text.** `textDecoration` was read by neither
+  importer — the grep this came out of returned 0 hits in the bridge, and neither `types.ts` nor `codegen.ts`
+  contained `underline` or `lineThrough` anywhere, so a sale price lost its strike on the way to the web and the
+  developer had to catch it by eye. `web/src/lib/typography.ts` is now the one spelling: `decoration` is an
+  *array* on the type, because a run can be underlined and struck at once, and *absent* rather than empty when a
+  deck was copied by an older plugin — "no decoration" and "never told" are different answers, and the last one
+  must not emit a declaration at all. Both importers normalise Figma's `UNDERLINE`/`STRIKETHROUGH` (including the
+  per-run `getRangeTextDecoration` fallback for mixed text), and CSS, the React inline styles, React Native's
+  `textDecorationLine`, the Tailwind classes, the canvas and the live preview all ask the same helper. Tailwind
+  needs the arbitrary `[text-decoration-line:underline_line-through]` form when both apply, because two
+  utilities compose by source order and silently lose one. Bridge `2.4.4`; ~20 characters per decorated run, so
+  the lean transfer is untouched.
+### Fixed
+- **Photos now arrive from Figma — as a key, not as pixels.** Copy-for-Web has always marked an image fill
+  (`{type:'IMAGE'}`) and deliberately left the bitmap behind, because ~15 kB of base64 per photo is what made
+  handoff codes too heavy to paste; the canvas drew a labelled gap and there was no way to close it. The bridge
+  (`2.4.3`) now sends `figma.fileKey` alongside the deck — ~22 characters, so the clipboard stays as lean as the
+  75× test measures it — and `hydrateImageFills()` in `lib/figmaApi.ts` resolves the marked layers after the
+  deck lands, in the user's own browser, against Figma's images endpoint with the credential their file-link
+  import already uses. Chunked at 12 ids because one oversized `ids=` list is one 400 away from no photos at
+  all, re-saved as each chunk arrives, and silent when no credential is connected: a placeholder that says
+  "the photo stayed in Figma" beats a toast telling someone to sign in for an image they may not care about.
+  `validateBundle` carries the key through (and drops anything that is not alphanumeric, rather than
+  interpolating it into an API path); decks copied before 2.4.3 are completed from their `figmaUrl` instead.
+  Share links still carry the marker and never a pixel.
+- **Going back to the dashboard now survives a reload.** Open a file, press *Back to Recents / Projects*, press
+  ⌘R — the file reopened, because the address bar still said `/inspect` and a bare `/inspect` is an explicit
+  request to open the studio (`lib/boot.ts` treats it as incoming work, correctly). The view was never in the
+  URL: opening a card from the shelf left `/` behind, going home left `/inspect`. `viewLocationHref` now derives
+  the route from the view and `App.tsx` writes it in the same effect as the session mirror, so the bar and the
+  hint cannot disagree; it is `replaceState`, not `pushState`, because these are views and Back must keep
+  leaving the app rather than replaying every card clicked. Team boards (`/s/<id>`) are a place the user joined,
+  not a view, and are left alone — as are query/hash payloads hydration has not consumed, so a `#k=` edit token
+  is never dropped by a navigation.
+- **The studio keeps how you arranged it.** Unit (px/rem), canvas mode, page-vs-focus layout, the four
+  measurement overlays and both dragged panel widths were bare `useState`, so every reload answered "px,
+  inspect, page, no rulers, 240/292" — while the Code panel's sibling preference (sizing mode) *was* stored,
+  which is how the omission read as a bug rather than a choice. One validated record
+  (`devready-studio-view-prefs-v1`), read once by nine lazy initialisers, written by one debounced effect:
+  debounced because a panel drag fires per mouse-move frame and localStorage is synchronous. Values outside a
+  union, or a width outside 160–720, fall back to the default instead of blanking a panel. And the inspector
+  stops seeding from a constant of the sample deck: which layer you had selected per screen is remembered
+  (`devready-studio-inspected-layer-v1`, bounded to 60 screens), so a reload keeps the layer you were measuring.
+  Deliberately *not* remembered: zoom/pan (auto-fit owns those on boot), open modals, and the active token mode,
+  which is per-file vocabulary rather than a preference.
+- **Figma's one-sided borders stayed one-sided.** `strokeWeight` was the only stroke fact either importer read,
+  so a frame with a header rule — Figma's individual stroke weights, `strokeBottomWeight: 1` with the other
+  three at 0 — arrived as `border: 1px solid …` and grew a box around all four edges. And `align` was carried
+  in the bundle, then ignored by every renderer, so an OUTSIDE stroke was painted inside the frame's bounds:
+  the layer came out narrower than the design with nothing to explain it. `web/src/lib/strokes.ts` is now the
+  one rule the canvas, `html-css`, `react-css`, the React Native style object, Tailwind and the live preview all
+  ask: four weights in CSS order (a bundle without them is uniform — partial information never becomes three
+  guessed zeros), OUTSIDE mapped to `outline` because it is the only CSS box drawn beyond the border box without
+  eating into a fixed-size frame, and CENTER left as a border rather than approximated. The live preview gained
+  strokes entirely: it emitted no border at all, so a bordered card looked borderless in the iframe a developer
+  copied from. Both importers carry the four weights and the alignment (bridge `2.4.2`, still accepting `2.4.0`+).
+- **One handoff is one row on the shelf, and the toolbar remembers being told.** Selecting six artboards in
+  Figma and copying for web is one action, and the dashboard answered it with six unrelated cards — which read
+  as "the plugin made six files". `web/src/lib/projects.ts` now groups screens by the `fileName` the bridge
+  already stamps on every bundle, so a file with several screens is one row: the file's name, `6 screens · 4
+  ready`, the newest member's stamp, and the screen this browser opened most recently as the card in front. The
+  rest are one click away (`aria-expanded`, not a hidden div you have to know about), a file with one screen is
+  still a plain card — no folder chrome around a lone frame — the sample deck is never a project, and the sort
+  you picked still decides which project sits where, because grouping preserves the caller's order instead of
+  re-sorting it. While in there: the shelf's three toolbar controls (group by file, grid/list, sort) and the
+  shell's theme were plain `useState`, so a reload answered "grid, recently opened, every screen its own row,
+  dark" no matter what you had chosen. They are one validated record in `devready-studio-dashboard-view-v1`
+  (plus `devready-studio-theme-v1`, written from a single effect because three controls can change the theme).
+- **Deleting every file no longer brings the sample deck back.** An empty workspace and a first run looked
+  identical to the app — both read zero rows — so the deck that seeds the first paint (IndexedDB answers late)
+  survived a delete-all in three places at once: the editor sidebar synthesized `[activeScreen]`, the dashboard's
+  "return to" chip named a screen that no longer existed, and the next reload re-seeded `DEMO_SCREENS` because
+  `mergeHydration` keeps what the read never saw. Storage now remembers one fact — a *real* screen was saved or
+  deleted here (`devready-studio-workspace-used-v1`, written by saves where `source !== 'demo'`, never by a read,
+  so a first-time visitor still gets the deck on their second visit) — `withoutSampleDeck(list, true)` separates
+  "emptied" from "unused", and `initialScreens()` adopts the mark from the un-pruned recents mirror so a workspace
+  emptied on an earlier build is recognised without a migration. An emptied workspace now lands on a
+  "Your workspace is empty" state that offers the two real doors in, and hides "Explore sample files" when there
+  is no deck left to explore.
+- **Photos are no longer a silent absence.** An `IMAGE` fill used to be invisible twice over: the bridge plugin's
+  `extractFills` serialised `SOLID` and `GRADIENT_LINEAR` and dropped everything else, so a pasted screen carried
+  no record that a photo was there; and the canvas read `layer.fills` only, never `layer.imageUrl`, so even a
+  screen that *did* arrive with a URL painted grey voids while the Code tab happily emitted `background-image` for
+  the same layer. One module (`web/src/lib/imageFill.ts`) now owns the answer for all four consumers — canvas,
+  CSS, Tailwind, live preview — and they cannot disagree because they ask the same function. A `scaleMode`
+  travels with the fill, so `FIT` generates `background-size: contain` instead of silently re-cropping every
+  contained photo with a hardcoded `cover`. The bridge marks the fill (`{ type: 'IMAGE', scaleMode }`) without
+  carrying a byte of it — the lean clipboard rule stays intact — and the canvas draws those boxes hatched with a
+  hover note, the pre-flight panel counts them ("Photos did not travel", with the export step in the row), and
+  the live preview says so in a CSS comment rather than shipping a placeholder that looks finished. Over the
+  REST import, Figma is now asked for the image URLs once per screen (one batched `/images/` call, capped at 24
+  layers, failure-tolerant), so an imported screen paints its actual photos.
+- **Your own file wins over the built-in sample, on every paint.** `screens` is seeded with the sample deck
+  synchronously (IndexedDB answers later), and the boot merge deliberately keeps whatever the store read never
+  saw — right for a ⌘V that lands mid-read, wrong for the seed: measured on the shipped rule,
+  `mergeHydration(DEMO_SCREENS, yourScreens)` came back with `demo-pulsepay-dashboard` in front. So the sample
+  survived every reload as extra rows ahead of yours, and because the sidebar filters itself to the active
+  project, a restored screen id still pointing at a sample screen left you on the sample *with your own files
+  gone from the list*. `withoutSampleDeck` is what both the restore and the paste path now fold through
+  (`web/src/lib/handoff.ts`), `pickActiveScreen` refuses to *open* a sample screen while real work exists, and
+  the id follows the list, so the session mirror stops naming a screen that is no longer there. A first run
+  keeps the deck: it is the only thing there to learn from, and the card that offers it renders in exactly that
+  state.
+- **"Copy for Web" opens what you copied.** The plugin's only channel into the browser is the clipboard, so the
+  tab it opened painted whatever you had last looked at while the design you had just copied sat unread — the
+  handoff looked like it had loaded the wrong project. On `?from=figma` the studio now reads the clipboard once
+  and imports it (`adoptClipboardHandoff`), which in Chrome means no keystroke at all; where the browser asks
+  first (Firefox, Safari) nothing is announced and the waiting card and its pill still do the old job. Two
+  supporting rules: `decideHandoffLanding` compares last-opened with last-imported per screen instead of
+  chaining them, so a design re-copied a minute ago beats a screen remembered from yesterday, and `upsertScreens`
+  activates a landed transfer *before* awaiting `saveScreen` — persistence is an optimisation, and an `await`
+  in front of the activation is how a paste that worked left the old screen on the canvas.
+- **A share link that never finished opening.** Opening a `?s=`/`#b=` link on another machine left the recipient
+  on "Decrypting shared design…" indefinitely — and a reload then *did* open it, because the file had already
+  been imported underneath the overlay. The boot effect read the URL, the workspace store and the handoff API in
+  one pass, and listed `upsertScreen` among its dependencies; `upsertScreens` is recreated whenever
+  `activeScreenId` or `activeView` changes, which is exactly what a successful import sets. So landing the design
+  re-ran the effect, unmounting the run that had just fetched it — and the only line that released the overlay
+  sat behind `if (alive)`. The run that did the work is the run that gets aborted, so nothing released it; its
+  sibling had already cleaned `?s=` out of the address bar, so there was nothing left to retry. The boot effect
+  now runs once per mount and reaches the current `upsertScreens` through `upsertScreensRef`, and the release is
+  unconditional. As a side effect a shared link is no longer fetched twice, which matters because every GET
+  counts against the link's view limit. `npm --prefix web run check:reload` gained a scenario that encodes a real
+  portable link and asserts the design arrives and the overlay goes: it fails (`6/7`, "the overlay has to be gone
+  even if the boot effect was re-run mid-flight") on the previous code and passes on this one.
+- **Annotations added by someone you shared with do not come back — and now say so at the box where you type
+  them.** A `?s=` share link is a frozen snapshot by design: the live room attached to it carries *status* and
+  *comments*, nothing else, so redlines, measurements and annotations written on the recipient's machine stay on
+  their machine. That is the design, but the panel did not mention it, which is how "maine dusre system pe
+  annotation add kiye, meri file me kyu nahi dikhe" reads like a lost write. `RightInspector` now shows the
+  distinction where the edit happens (send the `.devready.json` back, or use a team workspace link — `?p=`, which
+  *does* sync annotations and every other edit through `/api/project`). Note that the team-workspace store only
+  became durable on this deployment: while `GET /api/health` reported `backend: "memory"`, cross-system sync
+  could not work either, and both paths needed the deploy.
+ `upsertScreens` is the one
+  place that retires the prompt, so no caller can leave it standing after a transfer — that part was deliberate.
+  What made it wrong was *when*: the retirement sat at the end, after
+  `await Promise.all(toPersist.map(item => saveScreen(item)))`, while the waiting card goes away as soon as
+  `hasUserWork(screens)` turns true. So between a paste landing and the store write resolving there was a render
+  in which the card was gone and the pill was up — on a slow store, which is exactly a browser that has just
+  hydrated a workspace, that gap reads as a stuck "Paste" button sitting on top of a file that imported fine. The
+  retirement now happens before any await in the function.
+- **…and the prompt could also be silenced by the app finishing its own load.** A first fix for the same symptom
+  gated the retirement on `b.source !== 'demo'`, because the boot path routes the *saved sample design* through
+  that same function and that must not count as a handoff arriving. The hazard is real; the discriminator was
+  not: `source` describes the payload, not the caller, so it silenced real transfers as readily as hydrations.
+  `handleIncomingBundles` now says what it means — `{ retirePrompt: Boolean(incomingShareId) }` — so a link that
+  arrived retires the prompt and a store read does not, with no guessing about where the bytes came from. Two
+  commits on this branch (`31193f3`, `765f0a0`) shipped wrong versions of this diagnosis; what pinned it down was
+  the Playwright assertion's own message, `the pill must not outlive the transfer`, which failed on `5833971` and
+  `765f0a0` and passed on the runs either side of them. `web/tests/regression.mjs` pins both halves — the caller
+  decides, and the retirement precedes the write — and each was checked to fail (17/18) when reverted.
+- **`web/scripts/reload-boot-check.mjs` could not prove a reload, which is why the bug above survived it.**
+  Every scenario mounted the same module instance, and `App` memoises its first-paint decision at module scope
+  — so a "reload" reported the previous scenario's answer. It also deleted jsdom's globals without closing the
+  window, so a pending `setState` threw through react-dom after the last assertion and the run hung for minutes
+  before printing its verdict (measured: 443s). Mounts now take a process-wide import sequence, `close()` calls
+  `dom.close()`, and the file exits on its own. Two new scenarios drive the real flows instead of seeded
+  fixtures — ⌘V once from `?from=figma`, and a card click from the dashboard — and assert that the **app
+  itself** writes the boot mirror the next reload reads, which the three older scenarios only assumed because
+  they handed the app the hint it was supposed to have written. 4/4 → 6/6. They do not detect the stuck-pill
+  bug above: once the assertion asks for the waiting card rather than the pill, every scenario passes on the
+  unfixed app too, and it was wrong to say otherwise.
+  A third scenario — a handoff into a store that already held the saved sample — was written, found to pass
+  identically with and without the fix (the jsdom hydration never reaches the upsert path it was meant to
+  exercise), and removed rather than left in as a test that only looks like one. The pill race is owned by the
+  Playwright E2E and by the source-order pin in `web/tests/regression.mjs`, which is deterministic and needs no
+  browser; that pin, not this mount check, is what keeps 31193f3's and 765f0a0's misdiagnoses from coming back.
+- **A share link you can actually send.** With no durable store configured the Studio fell back to the
+  self-contained `#b=` link — the whole design inside the URL — and was allowed to build one up to **56,000
+  characters**, longer than Slack's entire message limit, so pasting into Slack produced nothing. The cap is now
+  24 kB and the real number is shown up front (`shareLinkAdvice`): below 8 kB you get "paste it into a browser
+  address bar", above it the app says the link is too long for a chat window and offers the `.devready.json`
+  file — same bytes, no length limit — in one click, plus `navigator.share` so the OS share sheet can take the
+  link without a clipboard round-trip. And the modal no longer says "Copied" when the clipboard refused: a
+  swallowed `.catch(() => {})` on `writeText` was the other half of "share hi nahi ho raha", because the toast
+  promised delivery of a link that was never in the clipboard. A failed copy now falls back to selecting the
+  field so ⌘C still works, and says so.
+- **A reload shows your workspace, not the built-in sample, and lands on the screen you were in.** `screens` was
+  seeded synchronously with `DEMO_SCREENS` while the real workspace sat behind an asynchronous IndexedDB read, and
+  the boot effect finished that read with `setScreens(merged)` — a replace, so the first frame unavoidably held
+  the sample and any ⌘V that landed mid-read was discarded when the snapshot arrived. Separately, the landing view
+  was derived only from the URL, so a plain reload of `/` had no way to know you had been inside a file.
+  `src/lib/boot.ts` now decides the first frame from URL markers *or* a synchronous `localStorage` mirror of the
+  last view and screen, a veil covers the window before the store answers (and before a `?s=` join resolves — a
+  link that returns nothing leaves you on the editor with the paste prompt, not on the dashboard), and both the
+  restore and a remote adopt fold through `mergeHydration` so live edits win ties. The veil lifts in a `finally`, never on a happy path only — an app
+  stranded on "Opening your workspace…" is worse than the flash it hides — and an install upgrading into this
+  build (screens persisted, no hint yet) veils the dashboard for that one boot instead of showing the sample.
+- **⌘V now reads every shape the decoder can, and says so when it cannot.** The paste listener gated on
+  `startsWith('DEVREADY1:') || startsWith('{')` while `decodeClipboard` also accepts a JSON array and any DevReady
+  share link, so an array or a `?s=`/`figma.com` link fell through the listener with no handler at all —
+  indistinguishable from the app ignoring you. One shared `isPasteable()` predicate now gates the listener, and
+  `pasteFailureNote()` explains each rejected shape (a truncated bundle with its kB count, a workspace link
+  missing its `#k=` key, Figma links pointing at Import from Figma). A paste of an unrelated URL stays silent.
+- **Two `localStorage` keys could never be read back.** `sharedProject.ts` carried the names
+  `'devrea…t-v1'` / `'devrea…r-v1'` with a literal U+2026 inside the string, so the write and the
+  read disagreed by one invisible character and a joined workspace was forgotten on the next boot. They are
+  `devready-shared-project-settings-v1` and `devready-shared-project-viewer-v1` now; a workspace saved under the
+  old name is simply not re-joined automatically (the link still works). `tests/regression.mjs` pins that no key
+  literal under `src/lib` contains a non-ASCII character, which is what makes that class of bug invisible.
+- **A Figma handoff no longer opens on the sample project, and its paste prompt retires when the transfer lands.** The boot effect reads the workspace from IndexedDB *before* it reacts to `?from=figma`, so on a fast ⌘V the paste landed first and the boot then overwrote it: it re-armed the "Ready from Figma — press ⌘V" banner and, because only `/inspect` (never `/`, which is what the plugin opens) restored the last real screen, it pushed the sample design back into the canvas. One paste, two symptoms — "it opened the sample file" and "the pill won't go away" — and clicking the pill answered a swallowed decode error by opening the Import modal. The prompt is now derived state (`handoffPrompt`) that a landed transfer clears once, in `upsertScreens`, so nothing can re-arm it; `web/src/lib/handoff.ts` owns the landing rules (a handoff opens the most recently opened real screen, or an explicit *waiting for your handoff* stage when there is none); and a paste that cannot be decoded says what it found — including how many kB were read, because truncation is the usual cause — instead of changing the subject.
+- **Copy for Web stopped carrying screenshots in the code.** The bridge plugin gzipped its whole payload for the clipboard — a 2× PNG per artboard plus every SVG export — so three artboards came to ~1,085,540 characters of text (~360 kB each), which is how a paste ends up truncated and looks like the app ignored you. The plugin's `leanScreen()` now applies the web app's own lean rule to both the clipboard code and the portable `#b=` hash: 14,426 characters for the same three artboards (75× smaller), same generated code, nothing the receiver reads back lost. Its status line reports the size, and a portable link over 8 kB defers to the short `?s=<id>#k=<key>` cloud link rather than pasting 15 kB into a URL. Bridge plugin `2.4.0`.
+
+- **A colour written in Figma's channel shape could not take the app down any more.** `{ r: 0.5, g: 0.25, b: 1 }` is how the Figma node API spells a colour, and while the bridge plugin and the REST importer convert to hex, a hand-edited or third-party bundle carried it straight through into `color.toLowerCase()` in the live-preview builder — one such field unmounted the whole workspace (`TypeError: color.toLowerCase is not a function`) after a paste that had otherwise worked. `validateBundle` now normalises colours at the boundary: 0–1 channel objects become `#RRGGBB` (`#8040FF`), alpha keeps as `#RRGGBBAA`, and a token list is validated for the same reason (`value: 16` becomes `'16'`, an entry with no usable name or value is dropped instead of crashing the panel).
+
+### Changed
+- **Repeated icon markup is indexed once instead of copied per layer.** An icon used 60 times put its SVG string on the wire 60 times; `packSvgTable` in `web/src/lib/transfer.ts` keeps one copy in `svgTable` and leaves an index on each user, and `expandSvgTable` restores it before validation, so renderers, sanitizers and all 11 code targets are unchanged (verified: code generated from a packed and an unpacked tree is byte-identical). Packing is guarded — it needs ≥2 users per distinct SVG and 3× the bytes it costs — so a design of one-off icons ships exactly as before. Icon-heavy list: 5,159 → 4,224 characters of share code.
+- **Share codes are short enough to paste.** The clipboard "share code" carried the whole bundle, so a screen whose bridge capture included the 2× PNG backdrop produced ~460,000 characters of text (the plugin allows 2.2 MB of PNG, and gzip cannot shrink base64 raster twice) plus one extra copy of the layer tree per diff snapshot. `encodeClipboardBundle` now sends the lean transfer shape — no `history[].rootSnapshot`, no `screenshotDataUrl` — which is 76× shorter on the demo dashboard and does not change a single line of generated code, because neither field reaches codegen. The Share row says how long the code is, and notes that the PNG stays in `.devready.json`. The same rule now applies to the encrypted cloud upload, which also sheds the raster if the body would pass the handoff store's 4 MB cap (a link that 413s shares nothing).
+
+### Fixed
+- **Generated code now speaks every colour a bundle can carry.** A fill written as `rgba(0, 0, 0, 0.5)`, `rgb(13 153 255 / 50%)`, `hsl(210deg 100% 50%)` or `#FFF` was spliced into the output verbatim. In the Tailwind targets a space ends a class, so `bg-[rgba(0, 0, 0, 0.5)]` became four classes that match nothing and the colour disappeared from the page while the CSS target kept painting it (36 of 1,228 arbitrary-value classes in a fuzz pass compiled to no rule at all). In Compose and Flutter the same text went into a numeric literal — `Color(0xFFrgba(0, 0, 0, 0.5))`, and `#FFF` gave `Color(0xFFFFF)` — which is not a wrong colour but a file that does not compile. Colours are parsed once (`web/src/lib/color.ts`) and re-emitted per target: canonical hex plus a `/NN` alpha modifier for Tailwind, `0xAARRGGBB` for the compiled targets, channels plus `opacity:` for SwiftUI, a hex string for React Native. Something unrecognisable keeps its text where a browser would still read it and is left out where a guess would break a build.
+- **A layer's opacity is no longer tied to one hex notation.** `primaryFillCss` applied the fill opacity only when the string was exactly `#rrggbb`, so `#FFF` at 50% emitted `background-color: #FFF`. Colour alpha and layer opacity now multiply in every target, and Tailwind writes the result as `#rrggbbaa` rather than double-counting it with a second `/NN` modifier.
+- **Tailwind keeps the design's shadow.** Every drop shadow collapsed to the `shadow-md` utility — offset, blur, spread and colour discarded — and inner shadows were not emitted at all, while the CSS targets used the real values. The utility now carries the same geometry, with spaces escaped as Tailwind expects (`shadow-[0px_8px_24px_-2px_#0d99ff66,inset_0px_1px_2px_0px_#00000033]`).
+
+### Added
+- `web/src/lib/color.ts`: one CSS-colour parser for every code target (3/4/6/8-digit hex, `rgb()`, `rgba()`, `hsl()`, `hsla()` in both legacy and modern syntax, and the common keywords), returning the canonical forms each emitter needs. `web/README.md` documents the contract.
+
+### Changed
+- Demo-screen output for the Tailwind and React + Tailwind targets carries the real elevation shadow instead of `shadow-md`.
+
+### Changed
+- **The plugin carries the photos, so the metered door is no longer the only door.** Figma's Tier-1 endpoints —
+  `GET /v1/files/:key`, `/nodes`, `/v1/images` — allow 6–20 requests a *month* on a free plan or a View seat
+  ([Figma's own table](https://help.figma.com/hc/en-us/articles/34963238552855-What-if-I-m-rate-limited)), and one
+  six-screen token import used to need 30+ of them. The Plugin API is not billed that way at all: images live in
+  the file, and `figma.getImageByHash(hash).getBytesAsync()` reads them with no HTTP. So bridge `2.4.5` collects
+  the unique hashes of every `IMAGE` fill (deduped — one photo used six times is carried once), caps the pass at
+  12 images / 900 kB each, and hands the bytes to the plugin UI, which resamples them to ≤1400px inside a
+  250k-character budget (under the 400k `usableImageUrl` refuses) and writes them onto the layers as the same
+  `imageUrl` field a token import fills. Everything downstream already works: the canvas paints them, Preflight's
+  stranded-photo row passes, and `imageNodesNeedingUrl` returns nothing — so no Figma request is made for a deck
+  that arrived complete. **A transfer still carries no pixels**: `leanScreen()` strips `data:` image urls exactly
+  as it already strips the PNG preview, keeping the `{type:'IMAGE'}` marker and its hash, so Copy-for-Web and the
+  portable `#b=` link stay what they were (the regression's 3-artboard measurement is unchanged at 1,085,540 →
+  14,426 chars) while the `.devready.json` file keeps the pictures. Node cap raised 350/260/180 → 600/420/280, and
+  a frame that still hits it now says so in `notes` rather than arriving quietly short.
+
+### Added
+- **A photo you bring yourself.** Figma's Tier-1 allowance is a fact about the user's plan — roughly 20 file and
+  image reads a *month* on a free plan or a View seat — so an import that is rate-limited cannot be fixed by any
+  amount of caching on the hundredth paste. The inspector's photo slot now takes a file from disk
+  (`web/src/lib/photoUpload.ts`): it refuses a PDF or a 40 MB TIFF with the reason and the fix, decodes the rest,
+  and walks a bounded resample ladder (≤1400px, four quality steps, 360k-character budget — deliberately below the
+  400k that `usableImageUrl` refuses) picking the **sharpest** candidate that fits, because the smallest one is a
+  blur the user would blame us for. The bytes land on the layer's `imageUrl`, which is what the canvas already
+  paints and what `imageNodesNeedingUrl` already treats as resolved — so no render path changed, and the deck
+  stops asking Figma for a photo it now has. Where they go is the point: **the local deck and the project export
+  keep them; the share code does not** — `leanShareBundle` drops `data:` image urls and keeps the `{type:'IMAGE'}`
+  marker, so a paste stays 75× leaner than the file and the other side still knows a photo belongs in that box.
+  Zero Figma requests, end to end.
+
+### Fixed
+- **Figma's rate limit is now listened to, and then respected.** `grep -n "429" web/src/lib/figmaApi.ts` used to
+  produce one line that said *"Wait a moment and try again"* and returned — while the file went on making the next
+  request. [Figma's own table](https://developers.figma.com/docs/rest-api/rate-limits/) puts the file, file-nodes
+  and image endpoints in Tier 1: 10 requests a minute for a Full seat on a paid plan, and roughly **20 a month** for
+  a View/Collab seat or a file in a Starter plan. A six-screen token import was asking for a node tree, a vector
+  batch, a photo batch and up to three screenshot attempts per screen — 30+ Tier-1 reads in seconds, each failure
+  swallowed by `catch { continue; }`. That is a month of allowance spent on one paste, and the user's only clue was
+  that the design looked different. Now:
+  - `Retry-After` is read off the response. A wait of ≤20s is a burst, so it is waited out inside the same import —
+    a two-second bucket must not cost a photo.
+  - A longer wait means the allowance itself is gone. Every remaining call for that file is answered locally, with
+    the pause lifted only by an explicit *Try again*, which gets one probe. Refusals multiply a queue; they do not
+    drain it.
+  - Image URLs Figma already returned are remembered per file (`devready-studio-figma-image-urls-v1`, https urls
+    only — no pixels, no token, no layer names), so a re-import, a re-save and a retry cost zero Tier-1 reads. This
+    is the only free retry a rate-limited plan has.
+  - The notice says what Figma said: plan tier, the wait in plain units, and that a multi-day `Retry-After` is the
+    monthly allowance rather than a hiccup. One notice per paste, covering every deck that lost a photo.
+  Also structural: the vector and fill helpers had ended up declared *inside* `fetchFigmaBundle`'s body (legal,
+  because block-scoped, and invisible until a module-level function tried to use one of them), so they are back at
+  module scope.
+
+### Fixed
+- **A full audit of the bridge plugin, starting with the photos that still did not arrive.** Reading
+  `web/figma-bridge-plugin/` end to end turned up six ways the copy could hang, balloon, or lie about itself, and
+  the first one was the answer to "images don't come through": the sandbox posted `Uint8Array` bytes across
+  `figma.ui.postMessage`, which serializes its message — a typed array lands as `{"0":137,"1":80}`, at a measured
+  8.9 characters per byte, and `new Uint8Array(that)` on the receiving side is an **empty array that throws
+  nothing**. The photo then decodes to nothing, is skipped, and the deck looks exactly like a plugin that never
+  sent anything. The sandbox now encodes with its own `bytesToBase64` (the Figma sandbox has no `btoa` to trust;
+  the encoder is compared against Node's for every padding case) and the frame accepts every shape through
+  `toPhotoBytes` — base64, typed array, plain array, serialized object — at 1.33 characters a byte instead of
+  8.9. The rest of the list: `PHOTO_DECODE_TIMEOUT_MS` gives a malformed image 8 seconds and one settle, because
+  an `onload` that never used to fire left the spinner running forever; `sniffImageType` declares a MIME type
+  instead of leaving WebP/AVIF decoding to a guess; the ceilings are now copy-wide (`MAX_PHOTOS_PER_COPY = 24`,
+  `MAX_PHOTO_BYTES_TOTAL = 3 MB`) and not only per artboard, which is what let a 12-frame copy queue 144 image
+  reads; a skipped photo is counted twice — `photosReady` per artboard and `(N skipped)` in the status — and named
+  in `notes`, and the deck says `Reading photo pixels from the file…` while it waits so a 4-second pass is not
+  read as a freeze; a frame that hits both caps reports both, since the `notes` ternary used to let the layer
+  message overwrite the photo one. Off the plugin: `history[].rootSnapshot` was storing every carried data url up
+  to four times per deck, so `dropLocalPhotos` moved out of `leanShareBundle` into an export and all three
+  snapshot writes use it — a diff log is not a photo album. The suite now runs the plugin's own photo pass in a
+  stubbed browser (`attachPhotos`, `resizePhoto`, `fillPhotoLayer`, `stripPhotoBytes`, `bytesToBase64` extracted
+  from the shipped source) so these are assertions about output, not about text; 13 of 15 mutations go red,
+  including feeding bytes in each of the four wire shapes. **Not exercised: a real Figma Desktop session** —
+  `figma.com` is not reachable from this sandbox, which is why every path still degrades to a marker and a note
+  instead of a failed copy.
+
+- **The import was showing a photograph of the design instead of the design.** Three separate causes, and the
+  symptom the user described — "100% par pata nahi chalta, 300% par poora pixelated" — needed all three.
+  (1) `hasCrispVectorTree` sent a whole screen back to the PNG backdrop if *any* `IMAGE` marker had no pixels, so
+  one lost avatar demoted a faithful DOM render into an upscaled screenshot; the rule is size-aware now
+  (`SMALL_MARKER_MAX_SIDE = 96`, up to six tolerated, hero-sized or box-less markers still demote — the pale-hero
+  with white text on it stays dead). (2) The backdrop was captured at a single scale with one fallback to
+  `scale: 1`, i.e. 402px of pixels for a 1206px-wide zoom; it descends a ladder instead (3 → 2 → 1 for phone-sized
+  artboards) and stops at the first rung under `MAX_PNG_BYTES`. (3) Every carried photo was resampled to JPEG onto
+  a **transparent** canvas: rings on flat edges, blocking on gradients, and alpha turned to black. The photo pass
+  now tries lossless PNG first (`PHOTO_PNG_CHAR_BUDGET = 380000`, still under what `usableImageUrl` refuses) and
+  only lays a white ground under a JPEG. Icons were the other half of the report: the sandbox exported SVG for at
+  most 32 vectors under 96px, so most of a real file's icons arrived as bare boxes — 96 vectors, 256px, 80 kB
+  each. And the Zeplin-style styleguide in `ReadyForDevFeed` built its asset list from `sc.assets`, which
+  `leanScreen()` empties for a handoff code, so the receiver got an empty guide while the same markup sat on the
+  layers: the computation moved to `buildStyleguide()` in `src/lib/styleguide.ts` and rebuilds the asset list from
+  `layer.svg`, deduped by markup — the guide now survives a share without adding a byte to it. A new suite (21/21
+  suites, 13 mutations all red) also caught a mistake in the harness itself: `const failed` was computed above the
+  last `runTest`, so failures in a suite appended after it never reached the summary or the exit code. Bridge is
+  `2.4.7`. **Still not exercised in a real Figma Desktop session** — `figma.com` is unreachable from this sandbox.
+
+### Fixed — a Zeplin-parity pass (colours, the design review, and the wrap nobody could see)
+- **One colour is now one value, whatever spelling it arrived in.** A colour reaches the app as four strings:
+  `#0d99ff` from a token, `rgb(13, 153, 255)` from a raw Figma payload, `rgb(13 153 255)` from a Zeplin or
+  Supernova export, `hsl(210, 100%, 50%)` from a hand-typed fill. `canonicalColor` deliberately keeps the
+  spelling a colour arrived in — right for codegen, wrong as a comparison key — so every place that compared
+  colours by string treated them as different. New `paletteKey(input, opacity)` in `web/src/lib/color.ts`
+  returns upper-case `#RRGGBB` / `#RRGGBBAA` expanded from the channels (`#fff` and `#FFFFFF` are one swatch),
+  folding a fill's `opacity` into the key; `colorsInCss(value)` pulls every colour out of a `linear-gradient()`
+  or a shadow string, filtered through `canonicalColor` so junk is rejected instead of passed through.
+- **The styleguide was missing most of the palette.** `buildStyleguide()` read only `type === 'SOLID'` fills and
+  ignored their `opacity`, so border colours, gradient stops and shadow tints — all of them values a developer
+  ends up hard-coding — never reached the guide, a 50% blue printed as opaque, and a token whose value was
+  `rgb(13 153 255)` was skipped outright by a hex-only regex. The fill loop is now one `addColor` collector fed
+  by fills (with opacity), gradient stops, strokes and effect colours; a deck of six differently-spelled blues
+  prints one swatch. Typography rows merged styles that differed only by tracking (`Inter|400|14|20`), so the
+  `-0.2px` a developer had to guess at was nowhere; the key and the entry now carry `letterSpacing`, `italic` and
+  `textTransform`, and 14/20 at −0.2 / 0 / UPPERCASE is three rows instead of one.
+- **The design lint stopped crying wolf, and started finishing its sentences.** `runDesignLint` compared a fill
+  against the token list with `f.color.trim().toLowerCase()`, so *every* pasted fill was reported as
+  "Hardcoded fill rgb(13, 153, 255) (no design token)" — including the one that **is** the `#0D99FF` token; a
+  panel that says that is a panel nobody reads. Both sides now go through `paletteKey`, borders are checked as
+  well as fills, and the off-grid rule infers the step the file actually uses (`detectGridBase`, 8 → 4 → 2 at a
+  70% majority) instead of hardcoding 4: a deck built on 2px hairlines used to produce four false findings and
+  now produces none, the demo analytics deck went from ten grid findings to six and every remaining one is an
+  odd value, and a `15/14/15/14` input now names all four sides where the old code printed the first (`padding
+  14px`) and left the rest in the CSS.
+- **A wrapping grid lost its wrap on the path almost everyone takes.** `AutoLayoutSpec.wrap` exists in
+  `web/src/types.ts`, the REST importer maps Figma's `layoutWrap` onto it, and three codegen targets already
+  emit `flex-wrap` from it — but the bridge plugin's `extractAutoLayout` never read `layoutWrap`, so a pasted
+  chip gallery arrived as a single line and generated CSS that overflowed. The plugin now sends
+  `wrap` plus `rowGap` (Figma's `counterAxisSpacing`, the gap *between rows*, which had no field at all before:
+  one number printed for both axes made the rows come out tight), `convertAutoLayout` maps both, and codegen
+  emits `row-gap` / `gap-y-[Npx]` / `rowGap` only when the file really said two different numbers. The canvas
+  agreed: `computeGapOverlays` sorted every child by the main axis and measured consecutive pairs, so a 2×2 wrap
+  grid drew **one of its four** gaps and never showed the row spacing — it now clusters children into rows by
+  overlapping cross-axis bands (Figma centres items, so an equal offset is not a safe test) and reports both the
+  in-row gaps and the band between rows, measured from painted geometry.
+- **Two number bugs that ended up in files people paste into production.** `formatUnit` feeds 56 call sites and
+  took its numbers from `layer.width`, percentage maths and `?? 0` fallbacks: a missing length printed `NaNpx`
+  into generated CSS and a root font size of 0 printed `Infinityrem`. Both are guarded, and the normal paths are
+  byte-identical. `hitTestLayerStack` treated a 0×0 layer as containing exactly one point (the coordinate it
+  starts at), so clicking a Figma-reported zero-size node selected nothing painted and stole the click from the
+  layer under it; a node with no area can no longer win a hit test.
+- New suite, **22/22**, and **35 mutations all red** (22 over the colour/lint/measure changes, 13 over the wrap
+  work), including one that failed for a better reason than the assertion: a test that only compares *counts*
+  hid a fix and an addition that cancelled out — the diff has to be over the messages.
+  Clipboard code unchanged at **1,085,540 → 14,426 chars (75×)**: all of this is derived on the receiver, and
+  the two new plugin fields are ~10 bytes per auto-layout node. Root suite 165/165, `lint OK — 15 files`,
+  `tsc --noEmit` clean, build clean, **13/13** mount-level boot checks. Bridge is **`2.4.8`** — the plugin ZIP
+  has to be reinstalled and decks **re-imported** for `wrap`/`rowGap` to exist. Still not exercised in a real
+  Figma Desktop session: `figma.com` is unreachable from this sandbox.
+
+### Fixed — the fields only the demo deck filled (bridge `2.4.9`)
+- **A sweep, not a hunt.** Every field declared in `web/src/types.ts` was asked two questions: who writes it
+  (`code.js`, `ui.html`, `figmaApi.ts`, or `demoScreens.ts`) and who reads it. Four fields answered "the demo
+  fixture, and never the plugin" — which means the app was correct about a design it had never been given.
+- **`rotation`:** five places rotate a layer (`layerToCssMap`, the Tailwind, React Native and HTML emitters,
+  `livePreview.ts:412`, `ArtboardVectorView`) and the REST importer mapped `node.rotation` from the start, but
+  `extractLayerTree` never read it — so the same file looked turned when imported by API and straight when
+  pasted from Figma. Capturing it exposed a worse bug underneath: `absoluteBoundingBox` is the box *around* the
+  turn, so a 100×20 rule at 45° arrives as ~85×85, and a receiver that pivots at the centre (as CSS does) draws
+  a square and rotates it — bigger than the design and off it. Both importers now correct the box
+  (`rotationAwareBox`): the plugin takes the node's own unrotated size, and REST, which carries no plain
+  width/height, solves it out of `W = w·|cos θ| + h·|sin θ|`. At exactly 45° that system is singular — a 200×80
+  plate and an 80×200 plate cast the same shadow — so it declines to guess rather than inventing a size, and any
+  candidate that fails to reproduce the box it came from is treated as a bad matrix. Sub-0.1° float noise never
+  changes a box.
+- **`dash`:** `strokeBorderStyle()` turns a dash array into `border-dashed` / `border-style: dashed` in four
+  targets and REST mapped `strokeDashes`; the plugin read nothing, so every dashed rule in a pasted file arrived
+  solid — the tail that §4 row 18 left open is now closed (`node.dashPattern`, which Figma keeps per node).
+- **`gapToken` / `paddingToken` / `radiusToken`:** read by the agent prompt's token harvest and by `withToken()`
+  in the CSS emitter, written by nobody in any import path. They now come out of Figma's `boundVariables`
+  through the variable map the plugin already builds for fills and strokes, under the rule that a name is only
+  reported when the group agrees: four corners on four variables is not one radius token, and four paddings on
+  two is not one padding token (which is also why CSS refuses to print `var(--space-md)` over a 16/24/16/24
+  box). `typography.token` from the bound `fontSize` too. Unbound values are absent from the payload, not null,
+  so the wire does not pay for nothing — the clipboard stays at 75×.
+- **`componentName`:** the WCAG touch-target rule tested the layer's own name, and a component instance is named
+  `Instance 42`; the word "Button" lives in the component. A 24px icon button from a library is now a finding,
+  while a 24px frame that says nothing about being interactive still is not — the rule names buttons, it does
+  not invent them.
+- **The version diff could not see a layer move.** `diffLayerProperties` compared width, height, padding, gap,
+  direction, fills, border, radius, shadow and opacity, and never x/y — and absolute coordinates are why: a card
+  that moves takes twelve children's coordinates with it, so a naive comparison reports one edit as a dozen and
+  nobody trusts the changelog. Position is now compared **relative to the parent** (the parent gets the entry,
+  the carried children stay silent — pinned both ways), plus Rotation and Wrap, with a 0.1° noise floor.
+- Suite **23/23**, **25 mutations all red**, root **165/165**, `lint OK — 15 files`, `tsc --noEmit` clean, build
+  clean, **13/13** boot checks. Bridge is **`2.4.9`**: reinstall the ZIP and **re-import**, or `rotation`,
+  `dash` and the spacing tokens stay missing from your decks. Still not exercised in a real Figma Desktop
+  session (`figma.com` is unreachable from this sandbox), and the redlines still measure axis-aligned boxes, so
+  a rotated layer's distances describe its shadow.
+
 ## [2.0.0] — 2026-11-22
 
 ### Breaking changes

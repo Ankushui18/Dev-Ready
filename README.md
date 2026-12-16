@@ -1,18 +1,20 @@
-<p align="center"><img src="docs/brand/cover-1920x1080.png" alt="DevReady Inspect — free Figma Dev Mode alternative plugin for design handoff, inspect, design-to-code and Ready for dev" width="100%"></p>
+<p align="center"><img src="docs/brand/cover-1920x1080.png" alt="DevReady Inspect — design handoff, spec inspector, design tokens and design-to-code workspace" width="100%"></p>
 
-<h1 align="center">DevReady Inspect</h1>
+<h1 align="center">DevReady</h1>
 
-<p align="center"><b>A free Figma Dev Mode alternative for design handoff.</b><br>
-A source-available Figma plugin that inspects design specs like Dev Mode, generates real code in 12 targets, exports design tokens, checks accessibility and shows what changed — for designs your team has marked <i>Ready for dev</i>. Free for non-commercial use.</p>
+<p align="center"><b>Independent design-to-code inspection and handoff workspace.</b><br>
+Source-available web studio &amp; local plugin for inspecting layout specs, generating real code in 13 targets, exporting W3C design tokens, running accessibility checks, and tracking changes — for designs your team has marked <i>Ready for dev</i>.</p>
 
 <p align="center">
   <a href=".github/workflows/ci.yml"><img src="https://github.com/Ankushui18/Dev-Ready/actions/workflows/ci.yml/badge.svg" alt="Tests"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue" alt="PolyForm Noncommercial 1.0.0"></a>
-  <img src="https://img.shields.io/badge/Figma-Design%20%2B%20Dev%20Mode-0d99ff" alt="Figma Design + Dev Mode">
-  <img src="https://img.shields.io/badge/tests-165%20passing-brightgreen" alt="165 checks passing">
+  <img src="https://img.shields.io/badge/DevReady-Web%20Studio%20%2B%20Plugin-0d99ff" alt="DevReady Web Studio + Plugin">
+  <img src="https://img.shields.io/badge/tests-182%20passing-brightgreen" alt="182 checks passing">
 </p>
 
-<p align="center"><a href="https://ankushui18.github.io/Dev-Ready/">Project website</a> · <a href="docs/SEO.md">SEO & discoverability</a> · <a href="docs/LICENSING.md">Licensing, in plain English</a></p>
+<p align="center"><a href="https://devready-studio.vercel.app/">Web Studio</a> · <a href="https://ankushui18.github.io/Dev-Ready/">Project website</a> · <a href="docs/LICENSING.md">Licensing, in plain English</a></p>
+
+> **Trademark Notice:** DevReady is an independent project and is not affiliated with, endorsed by, or sponsored by Figma, Inc. All product names and trademarks belong to their respective owners.
 
 ---
 
@@ -33,40 +35,29 @@ DevReady is a **Figma plugin**, not a website. Pick the path that matches you:
 | **Fix the repo if files were uploaded to the wrong place** | [docs/GITHUB_SETUP.md](docs/GITHUB_SETUP.md) |
 | **Help people find this repo on Google** | [docs/SEO.md](docs/SEO.md) |
 
-> **Status: v2.0.0, local development plugin.** It is not on Figma Community yet, so you install it from GitHub (below). Everything runs inside Figma — no account, no server, no tracking.
+> **Status: v2.0.0, local development plugin.** It is not on Figma Community yet, so you install it from GitHub (below). Everything the plugin does runs inside Figma — no account, no server, no tracking. (The separate Web Studio is also server-free until you choose to share: [PRIVACY.md](PRIVACY.md) lists the four endpoints and what each one sends.)
 
 ---
 
 ## What is this, in one paragraph
 
-Figma's **Dev Mode** shows developers the specs of a design: sizes, spacing, colours, type, assets and code. It is a paid, seat-based feature. **DevReady Inspect is a free Figma Dev Mode alternative** — a plugin with a Dev Mode-style Inspect panel — and it adds the part Dev Mode does not have: a **gate**. Designers mark a frame *Ready for dev*; only then do specs, code and assets unlock for developers. Turn the gate off in one click and it becomes a plain Figma inspector and Figma-to-code generator.
+**DevReady** is an independent design-to-code inspection and handoff workspace — available both as a standalone web/desktop PWA (**DevReady Studio**) and as a local development plugin (**DevReady Inspect**). Designers mark a frame *Ready for dev*, and developers can inspect measurements, typography, tokens, assets, WCAG checks, and 12-target code with before → after change tracking. Turn the gate off in one click to use it as a plain spec inspector and code generator.
 
-**Who it is for:** designers handing work to engineers, engineers who need measurements and code without a paid Figma seat, and teams who want a clear "this design is ready" signal instead of a Slack message. It is **free for non-commercial use** — see [License](#license).
+**Who it is for:** designers handing work to engineers, engineers who need clean specs, design tokens, and code generation, and teams who want a clear "this design is ready" signal instead of a Slack message. See [License](#license) for usage terms.
 
 ---
 
-## Is this a free Figma Dev Mode alternative?
+## Core capabilities
 
-Yes, with honest boundaries. DevReady Inspect is a **Figma plugin** that gives you a
-Dev Mode-style Inspect panel at no cost, plus design handoff, design-to-code and design
-token exports. It runs in Figma Design mode, in Dev Mode (<kbd>Shift</kbd>+<kbd>D</kbd>)
-and in Figma for VS Code.
-
-| | Figma Dev Mode (paid seat) | DevReady Inspect (free, non-commercial) |
+| Capability | DevReady Studio (Web / PWA) | DevReady Inspect (Local Plugin) |
 |---|---|---|
 | Inspect sizes, spacing, type, fills, assets | ✅ | ✅ |
-| Code generation | ✅ | ✅ — 12 targets incl. React + TypeScript, Vue, Svelte, SwiftUI, Compose, Flutter |
-| "Ready for dev" handoff gate | ❌ | ✅ |
-| Change tracking with before → after | ❌ | ✅ |
-| WCAG 2.2 contrast & touch-target checks | ❌ | ✅ |
-| Design tokens (CSS / SCSS / JSON / Tailwind v4) | ❌ | ✅ |
-| Hover-to-measure, version compare, notifications | ✅ | ❌ — Figma doesn't expose those to plugins ([Known limits](#known-limits)) |
-
-If you searched for a **free Figma Dev Mode plugin**, **Figma Dev Mode alternative**,
-**Figma inspect plugin**, **Figma design handoff tool**, **Figma to code / design-to-code
-plugin**, **Figma design tokens export** or **Ready for dev plugin**, you are in the right
-place. [docs/SEO.md](docs/SEO.md) lists the phrases this project is optimised for and
-what to do if a search still doesn't show it.
+| Code generation (13 targets in the web studio, 12 in the plugin; incl. Next.js, React+TS, Vue, Svelte, SwiftUI, Compose, Flutter) | ✅ | ✅ |
+| "Ready for dev" handoff gate & checklists | ✅ | ✅ |
+| Change tracking with before → after diffs | ✅ | ✅ |
+| WCAG 2.2 contrast & touch-target checks | ✅ | ✅ |
+| W3C Design Tokens (DTCG / CSS / Tailwind / SwiftUI / Android / Compose) | ✅ | ✅ |
+| Hover-to-measure redlines, Live Code Preview, Live MCP, Offline PWA | ✅ | — (web studio only) |
 
 ---
 
@@ -75,11 +66,15 @@ what to do if a search still doesn't show it.
 | | |
 |---|---|
 | **Inspect** | Box model, layout and Auto Layout, typography, fills/strokes/effects, variables with **every mode**, component properties and overrides, dev resources, interactions. |
-| **Code (12 targets)** | **React + TypeScript**, React + TypeScript + Tailwind, React + Tailwind, React + CSS, HTML + CSS, single-file HTML, Vue, Svelte, React Native, SwiftUI, Jetpack Compose, Flutter. Semantic tags, BEM classes, design tokens, real components for repeated instances — with **typed props** and ambient asset declarations in the TypeScript targets — and a project ZIP with `fonts/` + `assets/`. |
+| **Code (13 targets)** | **Next.js (App Router)**, **React + TypeScript**, React + TypeScript + Tailwind, React + Tailwind, React + CSS, HTML + CSS, single-file HTML, Vue, Svelte, React Native, SwiftUI, Jetpack Compose, Flutter. Semantic tags, BEM classes, design tokens, real components for repeated instances — with **typed props** and ambient asset declarations in the TypeScript targets — and a project ZIP with `fonts/` + `assets/`. |
+| **Fixed or fluid code** | The Code panel's sizing switch. **Fixed** reproduces the artboard's px boxes; **Responsive** emits intrinsic CSS — `width: 100%` with the design width kept as `max-width`, rows that wrap, `min-height` instead of `height`, `clamp()` type and a unitless `line-height`, with **no `@media` blocks to maintain**. Free-form frames whose children overlap in two dimensions keep their geometry, and the generated stylesheet says so. Honoured by the project ZIP, `HANDOFF.md`, the AI prompt and the MCP context. |
+| **Fonts that load** | Every family name Figma reports is resolved against Google Fonts' own catalog — the same 1,950-family table the plugin plans with — before a request is built: `Manrope SemiBold` at 850 becomes `family=Manrope:wght@800` with a CSS stack that matches the face being fetched, in the canvas, the live preview, the exported page and the AI prompt. A weight outside a family's published set is snapped to one inside it, because the endpoint answers such a request by simply leaving that face out. Licensed faces nobody can fetch are named out loud instead of falling back in silence. |
 | **Preview & compare** | Renders the generated HTML next to, or on top of, the Figma design. Difference blend mode makes mismatches visible. |
 | **Change tracking** | Lists layers that changed since handoff — size/position, style, text, name, added and removed — with **before → after** values. |
 | **Accessibility** | Heuristic contrast, touch-target, label and text-size checks on up to 400 non-hidden layers. Unmeasurable contrast and assumed backgrounds are flagged; this is not a full WCAG audit. |
 | **Handoff preflight** | Optional, read-only summary of accessibility findings, unavailable fonts and scan limits before marking a frame ready. |
+| **Conversion check** | In the Code tab, above the language picker: a score out of 100 for the subtree you are about to copy, from the facts the generator actually reads — stacks held by coordinates, text that never arrived, icons that cannot inline, the 600-node budget. The score is 100 minus the penalties printed beside the rows, so it can be argued with. The *Handoff preflight* above answers "is this design correct"; this answers "will the code need a human". |
+| **The same check, for your AI** | `Copy for AI`, the MCP JSON, `HANDOFF.md` in the project ZIP and `get_design_context` all carry it, phrased for an agent: not "add Auto Layout in Figma" (it cannot) but "these x/y values are one artboard wide — build the stack with flex and the reported gaps". A model handed a layer tree reads it as intent; this is the part of the file that says where not to. |
 | **Design tokens** | Export this layer or the whole file as CSS variables, SCSS, JSON (design-tokens format) or a Tailwind v4 `@theme`, with every variable mode. |
 | **Annotations** | Figma-native annotations with categories and pinned properties, plus a canvas-note fallback that works on every plan. |
 | **Assets & export** | Icons and images found automatically. PNG/JPG/SVG/PDF at 0.5–4x, or everything as one ZIP. |
@@ -201,8 +196,10 @@ Repository tooling requires Node **20.19+ in the 20.x line, 22.13+ in the 22.x l
 ```bash
 npm ci
 npm run verify        # layout + Figma sandbox check + ESLint + tests (what CI runs)
-npm test              # 165 checks: 9 fixtures × 12 targets, privacy, messages, tracking,
-                      # tsc, golden output, and a real bundle of the generated React project
+npm test              # 182 checks: 9 fixtures × 12 targets, privacy, messages, tracking,
+                      # tsc, golden output, a real bundle of the generated React project,
+                      # the serverless API's guards, and the consent gate on deleting local work
+npm --prefix web run lint   # ESLint over web/src — the studio had no linter before this
 npm test -- --update-golden   # accept a deliberate change to generated output
 npm run lint          # ESLint, including the script inside ui.html
 # For the separate browser suite, install Python Playwright and Chromium first:
@@ -225,6 +222,7 @@ Every push runs [CI](.github/workflows/ci.yml):
 - **Keyboard and preflight checks** exercise menu and row interaction, focus, scan limits and the read-only handoff flow in mocks and a browser.
 - **Panel contrast regression checks** run axe on representative light/dark fallback and simulated Figma themes, plus explicit placeholder measurements. Intentional design-colour samples and generated-preview iframes are excluded; automated checks do not establish full accessibility compliance.
 - **The preview iframe is sandboxed** — a hostile document can't run scripts, reach other hosts or touch the panel (checked in a real browser).
+- **The web studio's browser suite** drives the built bundle in Chromium and checks its font pipeline against the same catalog the app bundles: every `css2` URL the running app sends names a family Google hosts at a weight it publishes, the artboard styles text with the design's own family rather than the UA default, and the live pane's `srcdoc` fetches the stylesheet its CSS depends on. A request Google would answer only *partially* fails this test — that is how a font silently stops loading.
 - **Repository layout** is correct, so a mis-placed upload fails the build.
 
 Latest results: [docs/test-report.md](docs/test-report.md).
@@ -238,6 +236,8 @@ Honest list — these are APIs Figma doesn't give plugins, not things we haven't
 - **This is not Dev Mode.** Hover-to-measure on canvas, version comparison, change notifications and VS Code's built-in Figma integration are Figma features; plugins can't reproduce them.
 - **Code** stops after a layer budget: 600 in the panel, 1,500 for project downloads, 150 in Dev Mode's Code section (Figma gives codegen a 3-second budget). The output says when it truncated; pick a smaller frame for the full tree.
 - **Change tracking** shows before → after for position, size, fills, strokes, radius, effects, layout/padding, font and text (first 80 characters). Gradients stops and individual effect parameters are flagged by category only. It covers the first 2,500 layers of a frame.
+- **Fonts** are resolved against the bundled Google Fonts catalog, which is a snapshot: a family added to Google Fonts after it was cut is reported as unavailable (and self-hosted faces always are), and the request asks for the nearest weight the family publishes rather than the exact variable-axis value a design may carry. Matching names is text heuristics, not a guarantee — a file that spells a family in a way the catalog does not recognise keeps its own name in the stack and is listed on the artboard as "not on Google Fonts". The catalog is vendored from the plugin (`npm run sync:fonts`, parity pinned by a regression test) and is 39 KB minified / 13.5 KB gzipped; measured against the build before this fix, the whole feature costs the studio's initial chunk **+46.9 kB raw / +17.2 kB gzip** (539.4 → 586.3 kB, 159.6 → 176.8 kB gzipped, as Vite reports it).
+- **Responsive code mode** is intrinsic sizing, not breakpoints: it never emits a `@media` block, and a free-form frame whose layers overlap in two dimensions keeps its absolute px geometry (stated in the output, not hidden). The fluid output is verified by compiling it (esbuild for JSX, `@vue/compiler-sfc`, `svelte/compiler`, the Tailwind v4 CLI for every arbitrary utility) — **not** by pixel-testing a 390 px viewport in a real browser.
 - **SwiftUI, Compose, Flutter and React Native output** is checked for structure and safe escaping, but not compiled in CI. JSX and CSS are parsed by esbuild. Native text with Figma Auto line-height uses the platform font engine's metrics; SVG baseline measurements are applied only to web CSS, where they have a direct meaning.
 - **Native annotations and native *Ready for dev*** depend on your Figma plan and seat; DevReady falls back to canvas notes and its own flag, and the UI says which one is in use.
 - **Partially tested on a real Figma file** (20 Oct 2026, Design mode, dark theme): the panel, the gate and its status source, inspect data, variables, assets, and full-tree HTML + CSS on a 214-layer frame all worked. **The latest preflight, keyboard and contrast changes have not been tested in real Figma or with a screen reader.** Dev Mode (Inspect → Plugins, the Code section), Figma for VS Code and the light theme also remain untested. [docs/LAUNCH.md](docs/LAUNCH.md#3-environment-test-matrix) has the row-by-row result and screenshots.

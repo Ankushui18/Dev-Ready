@@ -1,0 +1,536 @@
+/**
+ * Serverless API security checks.
+ *
+ * Everything here is about the shape of a request the deployment must refuse, so it is the one part of the
+ * suite that loads `web/api/_lib/runtime.js` directly instead of driving the code generator. The module is
+ * ESM and has no third-party imports, so it can be imported without a Vercel runtime — which matters, because
+ * these are exactly the rules a staging environment will never exercise on its own: nobody sends a
+ * cross-site POST from a host an attacker registered at 3am.
+ *
+ * The checks are ordered by the failure they close:
+ *   1. rate-limit scope   — client text in a KV key is a limit that can be walked around for free (S-01)
+ *   2. fail-closed        — a per-instance counter on a scale-to-zero runtime is not a limit (S-04)
+ *   3. origin trust       — the wildcard hosts match names anyone can register (S-03, S-13)
+ *   4. schema privileges  — REVOKE on a missing function aborts a fresh install (S-11)
+ *   5. viewer key         — SHA-256 of an IPv4 address is a lookup table, not a pseudonym (S-08)
+ *   6. privacy page       — the page may not promise more than the code keeps (S-06)
+ *   7. /api/sync          — a room id is the only credential a room has, so it must be one (S-02)
+ *   8. room ids on the client — the same rule from the other side of the wire
+ */
+'use strict';
+
+const path = require('path');
+const fs = require('fs');
+const crypto = require('crypto');
+
+const API_DIR = path.join(__dirname, '..', 'web', 'api');
+const readApi = rel => fs.readFileSync(path.join(API_DIR, rel), 'utf8');
+
+/** Minimal stand-ins for the two Vercel objects the guards touch. */
+const fakeRes = () => {
+  const headers = {};
+  return { headers, setHeader(k, v) { headers[k] = v; } };
+};
+const fakeReq = ({ ip, origin, method = 'POST', host = 'devready-studio.vercel.app', ua } = {}) => ({
+  method,
+  headers: Object.fromEntries(
+    [
+      ['x-vercel-forwarded-for', ip],
+      ['origin', origin],
+      ['host', host],
+      ['user-agent', ua]
+    ].filter(([, v]) => v)
+  )
+});
+
+module.exports = async function apiSecurityTests(record) {
+  console.log('\nserverless API — rate-limit scopes, origin trust, schema privileges');
+  const rt = await import(path.join(API_DIR, '_lib', 'runtime.js'));
+  const { rateScope, isTrustedOrigin, checkBotGuard, checkRateLimit, getClientIpHash } = rt;
+
+  /* ---------------- 1. a scope is a key, and keys are not free ---------------- */
+  {
+    const errs = [];
+    const known = ['callback', 'login', 'refresh', 'status'];
+    if (rateScope('figma-auth', 'login', known) !== 'figma-auth:login') errs.push('a known action must keep its own bucket');
+    if (rateScope('figma-auth', 'LOGIN', known) !== 'figma-auth:login') errs.push('the vocabulary is case-folded, so LOGIN cannot smuggle a new key');
+    if (rateScope('figma-auth', 'anything-else', known) !== 'figma-auth:other') errs.push('an unknown action must collapse into the shared bucket');
+    if (rateScope('figma-auth', '', known) !== 'figma-auth:other') errs.push('an absent action must not produce a trailing-empty key');
+    // A scope is a KV key, and a key is a row: length has to be bounded whatever the caller sends.
+    const long = rateScope('project:POST', 'x'.repeat(5000), ['ping']);
+    if (long.length > 40) errs.push(`scope length is bounded (${long.length})`);
+    if (long !== 'project:POST:other') errs.push('an over-long value is a guess, not a vocabulary entry');
+    // The empty-action trap: `'a,b'.includes('')` is true, so a string vocabulary would merge everything.
+    // A string vocabulary is the dangerous case, not an empty action: `'callback'.includes('back')` is true, so
+    // a non-array list turns every prefix of a known action into its own bucket — which is the unbounded-key
+    // bug this whole check exists to close, arriving back through the side door.
+    if (rateScope('figma-auth', '', 'callback', 'other') !== 'figma-auth:other') errs.push('a non-array vocabulary is rejected, not treated as a match');
+    if (rateScope('figma-auth', 'back', 'callback') !== 'figma-auth:other') errs.push('a string vocabulary must not substring-match a partial action');
+    if (rateScope('figma-auth', 'callback', { includes: () => true }) !== 'figma-auth:other') errs.push('any non-array vocabulary is ignored entirely');
+
+    // And the routes must actually use it: no client-controlled value may reach checkRateLimit's scope.
+    for (const [file, vars] of [['project.js', ['action']], ['figma-auth.js', ['action']], ['sync.js', []], ['handoff.js', []], ['mcp.js', []]]) {
+      const src = readApi(file);
+      const calls = src.match(/checkRateLimit\(req, res, ([^,]+),/g) || [];
+      if (!calls.length) errs.push(`${file}: no checkRateLimit call found — did the call site move?`);
+      for (const call of calls) {
+        const expr = call.slice('checkRateLimit(req, res, '.length, -1);
+        for (const v of vars) {
+          if (new RegExp(`\\$\\{[^}]*\\b${v}\\b[^}]*\\}`).test(expr) && !/rateScope\(/.test(expr)) {
+            errs.push(`${file}: client-controlled \`${v}\` interpolated into a rate-limit scope: ${expr.trim()}`);
+          }
+        }
+      }
+      if (vars.length && !/rateScope\(/.test(src)) errs.push(`${file}: scope is not built by rateScope()`);
+    }
+    // The vocabulary in each route must be the actions that route branches on, or a real action silently
+    // shares the `other` bucket and the drift is invisible until someone's legitimate traffic is throttled.
+    const drift = [
+      ['figma-auth.js', /rateScope\('figma-auth', action, \[([^\]]*)\]/],
+      ['project.js', /rateScope\(`project:\$\{method\}`, action, \[([^\]]*)\]/]
+    ];
+    for (const [file, re] of drift) {
+      const src = readApi(file);
+      const m = re.exec(src);
+      if (!m) { errs.push(`${file}: could not find the rateScope vocabulary`); continue; }
+      const listed = [...m[1].matchAll(/'([a-z-]+)'/g)].map(x => x[1]);
+      // `typeof action === 'string'` is not a route branch; the JS type keywords must not join the vocabulary.
+      const branched = [...src.matchAll(/(?<![\w.])action === '([a-z-]+)'/g)]
+        .map(x => x[1])
+        .filter(a => !['string', 'number', 'boolean', 'object', 'undefined'].includes(a));
+      const missing = branched.filter(a => !listed.includes(a));
+      if (missing.length) errs.push(`${file}: branches on ${missing.join(', ')} but the scope vocabulary omits them`);
+      const extra = listed.filter(a => !branched.includes(a));
+      if (extra.length) errs.push(`${file}: scope vocabulary lists ${extra.join(', ')} which the route never handles`);
+    }
+    record('api/rate-limit', 'rate-limit scopes are built from a fixed vocabulary, never from request text', errs);
+  }
+
+  /* ---------------- 2. a limit that cannot be counted is not a limit ---------------- */
+  {
+    const errs = [];
+    // First: a deployment with NO durable store configured. That is a chosen mode (local dev, a memory-backed
+    // preview) and `/api/handoff` already reports `durable: false` for it. If `failClosed` treated it as an
+    // outage, every write would 503 and a development deployment would not work at all — which is precisely what
+    // the first version of this change did to six live suites.
+    const open = await checkRateLimit(fakeReq({ ip: '203.0.113.9' }), fakeRes(), 'handoff:POST', { limit: 1000, windowSec: 60 });
+    if (!open.allowed) errs.push('the plain path still allows a request under a generous limit');
+    const devWrite = await checkRateLimit(fakeReq({ ip: '203.0.113.9' }), fakeRes(), 'handoff:POST', { limit: 1000, windowSec: 60, failClosed: true });
+    if (!devWrite.allowed) errs.push('failClosed must not refuse a memory-backed deployment: that is a mode, not an outage');
+    if (devWrite.storeError) errs.push('a working in-memory counter is not a store error');
+
+    // Second: a durable store that was configured and then stopped answering. Now the limit really is fictitious
+    // — a per-instance counter in a scale-to-zero runtime resets on every cold start — so writes refuse.
+    const envKeys = ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'DEVREADY_STORE', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN'];
+    const saved = Object.fromEntries(envKeys.map(k => [k, process.env[k]]));
+    process.env.DEVREADY_STORE = 'supabase';
+    process.env.SUPABASE_URL = 'https://unit-test.supabase.co';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-role-value';
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = () => Promise.reject(new Error('store unreachable'));
+    let outage;
+    let openDuringOutage;
+    try {
+      outage = await checkRateLimit(fakeReq({ ip: '203.0.113.10' }), fakeRes(), 'handoff:POST', { limit: 1000, windowSec: 60, failClosed: true });
+      openDuringOutage = await checkRateLimit(fakeReq({ ip: '203.0.113.11' }), fakeRes(), 'handoff:GET', { limit: 1000, windowSec: 60 });
+    } finally {
+      globalThis.fetch = realFetch;
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+    if (!outage || outage.allowed) errs.push('a configured store that fails must block a failClosed write');
+    if (outage && !outage.storeError) errs.push('the route needs to tell a store failure apart from a genuine 429');
+    if (outage && outage.retryAfterSec !== 5) errs.push('a store failure still has to name a retry window');
+    if (openDuringOutage && !openDuringOutage.allowed) errs.push('a read must keep being served through a store outage (fail-open is deliberate)');
+
+    // Every route that writes something durable has to have opted in, or the flag is decoration.
+    for (const file of ['handoff.js', 'project.js', 'sync.js', 'mcp.js']) {
+      if (!/failClosed:\s*(true|req\.method|action|method)/.test(readApi(file))) {
+        errs.push(`${file}: no fail-closed write path`);
+      }
+    }
+    record('api/rate-limit', 'write routes fail closed when the durable counter is unreachable', errs);
+  }
+
+  /* ---------------- 3. origin trust: pattern hosts may read, never write ---------------- */
+  {
+    const errs = [];
+    const prod = fakeReq({ host: 'devready-studio.vercel.app' });
+    const exact = 'https://devready-studio.vercel.app';
+    // Both of these patterns match hosts any third party can create — a Vercel project named
+    // `devready-studio-anything`, or an e2b sandbox of their own.
+    const attackerPreview = 'https://devready-studio-attacker.vercel.app';
+    const attackerSandbox = 'https://8000-deadbeef.e2b.app';
+    const dev = 'http://localhost:5173';
+
+    if (!isTrustedOrigin(attackerPreview, prod)) errs.push('pattern hosts still work for reads (deliberate: previews must load)');
+    if (isTrustedOrigin(attackerPreview, prod, { patternHosts: false })) errs.push('a registrable Vercel pattern must not authorise a write');
+    if (isTrustedOrigin(attackerSandbox, prod, { patternHosts: false })) errs.push('a registrable e2b host must not authorise a write');
+    if (isTrustedOrigin(dev, prod, { patternHosts: false })) errs.push('localhost must not authorise a write against production');
+    if (!isTrustedOrigin(exact, prod, { patternHosts: false })) errs.push('the production host must authorise a write');
+    if (!isTrustedOrigin('https://devready-studio-git-main-syal.vercel.app', { headers: { host: 'devready-studio-git-main-syal.vercel.app' } }, { patternHosts: false })) {
+      errs.push('a preview deployment calling its own API is same-origin and must still work');
+    }
+    process.env.DEVREADY_ALLOWED_ORIGINS = 'https://studio.example.com';
+    if (!isTrustedOrigin('https://studio.example.com', prod, { patternHosts: false })) errs.push('the env allowlist is the documented escape hatch for writes');
+    delete process.env.DEVREADY_ALLOWED_ORIGINS;
+    if (isTrustedOrigin('https://evil.example', prod, { patternHosts: false })) errs.push('an unrelated host is trusted for neither read nor write');
+    if (isTrustedOrigin('http://devready-studio.vercel.app.evil.example', prod, { patternHosts: false })) errs.push('a suffix trick must not match the production host');
+    if (isTrustedOrigin('javascript:alert(1)', prod)) errs.push('a non-URL origin is refused, not parsed loosely');
+
+    // The guard is what a route actually calls, so check the wiring rather than only the helper.
+    const write = checkBotGuard(fakeReq({ origin: attackerPreview, method: 'POST' }), { requireTrustedOrigin: true, requireJsonOnWrite: true });
+    if (write.ok || write.reason !== 'untrusted_origin') errs.push(`cross-site POST from a pattern host is blocked at the guard: ${JSON.stringify(write)}`);
+    const own = checkBotGuard({ ...fakeReq({ origin: exact, method: 'POST' }) }, { requireTrustedOrigin: true, requireJsonOnWrite: true });
+    if (!own.ok) errs.push('the production origin must pass the write guard');
+    const sameHost = checkBotGuard(fakeReq({ origin: 'https://devready-studio-abc.vercel.app', host: 'devready-studio-abc.vercel.app', method: 'POST' }), { requireTrustedOrigin: true });
+    if (!sameHost.ok) errs.push('a preview deployment posting to its own API must pass the write guard');
+    const noOrigin = checkBotGuard(fakeReq({ method: 'POST' }), { requireTrustedOrigin: true });
+    if (!noOrigin.ok) errs.push('a server-to-server call with no Origin header must not be treated as a browser CSRF attempt');
+    record('api/origins', 'registrable wildcard hosts can read but cannot authorise a write', errs);
+  }
+
+  /* ---------------- 4. schema privileges on a clean database ---------------- */
+  {
+    const errs = [];
+    const sql = fs.readFileSync(path.join(__dirname, '..', 'web', 'supabase', 'schema.sql'), 'utf8');
+    const low = sql.toLowerCase();
+    const privileges = [...low.matchAll(/(revoke|grant) execute on function public\.(\w+)\(([^)]*)\)/g)];
+    if (privileges.length < 3) errs.push(`expected the three function grants to still be here, found ${privileges.length}`);
+    for (const m of privileges) {
+      const created = low.indexOf(`create or replace function public.${m[2]}(`);
+      if (created === -1) errs.push(`${m[2]} is granted but never created`);
+      else if (created > m.index) errs.push(`${m[1]} on ${m[2]} runs at line ${sql.slice(0, m.index).split('\n').length}, before the create at line ${sql.slice(0, created).split('\n').length} — Postgres errors on a missing function and aborts a fresh install`);
+    }
+    if (!/alter table public.devready_kv enable row level security/i.test(sql)) errs.push('RLS must be enabled explicitly');
+    if (!/revoke all on public\.devready_kv from anon, authenticated/i.test(sql)) errs.push('the anon role must not be able to read every handoff row');
+    record('api/schema', 'function privileges are granted after the functions exist', errs);
+  }
+
+  /* ---------------- 5. the stored viewer key ---------------- */
+  {
+    const errs = [];
+    const ip = '198.51.100.23';
+    const req = fakeReq({ ip });
+    const a = getClientIpHash(req);
+    const b = getClientIpHash(req);
+    if (a !== b) errs.push('the viewer key must be stable, or the same reader counts as two');
+    if (a === ip || a.length > 16) errs.push(`the stored value is a short digest, not the address (${a})`);
+    if (!/^[0-9a-f]{16}$/.test(a)) errs.push('the key has to stay key-safe for a KV path');
+    // Unsalted SHA-256 of an IPv4 address is 4.3 billion candidates — reversible by enumeration on a laptop.
+    const unsalted = crypto.createHash('sha256').update(`devready-ip:${ip}`).digest('hex').slice(0, 16);
+    if (a !== unsalted) errs.push('the documented default (no secret configured) is the plain digest — a salt changes the format');
+    process.env.DEVREADY_IP_SALT = 'unit-test-secret';
+    const salted = getClientIpHash(req);
+    const expect = crypto.createHmac('sha256', 'unit-test-secret').update(ip).digest('hex').slice(0, 16);
+    if (salted !== expect) errs.push('with a salt configured the key must be an HMAC of the address, not a digest');
+    if (salted === unsalted) errs.push('the salted key must differ from the enumerable one');
+    delete process.env.DEVREADY_IP_SALT;
+    // An attacker who can pick their own x-forwarded-for can pick their own viewer key, so the platform
+    // header has to win over the client one.
+    // A caller controls their own XFF list; the platform header is the one they cannot. If the order ever
+    // flips, every viewer key in the audit log becomes attacker-chosen.
+    const dig = v => crypto.createHash('sha256').update(`devready-ip:${v}`).digest('hex').slice(0, 16);
+    const both = getClientIpHash({ headers: { 'x-vercel-forwarded-for': '1.2.3.4', 'x-forwarded-for': '9.9.9.9' } });
+    if (both !== dig('1.2.3.4')) errs.push('the platform header must win over the client-supplied chain');
+    const onlyXff = getClientIpHash({ headers: { 'x-forwarded-for': '9.9.9.9, 8.8.8.8' } });
+    if (onlyXff !== dig('8.8.8.8')) errs.push('the right-most XFF entry (nearest proxy) is the one to trust, not the left-most');
+    if (getClientIpHash({ headers: {} }) !== dig('unknown')) errs.push('a request with no IP header still needs a stable bucket');
+    record('api/privacy', 'the stored viewer key is a stable short digest and prefers the platform IP header', errs);
+  }
+
+  /* ---------------- 6. what the privacy page claims ---------------- */
+  {
+    const errs = [];
+    const md = fs.readFileSync(path.join(__dirname, '..', 'PRIVACY.md'), 'utf8');
+    const claims = md.toLowerCase();
+    // The deployment stores a per-link viewer digest and an access audit, and MCP keeps shared design
+    // context. If the page says otherwise, the fix is the page, not the reader's expectations.
+    if (/zero-knowledge/i.test(md)) errs.push('the page still claims zero-knowledge while the server stores plaintext metadata and prompt text');
+    if (!/ip address/i.test(claims) || !/(hash|hmac|digest)/i.test(md)) {
+      errs.push('the page has to say what is derived from an IP address, because something is');
+    }
+    if (!/devready_ip_salt/i.test(md) && !/devready_ip_salt/i.test(fs.readFileSync(path.join(__dirname, '..', 'README.md'), 'utf8'))) {
+      errs.push('DEVREADY_IP_SALT must be documented wherever the deployment steps are');
+    }
+    record('api/privacy', 'PRIVACY.md describes what the API actually stores', errs);
+  }
+
+  /* ---------------- 7. /api/sync — the room id is the only credential a room has ---------------- */
+  {
+    const errs = [];
+    // There are no accounts, so a sync room is protected by exactly one thing: nobody can name it unless they
+    // were told it. That held for `share-<code>` rooms and did not hold for `scr-<screenId>` rooms, which were
+    // derived from a name the user typed — the same string that ships in exported code, READMEs and ZIPs.
+    // Driving the handler is cheap here because the key→JSON store falls back to a per-instance map inside this
+    // very process, and sync.js and this file import the same module instance.
+    const logged = process.env.DEVREADY_SILENT_LOGS;
+    process.env.DEVREADY_SILENT_LOGS = '1';
+    try {
+      const { default: handler } = await import(path.join(API_DIR, 'sync.js'));
+      const call = async ({ method = 'POST', room, body }) => {
+        const res = {
+          code: 0, payload: null, headers: {},
+          status(c) { this.code = c; return this; },
+          json(p) { this.payload = p; return this; },
+          end() { return this; },
+          setHeader(k, v) { this.headers[k] = v; }
+        };
+        await handler(
+          {
+            method,
+            query: { room },
+            body,
+            headers: {
+              origin: 'https://devready-studio.vercel.app',
+              host: 'devready-studio.vercel.app',
+              'content-type': 'application/json',
+              'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+              'x-vercel-forwarded-for': '198.51.100.77'
+            }
+          },
+          res
+        );
+        return res;
+      };
+
+      // (a) A brand-new room whose id is a typed word cannot be created by writing to it.
+      const weak = await call({ room: 'scr-design-1', body: { action: 'comment', author: 'Morgan', text: 'looks good' } });
+      if (weak.code !== 400) errs.push(`a guessable new room must be refused, got ${weak.code}`);
+      if (weak.payload && weak.payload.reason !== 'weak_room_id') errs.push('the refusal has to name why, or the client cannot recover');
+
+      // (b) Refusing must not half-create it: reading that room still shows an empty thread, not an error.
+      const afterWeak = await call({ method: 'GET', room: 'scr-design-1' });
+      if (afterWeak.code !== 200) errs.push('a rejected room stays readable as the empty state it was');
+      if (afterWeak.payload && Array.isArray(afterWeak.payload.comments) && afterWeak.payload.comments.length !== 0) {
+        errs.push('a refused write must leave no comment behind');
+      }
+
+      // (c) A room with a real capability tail is created, written, and read back.
+      const capable = `scr-login_flow-${'1a2b3c4d5e6f7a8b'}`;
+      const wrote = await call({ room: capable, body: { action: 'comment', author: 'Morgan', text: 'ship it' } });
+      if (wrote.code !== 200) errs.push(`an unguessable new room must be writable, got ${wrote.code}`);
+      if (!wrote.payload || !Array.isArray(wrote.payload.comments) || wrote.payload.comments.length !== 1) {
+        errs.push('the comment has to come back in the same response that created it');
+      }
+      const read = await call({ method: 'GET', room: capable });
+      if (!read.payload || !read.payload.comments.some((c) => c.text === 'ship it')) errs.push('the write must be visible to a later read');
+
+      // (d) Rooms that already existed before this rule keep working. Their records are in the store and there is
+      // no way to hand their owner a new id, so the rule is on the create path only — this is the assertion that
+      // keeps the fix from being a silent data-loss event for people with a short room already open.
+      await rt.kvSetJson('devready:sync:scr-legacy', {
+        room: 'scr-legacy', status: null, updatedAt: null, updatedBy: null,
+        comments: [{ id: 'cmt-old', author: 'Priya', text: 'earlier thread', resolved: false, createdAt: new Date().toISOString() }]
+      }, 60, '/api/sync');
+      const legacy = await call({ room: 'scr-legacy', body: { action: 'comment', author: 'Morgan', text: 'still here' } });
+      if (legacy.code !== 200) errs.push(`an existing short room must keep accepting writes, got ${legacy.code}`);
+      if (legacy.payload && legacy.payload.comments.length !== 2) errs.push('the legacy thread has to survive, not be replaced');
+
+      // (e) A write to a room is a write other people see, so it does not get to run on an unfunded counter.
+      const src = readApi('sync.js');
+      if (!/action: 'comment'/.test(src) && !/action === 'comment'/.test(src)) errs.push('the comment path is the thing being protected');
+      if (!/failClosed: true/.test(src)) errs.push('the visitor write limit must fail closed on a store outage');
+      // The per-room limit is checked in the shape rather than by 21 requests, because the visitor burst limit
+      // (15 per 10s) is what a test would trip first — the room guard exists for the case the burst does not:
+      // one client touching many rooms, which needs a counter keyed per room.
+      if (!/sync:room:/.test(src)) errs.push('writes need a per-room counter as well as a per-visitor one');
+      if (!/createHash\('sha256'\)/.test(src)) errs.push('the room counter must be keyed on a digest, not the room id — S-01 all over again');
+      if (!/if \(req\.method === 'POST'\)\s*\{\s*const roomRl/.test(src)) errs.push('GETs must not mint room counters: reading is free, flooding is not');
+      // An author name in a room with no accounts is a label, never an identity, and the route must say so rather
+      // than let the UI present it as verified.
+      if (!/cleanText\(body\.author, 48\)/.test(src)) errs.push('the author field is still free text: expected, and PRIVACY.md has to own that');
+    } catch (err) {
+      errs.push(`the sync handler could not be driven: ${err instanceof Error ? err.message : err}`);
+    } finally {
+      if (logged === undefined) delete process.env.DEVREADY_SILENT_LOGS;
+      else process.env.DEVREADY_SILENT_LOGS = logged;
+    }
+    record('api/sync', 'a sync room cannot be created under a guessable name, and existing rooms keep working', errs);
+  }
+
+  /* ---------------- 8. the client side of that contract ---------------- */
+  {
+    const errs = [];
+    const src = fs.readFileSync(path.join(__dirname, '..', 'web', 'src', 'lib', 'teamSync.ts'), 'utf8');
+    // makeSyncRoomId used to be `scr-${screenId}`, so every user on earth with a screen called "design 1" landed in
+    // the same addressable room. The salt has to be generated once and persisted, or a reload changes the thread.
+    // Read *and* written: a salt that is only ever looked up is regenerated every reload, which splits a thread
+    // across two rooms and quietly strands the comments in the first one.
+    if (!/devready-sync-room-salt-v1/.test(src)) errs.push('the room salt key has to be a stable constant');
+    if (!/localStorage\.setItem\(ROOM_SALT_KEY/.test(src)) errs.push('the room salt must be persisted, or a page reload loses the thread');
+    if (!/crypto\.getRandomValues/.test(src)) errs.push('the room tail has to come from a CSPRNG');
+    if (!/scr-\$\{clean \|\| 'screen'\}-\$\{roomSalt\(screenId\)\}/.test(src)) errs.push('the room id must end in the salt');
+    record('api/sync', 'makeSyncRoomId appends a persisted random tail to local-screen rooms', errs);
+  }
+
+  /* ---------------- 9. a delete has to be confirmed by whatever holds the data ---------------- */
+  {
+    const errs = [];
+    const envKeys = ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'DEVREADY_STORE', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'DEVREADY_SILENT_LOGS'];
+    const saved = Object.fromEntries(envKeys.map(k => [k, process.env[k]]));
+    process.env.DEVREADY_SILENT_LOGS = '1';
+    const resOf = () => ({
+      code: 0, payload: null, headers: {},
+      status(c) { this.code = c; return this; },
+      json(p) { this.payload = p; return this; },
+      end() { return this; },
+      setHeader(k, v) { this.headers[k] = v; }
+    });
+    const delReq = (query) => ({
+      method: 'DELETE',
+      query,
+      headers: {
+        origin: 'https://devready-studio.vercel.app',
+        host: 'devready-studio.vercel.app',
+        'content-type': 'application/json',
+        'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'x-vercel-forwarded-for': '198.51.100.91'
+      }
+    });
+
+    try {
+      const token = 'unit-revoke-token-1';
+      const h = rt.hashSecret(token);
+      const soon = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+      const records = {
+        'devready:unitrevok1': {
+          id: 'unitrevok1', name: 'unit', expiresAt: soon, viewCount: 0,
+          permissions: { access: 'comment', maxViews: null }, revokeHash: h, bundle: { screens: [] }
+        },
+        'devready:mcp:unitendpoint1': {
+          id: 'unitendpoint1', name: 'unit mcp', expiresAt: soon, createdAt: soon, revokeHash: h, endpoints: {}
+        },
+        // `kvGetWithRev` unwraps an envelope — `{ rev, value }` — and hands back `value` only when `rev > 0`, so a
+        // flat record here reads as "no such workspace" and the route answers 200 alreadyGone. Seeding it wrong
+        // would test nothing, which is the failure mode worth writing down.
+        'devready:project:unitproj1': {
+          rev: 1,
+          value: { id: 'unitproj1', name: 'unit project', tokenHash: h, updatedAt: soon }
+        }
+      };
+
+      // A store that answers reads and refuses DELETEs. The first draft of this stub answered every request with
+      // `[]`, which made the handlers say "already gone" — a success — and the test passed while proving nothing.
+      // Reads have to succeed here, because the whole point is the partial failure: the record is demonstrably
+      // there, and the removal is demonstrably not confirmed.
+      process.env.DEVREADY_STORE = 'supabase';
+      process.env.SUPABASE_URL = 'https://unit-test.supabase.co';
+      process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-role-value';
+      const wire = new Map(Object.entries(records).map(([k, v]) => [k, JSON.stringify(v)]));
+      const okRows = (rows) => ({ ok: true, status: 200, json: async () => rows, text: async () => JSON.stringify(rows) });
+      const realFetch = globalThis.fetch;
+      globalThis.fetch = (url, init) => {
+        const method = (init && init.method) || 'GET';
+        if (method === 'DELETE') return Promise.reject(new Error('delete refused'));
+        const u = String(url);
+        if (u.includes('/rpc/')) return Promise.resolve(okRows([{ count: 1 }]));
+        const hit = u.match(/key=eq\.([^&]+)/);
+        if (hit) {
+          const key = decodeURIComponent(hit[1]);
+          const value = wire.get(key);
+          return Promise.resolve(okRows(value ? [{ value, expires_at: soon }] : []));
+        }
+        return Promise.resolve(okRows([]));
+      };
+
+      let del;
+      const outcomes = {};
+      try {
+        // Seed the local map too: in production a warm instance often holds the key it is about to revoke, and
+        // that is exactly what `deletedFromRemote || deletedFromMem` mistook for success.
+        for (const [key, record] of Object.entries(records)) {
+          await rt.kvSetJson(key, record, 600, '/api/unit');
+        }
+        del = await rt.kvDelete('devready:unitrevok1', '/api/handoff');
+
+        for (const [name, file, query] of [
+          ['handoff', 'handoff.js', { id: 'unitrevok1', token }],
+          ['mcp', 'mcp.js', { id: 'unitendpoint1', token }],
+          ['project', 'project.js', { id: 'unitproj1', token }]
+        ]) {
+          const mod = (await import(path.join(API_DIR, file))).default;
+          const r = resOf();
+          await mod(delReq(query), r);
+          outcomes[name] = { code: r.code, payload: r.payload };
+        }
+      } finally {
+        globalThis.fetch = realFetch;
+      }
+
+      if (!del || del.deleted) errs.push('a refused store delete with the key cached locally must not report deleted');
+      if (del && del.backend !== 'supabase') errs.push('the result has to name the backend that owns the key');
+      if (del && del.reason !== 'delete_not_confirmed') errs.push('the caller needs a reason it can branch on');
+
+      for (const [name, out] of Object.entries(outcomes)) {
+        if (out.code === 200 && out.payload && (out.payload.revoked === true || out.payload.deleted === true)) {
+          errs.push(`${name} claimed success while the store refused the delete`);
+        }
+        if (out.code !== 502) {
+          errs.push(`${name}: expected 502 under a refused delete, got ${out.code} ${JSON.stringify(out.payload)}`.slice(0, 220));
+        }
+        if (out.code === 502 && (!out.payload || out.payload.retry !== true)) {
+          errs.push(`${name}: the refusal has to offer a retry, or the panel cannot tell the user what to do`);
+        }
+        if (out.code === 502 && out.payload && !/still (active|reachable|live)/i.test(out.payload.error || '')) {
+          errs.push(`${name}: the message must say the thing is still live, not just that it failed`);
+        }
+      }
+    } catch (err) {
+      errs.push(`the delete contract could not be exercised: ${err instanceof Error ? err.message : err}`);
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+    record('api/delete', 'a refused store delete is a 502 with a retry, never a claim that the link is gone', errs);
+  }
+
+  /* ---------------- 10. keepalive is not a public endpoint when nobody configured it ---------------- */
+  {
+    const errs = [];
+    const savedEnv = { CRON: process.env.CRON_SECRET, VERCEL_ENV: process.env.VERCEL_ENV, SILENT: process.env.DEVREADY_SILENT_LOGS };
+    process.env.DEVREADY_SILENT_LOGS = '1';
+    try {
+      const { default: keepalive } = await import(path.join(API_DIR, 'keepalive.js'));
+      const resOf = () => ({
+        code: 0, payload: null, headers: {},
+        status(c) { this.code = c; return this; },
+        json(p) { this.payload = p; return this; },
+        end() { return this; },
+        setHeader(k, v) { this.headers[k] = v; }
+      });
+      delete process.env.CRON_SECRET;
+      process.env.VERCEL_ENV = 'production';
+      const r = resOf();
+      await keepalive({ method: 'GET', query: {}, headers: { host: 'devready-studio.vercel.app' } }, r);
+      if (r.code !== 503) errs.push(`production without CRON_SECRET must refuse the sweep, got ${r.code}`);
+      if (r.payload && r.payload.reason !== 'cron_secret_unset') errs.push('the message has to name the missing variable');
+
+      // With a secret configured, a wrong token is still a 401 and the right one passes the guard.
+      process.env.CRON_SECRET = 'unit-cron-secret';
+      const bad = resOf();
+      await keepalive({ method: 'GET', query: {}, headers: { host: 'devready-studio.vercel.app', authorization: 'Bearer nope' } }, bad);
+      if (bad.code !== 401) errs.push(`a wrong cron secret must be refused, got ${bad.code}`);
+
+      // And localhost remains a read convenience only: the write guard must still refuse it on production too.
+      const localWrite = checkBotGuard(
+        { method: 'POST', headers: { origin: 'http://localhost:54321', host: 'devready-studio.vercel.app', 'content-type': 'application/json' } },
+        { requireTrustedOrigin: true, requireJsonOnWrite: true }
+      );
+      if (localWrite.ok) errs.push('localhost may read, but it cannot authorise a write');
+    } catch (err) {
+      errs.push(`keepalive could not be exercised: ${err instanceof Error ? err.message : err}`);
+    } finally {
+      for (const [k, v] of Object.entries({ CRON_SECRET: savedEnv.CRON, VERCEL_ENV: savedEnv.VERCEL_ENV, DEVREADY_SILENT_LOGS: savedEnv.SILENT })) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+    record('api/keepalive', 'an unconfigured cron route refuses on production, and localhost still cannot write', errs);
+  }
+
+};

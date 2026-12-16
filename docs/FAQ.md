@@ -2,17 +2,13 @@
 
 Short answers to the questions people actually ask after opening this repo.
 
-### Is this Figma Dev Mode?
+### Is DevReady affiliated with Figma, Inc.?
 
-No. It is a **plugin that gives you a Dev Mode-style Inspect panel** plus code
-generation, and it runs in Design mode, Dev Mode and Figma for VS Code. Figma's own
-Dev Mode is a paid seat; DevReady is free for **non-commercial** use and source-available
-(PolyForm Noncommercial 1.0.0) — not OSI open source. See [LICENSING.md](LICENSING.md).
-
-What plugins genuinely cannot do, and Dev Mode can: hover-to-measure on the canvas,
-version history comparison, notifications when a design changes, and VS Code's
-built-in integration. DevReady uses native measurements and native annotations where
-Figma allows, and its own fallbacks where it doesn't.
+No. DevReady is an independent design-to-code inspection and handoff workspace
+(available as the **DevReady Studio** web/desktop PWA and the **DevReady Inspect**
+local development plugin). It is not affiliated with, endorsed by, or sponsored by
+Figma, Inc. It is source-available under PolyForm Noncommercial 1.0.0 — see
+[LICENSING.md](LICENSING.md).
 
 ### Can I use DevReady at work or on a commercial project?
 
@@ -88,6 +84,26 @@ Two known causes, both visible in the UI:
 
 For layout differences, use **Code → Preview → Overlay → Difference**: identical
 pixels go black, so anything bright is a mismatch.
+
+### The design's font doesn't show up in the web studio (or in its code)
+
+Three things have to line up, and the studio checks all three against Google Fonts'
+own catalog before it asks for anything:
+
+1. **The name.** Figma reports the face the designer's machine had, and those strings
+   are not hosted families: `Manrope SemiBold` is a static instance of `Manrope`, and
+   `InterTight-Regular` is a PostScript name for `Inter Tight`. Each is resolved to the
+   family Google actually serves, and the name the design used stays in the CSS stack so a
+   locally installed copy still matches.
+2. **The weight.** A family publishes a set of weights (Manrope ships 200–800). The css2
+   endpoint does not error on a weight it lacks — it answers without that face, and the
+   text renders at the nearest one that loaded, which reads as "the font didn't load".
+   The studio snaps to a published weight and says so in the inspector (`· loads 800`).
+3. **The host.** Anything Google Fonts does not carry (a licensed family) cannot be
+   fetched by anybody. The artboard then shows a **not on Google Fonts** chip, and the
+   generated code, `HANDOFF.md` and the AI prompt name the family and tell the developer
+   to self-host it. Uploading `.woff2` files remains the Figma plugin's path
+   (**Code → Fonts → Add font files**).
 
 ### Where do variables/light-dark mode end up in the code?
 

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The Web Studio's own sitemap. Only `/` is listed, on purpose:
+  · /inspect is the same single-page shell with a different title — a second entry would be duplicate content.
+  · /s/<id> and any ?s= / ?p= link is a capability URL. Indexing one would put a live (if expiring) share
+    link into a public search result, which is a leak, not a ranking opportunity. /robots.txt already
+    disallows those paths; keeping them out of the sitemap is the same rule stated where a crawler looks first.
+  The marketing/docs pages live in docs/ (their own sitemap) until they move next to the app — see
+  docs/PRODUCT.md §5. If the domain changes, this file and <link rel="canonical"> in index.html change with it.
+-->
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>https://devready-studio.vercel.app/</loc>
+    <lastmod>2026-12-02</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>1.0</priority>
+  </url>
+</urlset>
