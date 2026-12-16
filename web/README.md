@@ -287,7 +287,35 @@ Open `http://localhost:5173`. Both the Web Studio and local `/api/handoff` encry
    can only find hosts that were typed in, so it cannot prove a policy entry is unused; `tests/api-security.js`
    pins both directives instead.
 
-## Companion Figma Bridge Plugin
+## CORS Modes, `Origin: null`, and the Figma Login
+
+`applyCommonHeaders` in `web/api/_lib/runtime.js` has three CORS modes, and two of them look like mistakes until you
+know what is calling.
+
+| Mode | Sends | Used by | Why |
+| --- | --- | --- | --- |
+| `strict` (default) | the request's `Origin` only if `isTrustedOrigin` accepts it | every route that a browser page calls | no wildcard, no echo of anything unlisted |
+| `plugin` | trusted origins **plus the literal `null`** | `/api/handoff` | the bridge plugin's `ui.html` runs inside Figma's sandboxed iframe, whose `Origin` header *is* the string `null` |
+| `public` | `*` | the MCP endpoint | MCP clients are local processes; their origin is arbitrary or absent |
+
+**`null` is a read-only convenience, not a trust signal.** Any sandboxed iframe on any site sends `Origin: null`, so
+echoing it cannot mean "this is Figma" — the isolation that makes it unguessable also makes it unidentifiable. What
+contains it is the write gate: `isTrustedOrigin('null')` is `false`, so a `null`-origin `POST`/`DELETE` is refused,
+and **no route in `web/api` sets `Access-Control-Allow-Credentials`**, so a echoed `null` (or `*`) can never ride a
+user's cookies. Removing the `null` echo would break the plugin's share upload; the invariant that matters is that
+it buys read access and nothing else, and `tests/api-security.js` pins both halves of that sentence.
+
+**The Figma login uses PKCE (S256).** `/api/figma-auth?action=login` mints a 64-character verifier, sends
+`code_challenge` = `BASE64URL(SHA256(verifier))` with `code_challenge_method=S256`, and keeps the verifier in an
+`HttpOnly` cookie scoped to `/api/figma-auth` — never in a URL, never in a log. The callback posts it as
+`code_verifier` and clears both cookies, so a spent verifier cannot be replayed. Figma's own codes expire after
+**30 seconds**, which is why the exchange happens inline in the callback rather than being queued. PKCE is
+"optional but highly recommended" in Figma's spec, so a login that started before this deploy — no verifier cookie —
+still completes, and that fallback is logged as `oauth_exchange_pkce_absent` rather than passed off as silence. The
+gap it closes: the state value travels in the redirect URL, so anyone who could read a leaked redirect or a log line
+could previously redeem the code themselves.
+
+
 
 Without touching `devready-plugin/`:
 1. In Figma Desktop: **Plugins → Development → Import plugin from manifest…**

@@ -40,6 +40,28 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   `git show 9cc95c5:.github/workflows/codeql.yml > .github/workflows/codeql.yml`.
 
 ### Fixed
+- **The Figma login now uses PKCE (S256).** `code_challenge` goes on the authorize URL and `code_verifier` comes
+  back on the token exchange, with the verifier held in an `HttpOnly` cookie scoped to `/api/figma-auth` and cleared
+  when the callback completes. Before this, the only proof that the redeeming party had *started* the flow was the
+  `state` value — which travels in the redirect URL, so a leaked redirect target, a referer, or any log that records
+  a query string handed over a usable authorization code. Figma documents PKCE as optional-but-recommended and
+  supports S256 only, and codes expire 30 seconds after issue (so the exchange stays inline). A login that began
+  before this deploy has no verifier cookie and still completes — the degradation is logged as
+  `oauth_exchange_pkce_absent` rather than swallowed.
+  Landing it broke `web/tests/regression.mjs` in a way worth writing down: two assertions called
+  `.includes('HttpOnly')` on `headers['set-cookie']`, which was a *string* while the handler set one cookie and
+  became an *array* of two — and `Array.prototype.includes` asks whether an element equals that value, so both
+  assertions went false without anything about the security posture changing. They now join first, and the suite
+  also asserts the verifier cookie exists, that the redirect carries `code_challenge`+`S256`, and that no verifier
+  appears in a URL.
+- **Two things that looked like CORS bugs were written down as deliberate, and pinned.** `applyCommonHeaders` echoes
+  the literal `Origin: null` on the plugin route because Figma's sandboxed `ui.html` iframe *is* a null origin; and
+  the MCP endpoint answers `Access-Control-Allow-Origin: *` because MCP clients are local processes with arbitrary
+  origins. Neither is a trust decision: `isTrustedOrigin('null')` is `false`, so a null origin cannot authorise a
+  write, and no route in `web/api` sets `Access-Control-Allow-Credentials`, so no echo can ride a session cookie. The
+  audit listed both as findings; the fix is the invariant plus the documentation, not removing the echo — doing that
+  would break the plugin's share upload, which no test here can observe. New in `web/README.md`: a table of the three
+  CORS modes and what each one actually protects.
 - **Two documentation files were holding the same text twice — one by accident, one by accretion.** A patch to
   `web/README.md` was written as `s.replace(anchor, s)` instead of `s.replace(anchor, block + anchor)`, which pasted
   the entire file over one anchor: 283 lines became 583, with 18 headings where there were 9. It passed the suite and
