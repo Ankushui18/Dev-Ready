@@ -23,18 +23,15 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   where someone ran `npm ci` after a reset — 13 mount-level checks were silently not running while the job stayed
   green. The audit flagged the `--no-save` habit (X-14); the sharper problem is a gate step whose skip is a pass.
 
-#### P-03's other half, kept honest
-
-The audit also asked for CodeQL. A workflow was written and pinned by SHA like the rest of CI, and every push on
-this branch produced a run with **zero jobs** — GitHub created no check-suite and left no annotation, and this
-repository's Actions logs are not retrievable from here. The file parses under a strict YAML loader with no
-duplicate keys and is structurally the same as the CI workflow that passes, so the failure is not in the YAML; the
-code-scanning endpoints for this repo return 403/404 and `has_security_and_analysis` is null, which points at Code
-scanning being switched off in Settings → Code security and analysis. Rather than leave a job that can only ever be
-red — the same "a skipped gate is a passing gate" mistake this round is fixing elsewhere — it is taken out of this
-PR. The reviewed file is not lost: `git show <sha>:.github/workflows/codeql.yml` (last commit that carried it) and
-it can be restored once CodeQL is enabled on the repository. Lint is what shipped; the taint analysis is an
-account setting away, not a code change.
+- **CodeQL was written, reviewed and then withdrawn — P-03's other half, recorded so it does not look done.** The
+  audit asked for static analysis alongside lint; a workflow was added, pinned by SHA like the rest of CI, and every
+  push on this branch produced a run with **zero jobs**: no check-suite, no annotation, no retrievable log. The file
+  parses under a strict YAML loader with no duplicate keys and mirrors the CI workflow that passes, so the failure is
+  not in the YAML — this repository's code-scanning endpoints answer 403/404 and `has_security_and_analysis` is null,
+  which points at Code scanning being switched off in *Settings → Code security and analysis*, something no branch
+  can change. It is withdrawn rather than left as a job that can only ever be red, because a gate that always fails
+  is the same mistake as a gate that skips and passes. The reviewed file is one command away once CodeQL is enabled:
+  `git show 9cc95c5:.github/workflows/codeql.yml > .github/workflows/codeql.yml`.
 
 ### Fixed
 - **A failed delete could be reported as a successful revoke.** `kvDelete` returned
