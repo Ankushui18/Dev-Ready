@@ -941,4 +941,80 @@ module.exports = async function apiSecurityTests(record) {
     record('api/oauth', 'the Figma login uses PKCE (S256), degrades safely, and null origins stay read-only', errs);
   }
 
+  /* ---------------- 15. what leaving DEVREADY_ALLOWED_ORIGINS unset actually does ---------------- */
+  {
+    const errs = [];
+    // Corrected prose is not a fix. This paragraph used to claim "nothing is trusted, from anywhere" when the var
+    // is unset, which is wrong in the direction that scares people into configuring a secret they do not need: the
+    // host-matches-the-request check runs *before* the patternHosts gate, so a deployed app posting to its own
+    // origin keeps working. Pinned as behaviour, because the day someone reorders those checks is exactly the day
+    // this sentence becomes true — and that is a deployment-breaking change nobody should learn from a bug report.
+    const envKeys = ['DEVREADY_ALLOWED_ORIGINS', 'DEVREADY_STORE', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY'];
+    const saved = Object.fromEntries(envKeys.map(k => [k, process.env[k]]));
+    for (const k of envKeys) delete process.env[k];
+    try {
+      const { isTrustedOrigin } = await import(path.join(API_DIR, '_lib', 'runtime.js'));
+      const trust = (origin, host) => isTrustedOrigin(origin, { headers: { host } });
+
+      if (!trust('https://devready-studio.vercel.app', 'devready-studio.vercel.app')) {
+        errs.push('with no allowlist, a same-origin write to the production host must still be allowed — the app posts to itself');
+      }
+      if (!trust('http://localhost:5173', 'localhost:5173')) {
+        errs.push('with no allowlist, `npm run dev` must still be able to write, or local development is dead');
+      }
+      if (!trust('https://devready-studio-git-abc-syal.vercel.app', 'devready-studio-git-abc-syal.vercel.app')) {
+        errs.push('with no allowlist, a preview deployment posting to its own host must work');
+      }
+      if (trust('https://evil.example', 'devready-studio.vercel.app')) errs.push('an unrelated origin must not be trusted');
+
+      /*
+       * The read/write split is the part worth pinning, and the first draft of this group got it wrong by calling
+       * the raw predicate for both: `isTrustedOrigin(origin, req)` defaults to `patternHosts: true`, which is the
+       * **CORS echo** posture — a preview host, localhost or an e2b sandbox is allowed to *read*. Every write path
+       * goes through checkBotGuard, which calls it with `{ patternHosts: false }`, and that is what stops the
+       * wildcard from becoming a credential. Asserting one surface for the other's rule would have "found" a hole
+       * that does not exist; asserting nothing would let a reordered check turn it into one that does.
+       */
+      const preview = 'https://devready-studio-git-abc-syal.vercel.app';
+      const writeOk = origin => checkBotGuard(
+        { method: 'POST', headers: { origin, host: 'devready-studio.vercel.app', 'content-type': 'application/json' } },
+        { requireTrustedOrigin: true, requireJsonOnWrite: true }
+      ).ok;
+      if (!trust(preview, 'devready-studio.vercel.app')) {
+        errs.push('a same-pattern preview host is meant to be echoed for reads (CORS), or the preview deployment cannot load its own API');
+      }
+      if (writeOk(preview)) {
+        errs.push('that same preview host must NOT authorise a write against the production deployment — the pattern matches hosts anyone can register');
+      }
+      if (writeOk('null')) errs.push('Origin: null must never authorise a write');
+      if (writeOk('https://evil.example')) errs.push('an unrelated origin must never authorise a write');
+      if (!writeOk('https://devready-studio.vercel.app')) errs.push('the production host must be able to write to itself');
+      // A localhost origin aimed at the production host is refused, and that is the correct answer — with no
+      // allowlist configured the convenience patterns are never consulted at all (see the `patternHosts` gate), so
+      // dev works because `npm run dev` posts to *its own* host, which the equal-host check above already covers.
+      if (writeOk('http://localhost:5173')) {
+        errs.push('a localhost page must not be able to write to the production deployment');
+      }
+
+      // …and the configured list does what the table in web/README.md says it does.
+      process.env.DEVREADY_ALLOWED_ORIGINS = 'https://partner.example';
+      if (!trust('https://partner.example', 'devready-studio.vercel.app')) {
+        errs.push('DEVREADY_ALLOWED_ORIGINS is documented as granting cross-origin writes; it did not take effect');
+      }
+      if (!writeOk('https://partner.example')) {
+        errs.push('the allowlisted origin must be able to POST once listed, which is the whole point of the var');
+      }
+      if (writeOk(preview)) {
+        errs.push('listing one origin must not silently re-open the wildcard patterns to every registrable host');
+      }
+    } catch (err) {
+      errs.push(`this group could not run: ${err instanceof Error ? err.message : err}`);
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k]; else process.env[k] = v;
+      }
+    }
+    record('api/origins', 'an unset allowlist keeps same-origin writes alive and refuses everyone else', errs);
+  }
+
 };
