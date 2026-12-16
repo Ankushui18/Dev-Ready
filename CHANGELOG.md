@@ -62,6 +62,19 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   audit listed both as findings; the fix is the invariant plus the documentation, not removing the echo — doing that
   would break the plugin's share upload, which no test here can observe. New in `web/README.md`: a table of the three
   CORS modes and what each one actually protects.
+- **`web/README.md` told you the wrong thing about `DEVREADY_ALLOWED_ORIGINS`, and it was my sentence, written last
+  round.** It claimed that with the variable unset "nothing is trusted, from anywhere" — which reads as *your
+  deployment is broken until you set it*. It is not: `isTrustedOrigin` checks whether the request's own host matches
+  the `Origin` **before** it consults the pattern allowlist, so the studio posting to itself, a preview deployment
+  posting to its own host, and `npm run dev` on localhost all keep working with no configuration. What the unset
+  case refuses is third-party origins, which is the intended posture. The paragraph now describes the order of the
+  checks, and `tests/api-security.js` pins it as behaviour: same-origin writes allowed with no allowlist, a
+  `devready-studio-*` preview host echoed for **reads** by the CORS default but refused as a **write** because every
+  write path calls the predicate with `{ patternHosts: false }`, and a listed origin gaining write access only when
+  actually listed. Getting that split right mattered: the first draft asserted the write rule against the read
+  posture and "found" a hole that was not there, and one leftover assertion still expected localhost to write to a
+  production host — which is correctly refused. Four mutations (reordering the gate, flipping the write call to the
+  permissive default, dropping the same-host match, ignoring the env list) all turn the suite red.
 - **Two documentation files were holding the same text twice — one by accident, one by accretion.** A patch to
   `web/README.md` was written as `s.replace(anchor, s)` instead of `s.replace(anchor, block + anchor)`, which pasted
   the entire file over one anchor: 283 lines became 583, with 18 headings where there were 9. It passed the suite and

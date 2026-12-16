@@ -260,14 +260,15 @@ Open `http://localhost:5173`. Both the Web Studio and local `/api/handoff` encry
    | `DEVREADY_ALLOWED_ORIGINS` | comma-separated origins allowed to make **writes** (`POST`/`DELETE`) cross-origin | only the production host and same-origin calls can write; a preview deployment that posts to the production API is refused with 403 |
    | `DEVREADY_IP_SALT` | turns the stored viewer digest into an HMAC | the digest is a plain SHA-256 of the address, and an IPv4 space is enumerable — see [PRIVACY.md](../PRIVACY.md) |
 
-   Those two vars are the whole trust story, and the order of the checks in `isTrustedOrigin` matters: if
-   `DEVREADY_ALLOWED_ORIGINS` is **unset**, the function returns `false` before it ever reaches the convenience
-   patterns for `localhost`, `*.e2b.app` or `*.vercel.app`. Nothing is trusted, from anywhere — the safe direction
-   to fail, but it also means a preview deployment cannot write to the production API until you name its host. Once
-   the list *is* set, those patterns are consulted, and because both match hosts anyone can register, they are
-   deliberately read-side conveniences rather than write authorisation: a page on
-   `devready-studio-whatever.vercel.app` can load a `/api/handoff?id=…` but cannot POST to one. Add the exact host
-   to `DEVREADY_ALLOWED_ORIGINS` when it is
+   Those two vars are the whole trust story, and the order of the checks in `isTrustedOrigin` is what makes the
+   unset case survivable. The **first** checks are the cheap ones: an `Origin` whose host equals the request's own
+   host is trusted, and so is the production host itself. That is why leaving `DEVREADY_ALLOWED_ORIGINS` unset does
+   **not** break the deployed app — the studio posts to its own origin, and `npm run dev` on `localhost:5173` matches
+   its own host. What the unset case gives up is everything *third-party*: only same-origin and production-host
+   writes get through. Only after those checks does the function consult `patternHosts`, and if the var is unset it
+   returns `false` before reaching the convenience patterns for `localhost`, `*.e2b.app` or `*.vercel.app` — so a
+   page on `devready-studio-whatever.vercel.app` can never authorise a write against *someone else's* deployment by
+   name-matching a pattern that anybody can register. Add the exact host to `DEVREADY_ALLOWED_ORIGINS` when it is
    yours and it genuinely needs to write.
 
    **Before this faces real traffic, rotate the two credentials that were created programmatically.** A
