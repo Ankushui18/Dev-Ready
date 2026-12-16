@@ -47,6 +47,10 @@ jobs:
   web-studio:
     name: Web Studio (typecheck + build + regression)
     runs-on: ubuntu-24.04
+    # Only the failure reporter needs pull-requests: write; contents stays read.
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
@@ -80,35 +84,20 @@ jobs:
       - name: Reload & paste boot check (jsdom)
         run: npm --prefix web run check:reload
 
-      # This sandbox cannot reach the Actions log bucket, so a red step here was an unfalsifiable guess: three
-      # faithful local repros (fresh clone, `npm --prefix web ci`, Node 22) all passed while CI failed. The
-      # runner can reach api.github.com, and so can I — so on failure the job posts the output that made it red
-      # to the PR. Only on failure, only the tail, and only for pull requests.
+      # Why this step exists: a red job here could not be read from the development sandbox (the Actions log
+      # bucket lives on a host outside its egress allowlist), so three faithful local repros all passing left the
+      # failure unverifiable. The job now reports what the runner actually printed, onto the pull request, on
+      # failure only. Keeping the payload in scripts/ci-report-boot-failure.mjs rather than inline YAML is not
+      # cosmetic — the inline version broke GitHub's workflow validation silently, which is how you get a run with
+      # zero jobs, no log and no annotation.
       - name: Report a failing boot check on the pull request
         if: failure() && github.event_name == 'pull_request'
-        permissions:
-          pull-requests: write
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           { npm --prefix web run check:reload; echo "exit=$?"; } >/tmp/boot.log 2>&1 || true
-          node -e '
-            const fs = require("fs");
-            const tail = fs.readFileSync("/tmp/boot.log", "utf8").split("\n").slice(-60).join("\n");
-            fetch(`https://api.github.com/repos/${process.env.GITHUB_REPOSITORY}/issues/${process.env.PR_NUMBER}/comments`, {
-              method: "POST",
-              headers: {
-                authorization: `Bearer ${process.env.GH_TOKEN}`,
-                "content-type": "application/json",
-                "user-agent": "devready-ci"
-              },
-              body: JSON.stringify({
-                body: "**`check:reload` failed on the runner but passes locally — here is what it printed.**\n\n```\n"
-                  + tail.replace(/```/g, "´´´") + "\n```\n"
-              })
-            }).then(r => console.log("comment status", r.status));
-          '
+          node scripts/ci-report-boot-failure.mjs /tmp/boot.log
 
   browser:
     name: Browser (panel + preview sandbox)
