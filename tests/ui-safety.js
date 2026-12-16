@@ -270,6 +270,24 @@ module.exports = async function uiSafetyTests(record) {
     });
     walk(SRC);
     files.push(path.join(WEB, 'index.html'));
+    // The package manifests are copy too: `npm view`, the GitHub repo sidebar and the Figma listing all render
+    // `description`. web/package.json carried "E2E encrypted handoff" and "12-target codegen" (the studio ships
+    // 13) long after the panel said neither, because the scan stopped at src/.
+    for (const rel of ['package.json', path.join('web', 'package.json')]) {
+      const jp = path.join(__dirname, '..', rel);
+      if (!fs.existsSync(jp)) continue;
+      const text = String(JSON.parse(fs.readFileSync(jp, 'utf8')).description || '');
+      if (/\bE2E\b|end-to-end encrypted/i.test(text)) hits.push(`${rel}: "E2E encrypted" in the manifest description`);
+      if (/zero[- ]knowledge/i.test(text)) hits.push(`${rel}: "zero-knowledge" in the manifest description`);
+      const declared = text.match(/(\d+)[- ]target/i);
+      if (declared) {
+        const n = Number(declared[1]);
+        const src = fs.readFileSync(path.join(WEB, 'src', 'lib', 'codegen.ts'), 'utf8');
+        const webCount = new Set([...src.matchAll(/\bid:\s*'([a-z0-9-]+)'/g)].map(m => m[1])).size;
+        if (!rel.startsWith('web') && n !== 12) hits.push(`${rel}: the plugin ships 12 targets, the description says ${n}`);
+        if (rel.startsWith('web') && n !== webCount) hits.push(`${rel}: the description says ${n} targets, web/src/lib/codegen.ts defines ${webCount}`);
+      }
+    }
     for (const p of files) {
       const text = stringsOf(fs.readFileSync(p, 'utf8'));
       const rel = path.relative(path.join(__dirname, '..'), p);

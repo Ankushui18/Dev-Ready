@@ -4,7 +4,7 @@
   "private": true,
   "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
-  "description": "DevReady Web Studio — Standalone design-to-code inspection workspace on the web with hover-to-measure redlines, 12-target codegen, W3C design tokens, assets, WCAG checks, and E2E encrypted handoff.",
+  "description": "DevReady Web Studio — standalone design-to-code inspection workspace in the browser: hover-to-measure redlines, 13-target codegen, W3C design tokens, asset export, WCAG checks, and share links encrypted in your browser with AES-256-GCM.",
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 5173",
     "build": "tsc -b && vite build",
