@@ -24,8 +24,8 @@ function isAuthorizedForDetails(req) {
   if (configuredSecret) {
     const auth = typeof req.headers?.authorization === 'string' ? req.headers.authorization : '';
     const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
-    const queryKey = typeof req.query?.key === 'string' ? req.query.key.trim() : '';
-    return safeEqual(bearer, configuredSecret) || safeEqual(queryKey, configuredSecret);
+    // Same rule as /api/keepalive: HEALTH_SECRET is a bearer credential, and a query string is a logging surface.
+    return safeEqual(bearer, configuredSecret);
   }
   // In local dev / automated unit tests (non-Vercel), allow details for diagnostics
   return !process.env.VERCEL && process.env.NODE_ENV !== 'production';

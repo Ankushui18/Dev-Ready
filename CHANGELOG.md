@@ -40,6 +40,38 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   `git show 9cc95c5:.github/workflows/codeql.yml > .github/workflows/codeql.yml`.
 
 ### Fixed
+- **Two documentation files were holding the same text twice — one by accident, one by accretion.** A patch to
+  `web/README.md` was written as `s.replace(anchor, s)` instead of `s.replace(anchor, block + anchor)`, which pasted
+  the entire file over one anchor: 283 lines became 583, with 18 headings where there were 9. It passed the suite and
+  reached a pushed commit, because nothing examined the prose files and a doubled paragraph still *reads* fine. The
+  file was rebuilt from its previous revision. Separately, `docs/PRODUCT.md` had carried **"What is still unchecked
+  here" twice** for a while — not a paste, two different caveat sections under one title, so a reader could not tell
+  which limitation belonged to which competitor; they are now "What is still unverified about Locofy" and "…about
+  Zeplin". Both classes are guarded by a new check: headings must be unique and no paragraph over 240 characters may
+  repeat in `README.md`, `web/README.md`, `PRIVACY.md` or `docs/PRODUCT.md`.
+- **Two secrets were accepted in a URL, where URLs are logged.** `/api/keepalive` read `?secret=` and `/api/health`
+  read `?key=` as alternatives to the bearer header. Vercel's cron sends the header (its `crons` entry in
+  `vercel.json` carries no query parameter), so neither fallback had a caller — only a cost: a secret in a query
+  string lands in platform request logs, browser history, `Referer` on subresources, and any proxy in between. Both
+  routes now accept the header only. The keepalive sweep response also switched from `Cache-Control: public,
+  max-age=3600` to **`no-store`**, because it reports how many rows were deleted and how the store answered — a
+  shared cache serving that for an hour to whoever asks is not what a cron ping should publish. (The audit's S-07
+  also predicted a crash: `timingSafeEqual` on unequal-length inputs. **That half is false** — `safeEqual` compares
+  `a.length !== b.length` and returns first, and no route calls `timingSafeEqual` directly. Pinned by the new
+  behaviour test rather than by reading the code and hoping.)
+- **Three outbound calls in `/api/figma-auth` had no deadline.** The OAuth token exchange, the refresh, and the
+  `/v1/me` probe were bare `await fetch(...)`, so an unresponsive `api.figma.com` pinned the function until the
+  platform killed it: the browser waited on a redirect that never came and the log said "500". They go through
+  `fetchWithTimeout` now (8 s, `DEVREADY_FIGMA_TIMEOUT_MS`), which rejects as `figma_request_timeout` with
+  `timeout: true` — the point being that a stall becomes a *named* condition instead of an absence of one. The
+  browser-side client already bounded its calls; this was the server half.
+- **`callCount` on an MCP endpoint could only ever read zero.** It was created, returned by `GET /api/mcp?id=…` as
+  usage evidence, and never written. A counter that always says 0 is worse than no counter, because it reads as
+  "nobody opened this design". It now increments on `tools/call` only — `initialize` and `tools/list` are protocol
+  chatter every client emits on connect, and counting those would make the number mean nothing. The write is
+  best-effort on purpose, unlike the revoke path: a usage stat must not fail the request that earned it, whereas an
+  unconfirmed delete *is* the answer. The TTL is recomputed from `expiresAt` so bumping a counter can never extend
+  a token's life.
 - **A failed delete could be reported as a successful revoke.** `kvDelete` returned
   `deleted: deletedFromRemote || deletedFromMem`, and in production the in-process map never holds a durable key —
   so when the store's DELETE threw, a key that happened to be cached locally answered `true`, and all six call

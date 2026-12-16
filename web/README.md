@@ -260,10 +260,14 @@ Open `http://localhost:5173`. Both the Web Studio and local `/api/handoff` encry
    | `DEVREADY_ALLOWED_ORIGINS` | comma-separated origins allowed to make **writes** (`POST`/`DELETE`) cross-origin | only the production host and same-origin calls can write; a preview deployment that posts to the production API is refused with 403 |
    | `DEVREADY_IP_SALT` | turns the stored viewer digest into an HMAC | the digest is a plain SHA-256 of the address, and an IPv4 space is enumerable — see [PRIVACY.md](../PRIVACY.md) |
 
-   Vercel preview URLs and `*.e2b.app` sandbox hosts are accepted for reads and for same-origin writes with no
-   configuration, because both patterns match hosts anyone can register. That is why they are not enough for a
-   write against someone else's deployment: a page on `devready-studio-whatever.vercel.app` can load a
-   `/api/handoff?id=…` but cannot POST to one. Add the exact host to `DEVREADY_ALLOWED_ORIGINS` when it is
+   Those two vars are the whole trust story, and the order of the checks in `isTrustedOrigin` matters: if
+   `DEVREADY_ALLOWED_ORIGINS` is **unset**, the function returns `false` before it ever reaches the convenience
+   patterns for `localhost`, `*.e2b.app` or `*.vercel.app`. Nothing is trusted, from anywhere — the safe direction
+   to fail, but it also means a preview deployment cannot write to the production API until you name its host. Once
+   the list *is* set, those patterns are consulted, and because both match hosts anyone can register, they are
+   deliberately read-side conveniences rather than write authorisation: a page on
+   `devready-studio-whatever.vercel.app` can load a `/api/handoff?id=…` but cannot POST to one. Add the exact host
+   to `DEVREADY_ALLOWED_ORIGINS` when it is
    yours and it genuinely needs to write.
 
    **Before this faces real traffic, rotate the two credentials that were created programmatically.** A
@@ -274,6 +278,14 @@ Open `http://localhost:5173`. Both the Web Studio and local `/api/handoff` encry
    manager), then Project Settings → API Keys → *Rotate* the secret key, update `SUPABASE_SERVICE_ROLE_KEY`
    in Vercel, and redeploy. Until that redeploy lands, the old key is what the running functions use —
    rotation and the env-var update have to happen in the same sitting.
+
+4. **Do not "tidy" `*.amazonaws.com` out of the Content-Security-Policy** in `vercel.json`. It looks dead:
+   `grep -r amazonaws web/src` returns nothing, so it reads like a wildcard somebody forgot to narrow. But the host
+   never appears in source because **Figma returns it at runtime** — `GET /v1/images/:key` answers with S3 URLs
+   (`figma-alpha-api.s3.us-west-2.amazonaws.com`), which the studio loads and re-encodes to build PNG/WebP assets.
+   Removing it from `img-src`/`connect-src` breaks photo export, and nothing fails except a blank canvas. A grep
+   can only find hosts that were typed in, so it cannot prove a policy entry is unused; `tests/api-security.js`
+   pins both directives instead.
 
 ## Companion Figma Bridge Plugin
 
