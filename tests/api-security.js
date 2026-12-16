@@ -19,6 +19,36 @@
  */
 'use strict';
 
+/**
+ * Enough of a semver range to judge the `engines.node` strings this repository's dependencies actually publish:
+ * `^x.y.z`, `>=x.y.z`, `>x.y.z`, an exact version, joined by `||`. Anything it cannot interpret is reported as
+ * unsatisfied, because a guard that shrugs at an unknown shape is how a version pin goes stale quietly.
+ */
+function nodeSatisfies(version, range) {
+  const parse = v => String(v).replace(/^[^0-9]*/, '').split('.').map(n => Number(n) || 0);
+  const trio = m => [+m[1] || 0, +m[2] || 0, +m[3] || 0]; // engines.node is often written as ">=16", not ">=16.0.0"
+  const cmp = (a, b) => {
+    for (let i = 0; i < 3; i++) { const d = (a[i] || 0) - (b[i] || 0); if (d) return d; }
+    return 0;
+  };
+  const v = parse(version);
+  return String(range).split('||').some(raw => {
+    const part = raw.trim();
+    let m;
+    // Each comparator accepts a partial version: published engines say ">=16" and ">=20.19" far more often than a
+    // full triple, and a comparator that silently rejects those shapes is a guard that can only ever say "no".
+    if ((m = /^\^\s*(\d+)(?:\.(\d+))?(?:\.(\d+))?$/.exec(part))) {
+      const base = trio(m);
+      return v[0] === base[0] && cmp(v, base) >= 0;
+    }
+    if ((m = /^>=\s*(\d+)(?:\.(\d+))?(?:\.(\d+))?$/.exec(part))) return cmp(v, trio(m)) >= 0;
+    if ((m = /^>\s*(\d+)(?:\.(\d+))?(?:\.(\d+))?$/.exec(part))) return cmp(v, trio(m)) > 0;
+    if ((m = /^(\d+)(?:\.(\d+))?(?:\.(\d+))?$/.exec(part))) return cmp(v, trio(m)) === 0;
+    return false;
+  });
+}
+
+
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -1227,6 +1257,81 @@ module.exports = async function apiSecurityTests(record) {
       }
       record('runner', 'a stalled suite fails the run instead of exiting 0', errs);
     }
+  }
+
+  /* ---------------- 19. CI's Node has to be one the tools can load ---------------- */
+  {
+    const errs = [];
+    // The Web Studio job pinned Node 22.13.0. jsdom 31.3.0 — a declared devDependency, in the committed lockfile —
+    // requires `^22.22.2 || ^24.15.0 || >=26.0.0`, so `require('jsdom')` threw
+    // "Cannot read properties of undefined (reading 'bind')" on the runner. Every local repro passed, because the
+    // development sandbox runs a newer 22.x. Nothing in this repository connected those two facts until a red job
+    // and a self-reporting step forced the issue: the pin was written for determinism and no one asked what the
+    // pinned tools demanded. A pipeline is a compatibility matrix, and the matrix has to be checked, not assumed.
+    const wfPath = path.join(__dirname, '..', '.github', 'workflows', 'ci.yml');
+    const lockPath = path.join(__dirname, '..', 'web', 'package-lock.json');
+    if (!fs.existsSync(wfPath)) errs.push('.github/workflows/ci.yml is gone, so nothing pins Node any more');
+    else if (!fs.existsSync(lockPath)) errs.push('web/package-lock.json is gone, so the tool requirements have no source of truth');
+    else {
+      const wf = fs.readFileSync(wfPath, 'utf8');
+      const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+      const needsWebRuntime = /check:reload|check:share|--prefix web (run )?test/;
+      // No bare `^` in the lookahead: under the m flag it matches every line start, so the lazy body
+      // matched zero characters and the check claimed no CI job runs the web checks — from a file that
+      // has four. Anchoring the terminator on `^\S` (a column-0 key) is what makes it stop at the job list.
+      const jobs = [...wf.matchAll(/^ {2}([a-z][a-z0-9-]*):\n([\s\S]*?)(?=^ {2}[a-z][a-z0-9-]*:\n|^\S)/gm)]
+        .map(([, name, body]) => ({ name, body }))
+        .filter(j => needsWebRuntime.test(j.body));
+      if (!jobs.length) errs.push('no CI job runs the web mount checks any more — this guard is guarding nothing');
+      // Which web-facing commands, so a failure can say what it was protecting (and so a renamed script shows up
+      // here rather than silently emptying the job list above).
+      const commands = [...new Set([...wf.matchAll(/npm --prefix web (?:run )?(check:reload|check:share|test)/g)].map(m => m[1]))];
+      if (!commands.length) errs.push('no web test command is left in ci.yml, so this guard has nothing to police');
+      const pinned = [...new Set([...wf.matchAll(/node-version:\s*['"]?([\d.]+)['"]?/g)].map(m => m[1]))];
+      if (!pinned.length) errs.push('the node-version regex found no literal pins in ci.yml — the workflow format changed');
+      const toolDeps = ['jsdom', 'esbuild'];
+      for (const job of jobs) {
+        const pin = (/node-version:\s*['"]?([\d.]+)['"]?/.exec(job.body) || [])[1];
+        if (!pin) { errs.push(`${job.name}: no literal node-version — the matrix has to be expanded for this check`); continue; }
+        for (const dep of toolDeps) {
+          const pkg = lock.packages[`node_modules/${dep}`];
+          const range = pkg && pkg.engines && pkg.engines.node;
+          if (!pkg) { errs.push(`web/package-lock.json has no ${dep} entry, so its Node requirement is unchecked`); continue; }
+          if (!range) continue; // no engines declared → nothing to violate
+          if (!nodeSatisfies(pin, range)) {
+            errs.push(`${job.name} pins Node ${pin}, but ${dep} ${pkg.version} requires ${range} — `
+              + `require('${dep}') throws on the runner and passes on any machine with a newer Node`);
+          }
+        }
+      }
+      // The evaluator itself, because a guard built on a hand-written comparator must be tested separately:
+      // "unknown shape is unsatisfied" is the half that keeps a rewritten engines string from passing silently.
+      const cases = [
+        ['22.13.0', '^22.22.2 || ^24.15.0 || >=26.0.0', false],
+        ['22.22.3', '^22.22.2 || ^24.15.0 || >=26.0.0', true],
+        ['22.22.2', '^22.22.2', true],
+        ['22.23.0', '^22.22.2', true],
+        ['23.0.0', '^22.22.2', false],
+        ['24.15.0', '^22.22.2 || ^24.15.0 || >=26.0.0', true],
+        ['26.0.1', '^22.22.2 || ^24.15.0 || >=26.0.0', true],
+        ['20.19.0', '>=16', true],
+        ['14.0.0', '>=16', false],
+        ['22.9.0', '22.9.0', true],
+        ['22.9.1', '22.9.0', false],
+        ['16.0.0', '>=16', true],
+        ['15.9.9', '>=16', false],
+        ['22.5.0', '^22', true],
+        ['23.0.0', '^22', false],
+        ['22.9.0', '22.x', false],
+        ['22.9.0', '', false]
+      ];
+      for (const [v, range, want] of cases) {
+        if (nodeSatisfies(v, range) !== want) {
+          errs.push(`nodeSatisfies(${v}, "${range}") = ${!want}, expected ${want} — the guard cannot be trusted`);
+        }
+      }
+    }
+    record('ci', "CI's Node pins satisfy the engines of the packages the web checks load", errs);
   }
 
   /* ---------------- 17. a skipped gate must not exit 0 ---------------- */

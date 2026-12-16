@@ -82,6 +82,20 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   pull request itself (`if: failure() && github.event_name == 'pull_request'`, scoped to `pull-requests: write`,
   60 lines, fenced code neutralised). Chasing a CI-only failure by guessing at it from a sandbox is not debugging;
   a gate that cannot say why it failed is the same blind spot as one that skips and passes.
+- **The CI Node pin was below what the tool it runs demands — and now that is a check.** The whole investigation
+  ended with `engines.node: "^22.22.2 || ^24.15.0 || >=26.0.0"` in the locked jsdom and `node-version: '22.13.0'` in
+  the workflow. `require('jsdom')` does not report an engine mismatch; it throws
+  `Cannot read properties of undefined (reading 'bind')`, which the script's discarded-catch turned into the
+  confidently wrong sentence *"jsdom is not installed"*. Three faithful local repros passed because the development
+  sandbox is on 22.22.3 — the difference was never the install, it was the runtime. The pin moved to 22.22.3, and
+  group 19 reads every literal `node-version` in `.github/workflows/ci.yml`, finds the jobs that run the mount-level
+  web checks, and requires the pin to satisfy the locked `engines.node` of every package those scripts load. Writing
+  it produced three bugs in the guard itself, all found by mutation: an alternation ending in bare `^` (under the
+  `m` flag that matches every line start, so each job body matched zero characters and the check announced that no
+  CI job runs the web checks — in a file with four), a comparator that only understood full triples while
+  tough-cookie publishes `>=16`, and an unknown-shape default of `true`, which would have made any future range
+  string pass by falling off the end of the if-chain. Unknown shapes now mean *unsatisfied*, and
+  `web/README.md` states the Node floor next to the scripts that need it.
 - **`npm test` could exit 0 having never finished.** Deleting the abort signal from a store fetch did not fail this
   suite: the hung read left an unresolved promise, the event loop emptied, Node exited **0**, and no summary line was
   ever printed. A green check on a run that computed no verdict — the same class as the skipping gate script two

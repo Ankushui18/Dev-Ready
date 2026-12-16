@@ -204,13 +204,21 @@ The mount-level check boots the real `App` in jsdom and asks what the *first pai
 thing a unit test cannot answer, and the exact shape of every bug reported about this flow. Each scenario owns a
 jsdom window and can paste, click a card, and `reload()`; a reload re-imports `App.js` under a fresh query string
 because `App` memoises its first-paint decision at module scope, so mounting the same instance twice would report
-the previous scenario's answer rather than proving anything. It needs `jsdom`, deliberately not a declared
-dependency (CI installs `jsdom@31` for the job), so it skips with instructions when absent:
+the previous scenario's answer rather than proving anything. `jsdom` is a declared devDependency of `web/`, and both
+scripts **fail** instead of skipping when it cannot be loaded: a gate step that reports success because it did not
+run is not a gate.
 
 ```bash
-npm --prefix web install --no-save jsdom
+npm --prefix web ci              # jsdom comes with everything else; no --no-save dance
 npm --prefix web run check:reload
+npm --prefix web run check:share
 ```
+
+These two need **Node ≥ 22.22.2**, because jsdom 31.3.0 declares `engines.node` of
+`^22.22.2 || ^24.15.0 || >=26.0.0`. On 22.13.0 the require does not report a version problem — it throws
+`Cannot read properties of undefined (reading 'bind')`, which is why CI pinned to that version looked like a missing
+install for a round. `tests/api-security.js` checks every Node version pinned in `.github/workflows/ci.yml` against
+the locked engines of the packages these scripts load, so the workflow cannot drift under them again.
 
 ---
 

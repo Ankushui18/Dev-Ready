@@ -56,7 +56,11 @@ jobs:
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22.13.0'
+          # jsdom 31.3.0 declares engines.node "^22.22.2 || ^24.15.0 || >=26.0.0". Pinning 22.13.0 here made
+          # `require('jsdom')` throw "Cannot read properties of undefined (reading 'bind')" on the runner while
+          # every local repro passed, because development happens on a newer 22.x. The version is now asserted
+          # against the lockfile's engines in tests/api-security.js, so this line cannot rot silently again.
+          node-version: '22.22.3'
           cache: npm
           cache-dependency-path: web/package-lock.json
 
