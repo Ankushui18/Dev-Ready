@@ -79,8 +79,6 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   server keeps in the clear anyway (that a link exists, its name, permissions, view count, one audit entry per
   open). The suite's assertion was rewritten to the behaviour, and `tests/ui-safety.js` scans user-visible string
   literals — comments stripped, or it fails on prose about the Playwright suite — for the phrases that overreach.
-
-### Fixed
 - **The serverless API had no tests, and the four P0s that needed them now have them.** An external audit arrived
   claiming thirteen backend issues; none of `web/api/*.js` was reachable from `npm test`, so the coverage came
   first and then the fixes it could prove. `rateScope()` keeps client-controlled `action` values out of rate-limit
@@ -226,7 +224,6 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   this file is swallowed with `continue` — a 429 lost the photos *and* the icons silently. The vector pass is
   now a single capped call (`format=svg` without `scale`, 24 nodes) and the fill pass batches 24 ids per
   request instead of 12.
-### Fixed
 - **The crisp render must not beat a screenshot it cannot reproduce** (#59 follow-up). `hasCrispVectorTree`
   counted vectors and painted layers but never checked whether an `IMAGE` marker had pixels, so a deck whose
   hero photo failed to resolve lost the Figma screenshot — soft but faithful — and gained the light striped
@@ -252,7 +249,6 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   layer tree*, so the user saw a soft (and past 2.5x, deliberately blocky) copy of a design it could draw
   exactly. The vector tree wins whenever the deck actually has geometry to draw; the raster stays for decks that
   have none, and for QA diff mode, where comparing pixels is the whole feature.
-### Fixed
 - **Imported images stopped arriving at half resolution.** The design was not wrong — the *order* was. Both
   paths that ask Figma to rasterise a layer hardcoded `scale=1`: `fetchFillImageUrls` sent
   `format=png&scale=1`, and the deck-hydration path sent `format=jpg&scale=1`. Figma renders a node at
@@ -264,7 +260,6 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   bitmap is a megabyte nobody crops. Since `/v1/images` takes one format+scale per call, nodes are **bucketed**
   by request and each bucket is chunked at 12 ids — a deck of icons and heroes is now three calls instead of one
   wrong one. A pin asserts neither importer hardcodes a 1x raster again.
-### Fixed
 - **Underlined links and struck-through prices are no longer plain text.** `textDecoration` was read by neither
   importer — the grep this came out of returned 0 hits in the bridge, and neither `types.ts` nor `codegen.ts`
   contained `underline` or `lineThrough` anywhere, so a sale price lost its strike on the way to the web and the
@@ -277,7 +272,6 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   needs the arbitrary `[text-decoration-line:underline_line-through]` form when both apply, because two
   utilities compose by source order and silently lose one. Bridge `2.4.4`; ~20 characters per decorated run, so
   the lean transfer is untouched.
-### Fixed
 - **Photos now arrive from Figma — as a key, not as pixels.** Copy-for-Web has always marked an image fill
   (`{type:'IMAGE'}`) and deliberately left the bitmap behind, because ~15 kB of base64 per photo is what made
   handoff codes too heavy to paste; the canvas drew a labelled gap and there was no way to close it. The bridge
@@ -485,8 +479,6 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 
 ### Changed
 - Demo-screen output for the Tailwind and React + Tailwind targets carries the real elevation shadow instead of `shadow-md`.
-
-### Changed
 - **The plugin carries the photos, so the metered door is no longer the only door.** Figma's Tier-1 endpoints —
   `GET /v1/files/:key`, `/nodes`, `/v1/images` — allow 6–20 requests a *month* on a free plan or a View seat
   ([Figma's own table](https://help.figma.com/hc/en-us/articles/34963238552855-What-if-I-m-rate-limited)), and one
@@ -539,8 +531,6 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   Also structural: the vector and fill helpers had ended up declared *inside* `fetchFigmaBundle`'s body (legal,
   because block-scoped, and invisible until a module-level function tried to use one of them), so they are back at
   module scope.
-
-### Fixed
 - **A full audit of the bridge plugin, starting with the photos that still did not arrive.** Reading
   `web/figma-bridge-plugin/` end to end turned up six ways the copy could hang, balloon, or lie about itself, and
   the first one was the answer to "images don't come through": the sandbox posted `Uint8Array` bytes across
