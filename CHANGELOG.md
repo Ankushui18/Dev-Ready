@@ -62,6 +62,52 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   audit listed both as findings; the fix is the invariant plus the documentation, not removing the echo — doing that
   would break the plugin's share upload, which no test here can observe. New in `web/README.md`: a table of the three
   CORS modes and what each one actually protects.
+### Added
+- **Every environment variable the API reads is now listed, and the list is derived from the code.** Fourteen of
+  twenty-eight were undocumented — including the three that decide what the store *is* (`DEVREADY_STORE`,
+  `UPSTASH_REDIS_REST_*`, `SUPABASE_KV_RPC`) and one I introduced last round without writing it down
+  (`DEVREADY_FIGMA_TIMEOUT_MS`). `web/README.md` gains a table of all of them with the consequence of leaving each
+  unset, and `tests/api-security.js` scans `web/api` for `process.env.*` and fails on either direction of drift:
+  undocumented reads, and documented names nobody reads any more. Half-configured is the failure mode this project
+  keeps meeting — with no store configured, sharing appears to work until a container recycles — so the surface has
+  to be legible, not merely present.
+
+### Fixed
+- **`npm test` could exit 0 having never finished.** Deleting the abort signal from a store fetch did not fail this
+  suite: the hung read left an unresolved promise, the event loop emptied, Node exited **0**, and no summary line was
+  ever printed. A green check on a run that computed no verdict — the same class as the skipping gate script two
+  bullets above, one level up. `tests/run.js` now runs every suite through `tests/lib/guard.js`'s `withTimeout`
+  (120 s default, `DEVREADY_TEST_TIMEOUT_MS` override clamped to 2 s–15 min so a typo cannot restore the infinite
+  wait), the rejection names the suite that stalled, and the runner refuses to print a summary unless every suite in
+  its table completed. `tests/api-security.js` group 18 proves it end to end: it spawns the real runner with
+  `DEVREADY_HANG_TEST=1`, which makes the store stub never settle, and requires a non-zero exit whose message names a
+  suite from `run.js`'s own table. Two notes on how that check was built, because both were wrong first: asserting on
+  the word "failed" in the output missed the crash entirely (the runner died by *throwing*), and accepting any
+  timeout text let a guard that blames "a suite" instead of the caller pass.
+- **The prose duplication guard could not see duplication.** It compared paragraphs against each other, which is
+  useless when the stale copy lands *inside* the same paragraph — exactly what a botched CHANGELOG patch did to this
+  branch, leaving two variants of one bullet side by side. It now slides a 80-character window over
+  whitespace-collapsed text and reports a run that recurs within ~1,200 characters. Three ways this check was
+  silently dead before it worked: an anchor string that no longer matched (the mutation applied nothing and reported
+  green — the battery now prints `VOID` for that), a "skip boilerplate" filter written as `/[a-z0-9]{20}/`, which no
+  English phrase satisfies, and sampling every 40 characters, so two copies at different offsets mod 40 never
+  produced a matching window. Link targets are stripped first, and only nearby repeats are flagged, so a reused
+  citation and a changelog that restates a feature in a later release both stay green — verified by mutating the
+  guard's own anchor to `a suite` and watching it go red.
+- **A gate step could still pass by doing nothing.** `web/scripts/reload-boot-check.mjs` and
+  `web/scripts/share-gate-check.mjs` printed *"jsdom is not installed — skipping"* and exited **0**. Declaring jsdom
+  as a devDependency last round fixed the specific instance; this fixes the pattern. A *declared* dependency being
+  absent means the install is broken, so both scripts now exit 1 and name the repair, with `DEVREADY_ALLOW_SKIP=1`
+  for anyone who strips devDependencies deliberately. Verified out-of-band (moving `web/node_modules/jsdom` aside
+  flips both to 1, the opt-out to 0, restoring it resumes the run) and pinned in the suite as a source assertion —
+  the honest behavioural test would mean uninstalling a dependency mid-suite, which is destructive and
+  order-dependent, and the mutation it guards against is a one-token change. That trade is written into the test.
+- **The store deadline became configurable, because a bound you cannot test is a claim rather than a property.**
+  Supabase aborted at 6 s and Upstash at 4.5 s — sound defaults, but module constants, so no test could prove the
+  abort was wired without spending twelve seconds a case. `DEVREADY_STORE_TIMEOUT_MS` overrides both, clamped to
+  100 ms–30 s (`5` would otherwise read to an operator as a total outage — the clamp is asserted). The suite hangs a
+  store stub that **honours its signal** and requires the read to come back degraded within the deadline; the
+  signal-honouring detail is a lesson from this branch, where a stub that ignored it let a mutation pass green.
 - **`web/README.md` told you the wrong thing about `DEVREADY_ALLOWED_ORIGINS`, and it was my sentence, written last
   round.** It claimed that with the variable unset "nothing is trusted, from anywhere" — which reads as *your
   deployment is broken until you set it*. It is not: `isTrustedOrigin` checks whether the request's own host matches

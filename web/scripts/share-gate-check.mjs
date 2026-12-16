@@ -30,9 +30,10 @@ let JSDOM;
 try {
   ({ JSDOM } = require2('jsdom'));
 } catch {
-  console.log('jsdom is not installed — skipping the share-gate mount check.');
-  console.log('  npm --prefix web install --no-save jsdom && npm --prefix web run check:share');
-  process.exit(0);
+  // Same rule as reload-boot-check.mjs: skipping must not be indistinguishable from passing.
+  console.error('jsdom is not installed, and this step would pass by doing nothing.');
+  console.error('  Fix: npm --prefix web install   (or DEVREADY_ALLOW_SKIP=1 if devDependencies are stripped on purpose)');
+  process.exit(Number(process.env.DEVREADY_ALLOW_SKIP) === 1 ? 0 : 1);
 }
 const esbuild = require2('esbuild');
 

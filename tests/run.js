@@ -799,7 +799,35 @@ function sandboxCheck() {
   console.log('DevReady test suite');
   sandboxCheck();
   for (const fx of FIXTURES) if (!only || fx.name.includes(only)) await runFixture(fx);
-  if (!only) { await changeTracking(); await codegenSurface(); await privacyAndOffline(); await messageValidation(); await require('./features')(record); await require('./api-security')(record); await require('./ui-safety')(record); await codegenQuality(); await codegenFollowup(); await typescriptTargets(); await goldenOutput(); await generatedProjectBuild(); repoLayout(); docConsistency(); }
+  /*
+   * Suites run through withTimeout, and the summary below refuses to claim success unless every planned suite
+   * actually completed. Both halves matter: the timeout turns a stall into a failure, and the completion check
+   * catches a suite that was skipped or aborted by a rejection before it could record anything.
+   */
+  const { withTimeout } = require('./lib/guard.js');
+  const SUITES = [
+    ['change tracking', changeTracking],
+    ['codegen surface', codegenSurface],
+    ['privacy & offline', privacyAndOffline],
+    ['message validation', messageValidation],
+    ['plugin features', () => require('./features')(record)],
+    ['api security', () => require('./api-security')(record)],
+    ['ui safety', () => require('./ui-safety')(record)],
+    ['codegen quality', codegenQuality],
+    ['codegen follow-up', codegenFollowup],
+    ['typescript targets', typescriptTargets],
+    ['golden output', goldenOutput],
+    ['generated project build', generatedProjectBuild]
+  ];
+  const ran = [];
+  if (!only) {
+    for (const [label, fn] of SUITES) { await withTimeout(label, fn); ran.push(label); }
+    repoLayout(); docConsistency();
+  }
+  if (!only && ran.length !== SUITES.length) {
+    console.log(C.r(`test runner stopped early: ${ran.length}/${SUITES.length} suites completed`));
+    process.exit(1);
+  }
   const total = results.length;
   console.log('\n' + (failed ? C.r(failed + ' failed') : C.g('all passed')) + ' · ' + (total - failed) + '/' + total + ' checks');
   if (REPORT) {

@@ -757,6 +757,11 @@ module.exports = async function apiSecurityTests(record) {
     // Copy is load-bearing here (PRIVACY.md is cited from the panel), so doubling deserves a structural guard the
     // same way generated code has a byte budget.
     const docs = ['README.md', path.join('web', 'README.md'), 'PRIVACY.md', path.join('docs', 'PRODUCT.md')];
+    // CHANGELOG.md is prose too, and it is where the next accident actually happened: a patch replaced one bullet
+    // with two, leaving a stale copy of the old wording under the new one. Not byte-identical, so the exact-match
+    // rule below would never see it — hence the containment test. Heading uniqueness is skipped for the changelog,
+    // which legitimately repeats "### Added" once per release (and alternates them by round, deliberately).
+    const allDocs = docs.concat(['CHANGELOG.md']);
     for (const rel of docs) {
       const fp = path.join(__dirname, '..', rel);
       if (!fs.existsSync(fp)) continue;
@@ -782,6 +787,56 @@ module.exports = async function apiSecurityTests(record) {
       for (const l of longLines) {
         if (seenLine.has(l)) errs.push(`${rel}: the same ${l.trim().length}-character line appears twice`);
         seenLine.add(l);
+      }
+    }
+    /*
+     * Verbatim runs: the same 160 characters appearing twice in one prose file. Block comparison is not enough —
+     * the copy this caught arrived inside the *same* block as the text it duplicated (a patch that replaced one
+     * bullet with two, keeping a stale variant of the old wording), so "compare paragraphs" could never see it.
+     * A sliding window over whitespace-collapsed text does, and it also still catches the whole-file self-paste
+     * accident that started this guard. One report per file: a duplicated paragraph produces many matching
+     * windows, and fourteen identical errors teach you to skim the list.
+     */
+    // Two refinements, both earned this round.
+    //  • Strip link targets before comparing. docs/PRODUCT.md cites the same article from adjacent rows of a
+    //    table, and a 60-character URL is enough to make two rows share 80 characters — a true positive for the
+    //    detector and a false positive for the point of it. Repeated citations are fine; repeated *sentences*
+    //    are the patch accident.
+    //  • Only nearby repeats count. CHANGELOG legitimately restates a feature in a later release ("scores the
+    //    subtree the Copy button will actually emit…" appears twice, ~2,000 characters apart, in two entries that
+    //    both enumerate what the module checks). A stale copy left by a bad patch sits next to the text it
+    //    replaced, so the window pair has to be within ~1,200 characters of each other.
+    const collapse = t => t
+      .replace(/\]\([^)]*\)/g, ']')       // markdown link targets
+      .replace(/<https?:\/\/[^>]*>/g, '<>')  // autolinks
+      .replace(/https?:\/\/\S+/g, 'URL')     // bare urls
+      .replace(/\s+/g, ' ').trim();
+    const WIN = 80, STEP = 1;
+    // STEP must be 1. Sampling every 40 characters looked cheaper and silently failed: two copies of a run that
+    // start at offsets which are not congruent mod 40 never produce the same sampled window, so a real duplication
+    // passed. The window is only 80 characters because it has to be shorter than the shortest duplication worth
+    // reporting, and longer than any incidental markdown boilerplate.
+    for (const rel of allDocs) {
+      const fp = path.join(__dirname, '..', rel);
+      if (!fs.existsSync(fp)) continue;
+      const text = collapse(fs.readFileSync(fp, 'utf8'));
+      const first = new Map();
+      const firstStart = new Map();
+      let reported = false;
+      for (let pos = 0; pos + WIN <= text.length; pos += STEP) {
+        const w = text.slice(pos, pos + WIN);
+        // Not /[a-z0-9]{20}/: prose has no twenty consecutive letters, so that "skip boilerplate" filter dropped
+        // nearly every window and the detector reported nothing while looking correct. Letters-per-window is what
+        // actually separates a sentence from a run of markdown pipes.
+        const letters = w.replace(/[^A-Za-z]/g, '').length;
+        if (letters < 45) continue;
+        const prev = first.get(w);
+        if (prev !== undefined && pos - prev >= WIN && pos - firstStart.get(w) < 1200) {
+          if (!reported) {
+            errs.push(`${rel}: "${w.slice(0, 80).trim()}…" appears twice — a patch left a stale copy of this text behind`);
+            reported = true;
+          }
+        } else if (prev === undefined) { first.set(w, pos); firstStart.set(w, pos); }
       }
     }
     record('docs', 'the prose files have unique headings and no duplicated paragraphs', errs);
@@ -1015,6 +1070,202 @@ module.exports = async function apiSecurityTests(record) {
       }
     }
     record('api/origins', 'an unset allowlist keeps same-origin writes alive and refuses everyone else', errs);
+  }
+
+  /* ---------------- 16. the env surface cannot drift away from its documentation ---------------- */
+  {
+    const errs = [];
+    // Fourteen of the twenty-eight variables this API reads were undocumented, including three that change what the
+    // store *is* (DEVREADY_STORE, UPSTASH_*, SUPABASE_KV_RPC) and one I introduced last round and never wrote down
+    // (DEVREADY_FIGMA_TIMEOUT_MS). A half-configured deployment is the failure mode this project keeps hitting: it
+    // appears to work, because the memory backend answers, until a container recycles and share links are gone.
+    // So the list in web/README.md is now derived from the code rather than from memory.
+    try {
+      const readme = fs.readFileSync(path.join(API_DIR, '..', 'README.md'), 'utf8');
+      const names = new Set();
+      // scripts/ counts too: DEVREADY_ALLOW_SKIP is read by the gate scripts, and a doc row for it is legitimate.
+      const walk = dir => fs.readdirSync(dir, { withFileTypes: true }).forEach(e => {
+        const fp = path.join(dir, e.name);
+        if (e.isDirectory()) return walk(fp);
+        if (!/\.(js|mjs)$/.test(e.name)) return;
+        for (const m of fs.readFileSync(fp, 'utf8').matchAll(/process\.env\.([A-Z][A-Z0-9_]*)/g)) names.add(m[1]);
+      });
+      walk(API_DIR);
+      walk(path.join(API_DIR, '..', 'scripts'));
+      if (names.size < 20) errs.push(`only ${names.size} env reads were found — the scan has drifted from the code`);
+      /*
+       * Whole-token matching, which is not a detail. The first draft asked whether the README *contains* each name
+       * and a mutation that renamed the `DEVREADY_STORE` row to something else passed green — because the table
+       * still documents DEVREADY_STORE_TIMEOUT_MS, which contains the shorter name as a prefix. Substring checks on
+       * hierarchical names are how documentation audits start agreeing with themselves.
+       */
+      const mentions = name => new RegExp('(?<![A-Z0-9_])' + name + '(?![A-Z0-9_])').test(readme);
+      const missing = [...names].filter(mentions === false ? () => false : nm => !mentions(nm));
+      if (missing.length) errs.push(`undocumented in web/README.md: ${missing.sort().join(', ')}`);
+      // …and the other direction, so a row cannot outlive the code that reads it — but only inside the env section.
+      // Scanning the whole file flagged `GF_DATA`, which is a code identifier mentioned in the fonts paragraph, not
+      // a variable; a check with false positives gets ignored within a week, which is worse than no check.
+      const envAt = readme.indexOf('## Environment Variables');
+      if (envAt < 0) errs.push('web/README.md lost its Environment Variables section');
+      const envSec = envAt < 0 ? '' : readme.slice(envAt, readme.indexOf('\n## ', envAt + 5) < 0 ? readme.length : readme.indexOf('\n## ', envAt + 5));
+      const documented = [...envSec.matchAll(/`([A-Z][A-Z0-9_]{4,})`/g)].map(m => m[1]);
+      const dead = [...new Set(documented)].filter(nm => !names.has(nm) && !/^(GET|POST|PUT|DELETE|HEAD|OPTIONS)$/.test(nm));
+      const deadOk = dead.filter(nm => !nm.startsWith('DEVREADY_ALLOW_SKIP') || names.has('DEVREADY_ALLOW_SKIP'));
+      if (deadOk.length) errs.push(`documented but read nowhere in web/api or web/scripts: ${deadOk.sort().join(', ')}`);
+
+      /* The store deadline, actually enforced: a PostgREST call that never answers must come back degraded. */
+      const envKeys = ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'DEVREADY_STORE', 'DEVREADY_STORE_TIMEOUT_MS',
+        'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'DEVREADY_SILENT_LOGS'];
+      const saved = Object.fromEntries(envKeys.map(k => [k, process.env[k]]));
+      const realFetch = globalThis.fetch;
+      process.env.DEVREADY_SILENT_LOGS = '1';
+      process.env.DEVREADY_STORE = 'supabase';
+      process.env.SUPABASE_URL = 'https://unit-test.supabase.co';
+      process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-role-value';
+      process.env.DEVREADY_STORE_TIMEOUT_MS = '200';
+      try {
+        const rt = await import(path.join(API_DIR, '_lib', 'runtime.js'));
+        // Honour the signal: a stub that ignores it tests the stub's patience, not the deadline (learned the hard
+        // way this branch, where that mutation survived a battery).
+        globalThis.fetch = (_url, init) => new Promise((_res, rej) => {
+          // DEVREADY_HANG_TEST makes this await never settle, which is how the last check in this file proves
+          // that the runner cannot report success on a stalled suite. Never set in CI.
+          if (process.env.DEVREADY_HANG_TEST) return;
+          const sig = init && init.signal;
+          if (!sig) return;
+          if (sig.aborted) return rej(new DOMException('Aborted', 'AbortError'));
+          sig.addEventListener('abort', () => rej(new DOMException('Aborted', 'AbortError')), { once: true });
+        });
+        const t0 = Date.now();
+        const hung = await rt.kvGetJson('devready:unithung0001', '/api/unit');
+        const took = Date.now() - t0;
+        if (took > 2500) errs.push(`a hung store read took ${took}ms with a 200ms deadline — the timeout is not wired`);
+        if (!hung || hung.ok === true || (hung.value !== null && hung.value !== undefined)) {
+          errs.push('a hung store read must not report a value');
+        }
+        // Two attempts at the default would take 12s; the configured 200ms must apply to each.
+        if (took < 100) errs.push(`a hung store read returned in ${took}ms — too fast to have awaited the deadline, so it is not being honoured`);
+        if (hung.degraded !== true && !hung.backend) errs.push('the caller has to be told the store was not reachable');
+
+        // …and the clamp: `5` must not be honoured literally, or a typo reads to an operator as a total outage.
+        process.env.DEVREADY_STORE_TIMEOUT_MS = '5';
+        globalThis.fetch = (_url, init) => new Promise((res, rej) => {
+          const sig = init && init.signal;
+          const done = () => res({ ok: true, status: 200, json: async () => [], text: async () => '[]' });
+          if (sig) sig.addEventListener('abort', () => rej(new DOMException('Aborted', 'AbortError')), { once: true });
+          setTimeout(done, 120);
+        });
+        const t1 = Date.now();
+        const slow = await rt.kvGetJson('devready:unitslow0001', '/api/unit');
+        const tookSlow = Date.now() - t1;
+        if (tookSlow < 100 || !slow || slow.degraded === true) {
+          errs.push(`DEVREADY_STORE_TIMEOUT_MS=5 was honoured literally (${tookSlow}ms, degraded=${slow && slow.degraded}) — the clamp is not doing its job`);
+        }
+      } finally {
+        globalThis.fetch = realFetch;
+        for (const [k, v] of Object.entries(saved)) {
+          if (v === undefined) delete process.env[k]; else process.env[k] = v;
+        }
+      }
+    } catch (err) {
+      errs.push(`this group could not run: ${err instanceof Error ? err.message : err}`);
+    }
+    record('api/env', 'every variable the API reads is documented, and the store deadline is real', errs);
+  }
+
+  /* ---------------- 18. a stalled test run is not a passing one ---------------- */
+  {
+    const errs = [];
+    // Removing `signal: controller.signal` from the Supabase fetch did not make this suite fail. It made the hung
+    // store read never settle, Node's event loop emptied, and `npm test` exited **0 with no summary** — a green
+    // build out of a run that never finished. Same family as the gate scripts that skipped and passed: the failure
+    // mode is not "the test is wrong", it is "the harness reports success when it did not compute a verdict".
+    //
+    // This check reproduces it rather than asserting on the runner's text: it spawns the real runner with a
+    // deliberate hang and a 2s budget, and requires a non-zero exit that names the stall. DEVREADY_HANG_CHILD
+    // stops the child from spawning its own child.
+    const { execFileSync } = require('child_process');
+    if (process.env.DEVREADY_HANG_CHILD) {
+      record('runner', 'a stalled suite fails the run instead of exiting 0', [], 'child run; parent asserts its verdict');
+    } else {
+      const runner = fs.readFileSync(path.join(__dirname, 'run.js'), 'utf8');
+      let status = 0;
+      let out;
+      try {
+        out = execFileSync(process.execPath, [path.join(__dirname, 'run.js')], {
+          cwd: path.join(__dirname, '..'),
+          env: Object.assign({}, process.env, {
+            DEVREADY_HANG_TEST: '1', DEVREADY_HANG_CHILD: '1', DEVREADY_TEST_TIMEOUT_MS: '2000'
+          }),
+          encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 180000
+        });
+      } catch (e) {
+        status = e && e.status;
+        out = ((e && e.stdout) || '') + ((e && e.stderr) || '');
+      }
+      if (status === 0) {
+        errs.push('a suite that never finished exited 0 — the runner has no stall detection');
+      } else {
+        // Name the culprit or the guard is useless at 3am. Extracting the label and checking it against run.js's
+        // own SUITES table is what makes "a suite did not finish" an insufficient message: a guard that cannot say
+        // which suite stalled leaves the next engineer to bisect fourteen of them.
+        // No line anchor: the runner prints this through its crash handler, so the message arrives as
+        // "Error: api security did not finish within 2000ms" inside a stack trace.
+        const named = /([A-Za-z][A-Za-z &/.'-]{2,40}?) did not finish within (\d+)ms/.exec(out);
+        if (!named) {
+          errs.push(`the stalled run failed for a reason other than the guard (exit ${status}): ${out.slice(-240)}`);
+        } else if (!runner.includes(`['${named[1]}',`)) {
+          errs.push(`the guard blamed "${named[1]}", which is not a suite in run.js's table — the label is not coming from the caller`);
+        }
+      }
+      if (/all passed/.test(out)) errs.push('the stalled run still printed a passing summary');
+      if (!/withTimeout\(label, fn\)/.test(runner)) {
+        errs.push('run.js no longer awaits its suites through withTimeout, so a stall goes back to being silent');
+      }
+      if (!/ran\.length !== SUITES\.length[\s\S]{0,200}process\.exit\(1\)/.test(runner)) {
+        errs.push('run.js lost its completion guard, so a partial run could print a summary again');
+      }
+      record('runner', 'a stalled suite fails the run instead of exiting 0', errs);
+    }
+  }
+
+  /* ---------------- 17. a skipped gate must not exit 0 ---------------- */
+  {
+    const errs = [];
+    // Asserted on the source rather than by running the scripts, and that is a deliberate downgrade worth stating:
+    // the honest behavioural test is "run the check with jsdom missing", which would mean uninstalling a declared
+    // dependency in the middle of the suite — destructive, order-dependent, and something other tests already rely
+    // on having. The mutation this defends against is a one-token edit (`exit 1` → `exit 0`), so a text pin is
+    // proportionate. Verified out-of-band instead: moving web/node_modules/jsdom aside makes both scripts exit 1,
+    // and DEVREADY_ALLOW_SKIP=1 makes them exit 0 again.
+    const scripts = {
+      'web/scripts/reload-boot-check.mjs': 'boot check',
+      'web/scripts/share-gate-check.mjs': 'share-gate check'
+    };
+    for (const [rel, label] of Object.entries(scripts)) {
+      const fp = path.join(__dirname, '..', rel);
+      if (!fs.existsSync(fp)) { errs.push(`${rel} is gone, so ${label} is not running anywhere`); continue; }
+      const src = fs.readFileSync(fp, 'utf8');
+      const at = src.indexOf('is not installed');
+      if (at < 0) { errs.push(`${rel}: no missing-dependency branch found — the guard moved or the fallback is gone`); continue; }
+      /*
+       * Slice the *block*, not a window around a message string. A window anchored on indexOf(message) starts inside
+       * the very line you are inspecting, so moving that line from console.error to console.log left the call token
+       * outside the window and the check stayed green. Anchoring on `catch {` / the next line that is just `}` is
+       * what makes "nothing in the skip branch logs to stdout" a claim the code has to satisfy.
+       */
+      const catchAt = src.lastIndexOf('catch', at);
+      const blockEnd = src.indexOf('\n}', at);
+      if (catchAt < 0 || blockEnd < 0) { errs.push(`${rel}: the missing-dependency guard is no longer a readable block`); continue; }
+      const window = src.slice(catchAt, src.indexOf('process.exit', at) + 120);
+      if (!/process\.exit\(\s*Number\(process\.env\.DEVREADY_ALLOW_SKIP\)\s*===\s*1\s*\?\s*0\s*:\s*1\s*\)/.test(window)) {
+        errs.push(`${rel}: the ${label} can still exit 0 while skipping — a gate that skips is not a gate`);
+      }
+      const stdoutWrites = (window.match(/console\.(log|info)\(/g) || []).length;
+      if (stdoutWrites) errs.push(`${rel}: the skip branch writes ${stdoutWrites} line(s) to stdout — a skipped gate must be reported on stderr`);
+      if (!/console\.error/.test(window)) errs.push(`${rel}: a skipped gate has to be reported on stderr, not logged as if it ran`);
+    }
+    record('gate', 'the mount-level checks fail loudly instead of passing while skipping', errs);
   }
 
 };

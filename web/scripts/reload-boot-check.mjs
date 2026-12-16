@@ -36,9 +36,14 @@ let JSDOM;
 try {
   ({ JSDOM } = require2('jsdom'));
 } catch {
-  console.log('jsdom is not installed — skipping the mount-level boot check.');
-  console.log('  npm --prefix web install --no-save jsdom && npm --prefix web run check:reload');
-  process.exit(0);
+  // A gate step that exits 0 because it could not run is not a gate: this one printed "skipping" and stayed green
+  // for as long as jsdom was installed with --no-save, which meant 13 mount-level checks were silently absent from
+  // any run on a fresh clone. jsdom is a declared devDependency now, so its absence means the install is broken —
+  // say so loudly, and keep an explicit opt-out for anyone who strips devDependencies on purpose.
+  console.error('jsdom is not installed, and this step would pass by doing nothing.');
+  console.error('  Fix: npm --prefix web install   (jsdom is a declared devDependency of web/)');
+  console.error('  Deliberately stripped devDependencies? Set DEVREADY_ALLOW_SKIP=1 to skip with a red-free exit.');
+  process.exit(Number(process.env.DEVREADY_ALLOW_SKIP) === 1 ? 0 : 1);
 }
 const esbuild = require2('esbuild');
 
