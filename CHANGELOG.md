@@ -18,6 +18,12 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   `npm --prefix web run lint`: a command nobody can invoke is not a gate, and the repository suite cannot catch
   that because it calls the binaries directly rather than through the scripts CI runs.
 
+- **The gate now checks that CI can run what CI says it runs.** `.github/workflows/*.yml` are parsed for
+  `npm run <script>` steps and each script is looked up in the `package.json` its `--prefix` names; likewise every
+  bare binary a script shells out to must be a declared dependency, because `npm ci` installs the manifest and
+  nothing else. This is the direct descendant of the red job last round — a step calling `npm --prefix web run lint`
+  when no `lint` script had ever been added — which no test could see because the suite invokes binaries directly
+  instead of through the scripts the pipeline runs. Two mutations turn it red: a renamed step, an undeclared binary.
 - **`jsdom` is a declared devDependency of `web/`, not a `--no-save` install.** The reload/paste boot check
   prints *"jsdom is not installed — skipping"* and exits successfully, so on a fresh clone — and on any machine
   where someone ran `npm ci` after a reset — 13 mount-level checks were silently not running while the job stayed
