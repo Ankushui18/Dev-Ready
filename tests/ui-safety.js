@@ -332,4 +332,69 @@ module.exports = async function uiSafetyTests(record) {
     if (found < 5) errs.push(`only ${found} <img> elements were scanned — the pattern has drifted, not the markup`);
     record('styles', `every image element in the app has alt text (${found} checked)`, errs);
   }
+
+  /* ---------------- 8. every CI step names a script that exists ---------------- */
+  {
+    const errs = [];
+    // This is the shape of the bug CI caught last round and the local suite could not: `.github/workflows/ci.yml`
+    // grew a step `npm --prefix web run lint` while the `lint` script itself was never added to `web/package.json`
+    // — the patch that should have inserted it hid behind an `if` whose anchor did not match, so it did nothing and
+    // said nothing. Nothing in the repository suite runs CI's commands, so a step can invoke a script nobody has.
+    // Parse the workflows, read the scripts out of them, and look each one up in the package it belongs to.
+    const ROOT = path.join(__dirname, '..');
+    const wfDir = path.join(ROOT, '.github', 'workflows');
+    const manifest = dir => {
+      const fp = path.join(dir, 'package.json');
+      if (!fs.existsSync(fp)) return null;
+      try { return JSON.parse(fs.readFileSync(fp, 'utf8')).scripts || {}; } catch (e) { return null; }
+    };
+    const scripts = { '.': manifest(ROOT), 'web': manifest(path.join(ROOT, 'web')) };
+    let steps = 0;
+    const report = (file, line, cmd, why) => errs.push(`${file}:${line} runs \`${cmd}\` — ${why}`);
+    for (const f of fs.readdirSync(wfDir).filter(f => /\.ya?ml$/.test(f))) {
+      const lines = fs.readFileSync(path.join(wfDir, f), 'utf8').split('\n');
+      lines.forEach((line, i) => {
+        const m = line.match(/^\s*run:.*(npm|pnpm|yarn)\s[^#]*?\brun\s+([a-zA-Z0-9:_-]+)/);
+        if (!m) return;
+        steps += 1;
+        const script = m[2];
+        const pm = line.match(/--prefix\s+([\w./-]+)/) || line.match(/-w\s+([\w./-]+)/);
+        const dir = pm ? pm[1].replace(/^\.\//, '') : '.';
+        const table = scripts[dir];
+        if (!table) return errs.push(`${f}:${i + 1}: --prefix ${dir} has no readable package.json`);
+        if (!table[script]) report(f, i + 1, `npm${pm ? ' --prefix ' + dir : ''} run ${script}`, `no such script in ${dir}/package.json`);
+      });
+    }
+    if (steps < 5) errs.push(`only ${steps} npm-run steps were scanned — the parser has drifted from the workflow files`);
+    // …and every binary a script shells out to must be declared, because `npm ci` on a fresh clone installs
+    // exactly the manifest and nothing else — a script that works on a laptop with a global `eslint` is not a
+    // script. (The first draft of this check listed the binary names as if they were package names and called
+    // `tsc` undeclared; `tsc` comes from `typescript`, which is the sort of thing worth writing down.)
+    const PKG_FOR_BIN = { eslint: 'eslint', vitest: 'vitest', vite: 'vite', playwright: '@playwright/test' };
+    for (const dir of ['.', 'web']) {
+      const fp = path.join(ROOT, dir, 'package.json');
+      // No `let pkg = null` + reassignment: the root linter's `no-useless-assignment` rejects it, and the try/catch
+      // around a `continue` was the less honest version of the same thing — a manifest that fails to parse should
+      // say so rather than be skipped silently.
+      if (!fs.existsSync(fp)) continue;
+      let pkg;
+      try { pkg = JSON.parse(fs.readFileSync(fp, 'utf8')); } catch (e) { errs.push(`${dir}/package.json does not parse: ${e.message}`); continue; }
+      const declared = Object.assign({}, pkg.dependencies, pkg.devDependencies);
+      for (const [name, cmd] of Object.entries(pkg.scripts || {})) {
+        for (let seg of String(cmd).split(/&&|;/)) {
+          // `tsc -b && vite build` chains a bare binary into the next segment, so strip leading `npx`/`npm run`
+          // wrappers before reading the first token — otherwise the wrapper is the token and nothing is checked.
+          seg = seg.trim().replace(/^(npx|pnpm exec|yarn)\s+/, '');
+          if (/^npm\s/.test(seg)) continue;
+          const bin = (seg.match(/^([a-z][a-z0-9_.-]*)/) || [])[1];
+          if (!bin) continue;
+          const pkgName = PKG_FOR_BIN[bin];
+          if (pkgName && !declared[pkgName]) {
+            errs.push(`${dir}/package.json script "${name}" runs ${bin}, but ${pkgName} is not a declared dependency`);
+          }
+        }
+      }
+    }
+    record('gate', `every CI step invokes a script that exists (${steps} npm-run steps)`, errs);
+  }
 };
