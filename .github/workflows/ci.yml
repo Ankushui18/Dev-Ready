@@ -97,6 +97,17 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           { npm --prefix web run check:reload; echo "exit=$?"; } >/tmp/boot.log 2>&1 || true
+          # The step's own message is not evidence: a catch that prints only "not installed" cannot tell a missing
+          # package from one that is present and fails to load. Ask the runner directly, and put the answer in the
+          # same report — package count, what node resolves for jsdom from web/, and the engines it is running on.
+          {
+            echo '--- runner state ---'
+            node -v; npm -v; echo "NODE_ENV=${NODE_ENV:-<unset>}"
+            npm config get omit
+            echo "web/node_modules entries: $(ls web/node_modules 2>/dev/null | wc -l)"
+            ls web/node_modules 2>/dev/null | grep -c '^jsdom$' | sed 's/^/jsdom dir present: /'
+            node -e "const{createRequire}=require('module');const r=createRequire(process.cwd()+'/web/package.json');try{console.log('jsdom resolves to',r.resolve('jsdom'))}catch(e){console.log('jsdom resolve failed:',e.code,e.message.split(String.fromCharCode(10))[0])}"
+          } >>/tmp/boot.log 2>&1 || true
           node scripts/ci-report-boot-failure.mjs /tmp/boot.log
 
   browser:

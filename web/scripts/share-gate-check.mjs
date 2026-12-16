@@ -33,9 +33,12 @@ const href = p => pathToFileURL(p).href;
 let JSDOM;
 try {
   ({ JSDOM } = require2('jsdom'));
-} catch {
-  // Same rule as reload-boot-check.mjs: skipping must not be indistinguishable from passing.
-  console.error('jsdom is not installed, and this step would pass by doing nothing.');
+} catch (err) {
+  // Same rule as reload-boot-check.mjs: skipping must not be indistinguishable from passing — and the reason has
+  // to be printed, not guessed. Discarding the error made a present-but-unloadable jsdom read as "not installed".
+  console.error(`[check:share] loading jsdom failed (${(err && err.code) || 'no code'}): `
+    + String((err && err.message) || err).split('\n')[0]);
+  console.error('[check:share] the step would have passed by doing nothing, had skipping been allowed.');
   console.error('  Fix: npm --prefix web install   (or DEVREADY_ALLOW_SKIP=1 if devDependencies are stripped on purpose)');
   process.exit(Number(process.env.DEVREADY_ALLOW_SKIP) === 1 ? 0 : 1);
 }

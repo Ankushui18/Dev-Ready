@@ -20,7 +20,7 @@ if (!GITHUB_TOKEN || !GITHUB_REPOSITORY || !PR_NUMBER) {
 }
 
 const raw = fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8') : `(no ${logPath} — the step died before writing)`;
-const LIMIT = 60;
+const LIMIT = 120; // the runner-state probe is appended after the failure, and both matter
 const tail = raw.split('\n').slice(-LIMIT).join('\n');
 // Nested fences would close the outer fence and let a build message render as markdown in the PR thread.
 const safe = tail.replace(/```/g, "'''").slice(-9000);

@@ -1246,24 +1246,37 @@ module.exports = async function apiSecurityTests(record) {
       const fp = path.join(__dirname, '..', rel);
       if (!fs.existsSync(fp)) { errs.push(`${rel} is gone, so ${label} is not running anywhere`); continue; }
       const src = fs.readFileSync(fp, 'utf8');
-      const at = src.indexOf('is not installed');
-      if (at < 0) { errs.push(`${rel}: no missing-dependency branch found — the guard moved or the fallback is gone`); continue; }
+      // Anchor on the code, not the copy. The message was reworded in this very round — to name the underlying
+      // error instead of asserting "jsdom is not installed", which CI had printed while the package was present —
+      // and a check that hunts for a sentence breaks the moment the sentence gets better. `require2('jsdom')` is
+      // the thing itself.
+      const at = src.indexOf("require2('jsdom')");
+      if (at < 0) { errs.push(`${rel}: no jsdom require is visible — the guard moved or the fallback is gone`); continue; }
       /*
        * Slice the *block*, not a window around a message string. A window anchored on indexOf(message) starts inside
        * the very line you are inspecting, so moving that line from console.error to console.log left the call token
-       * outside the window and the check stayed green. Anchoring on `catch {` / the next line that is just `}` is
-       * what makes "nothing in the skip branch logs to stdout" a claim the code has to satisfy.
+       * outside the window and the check stayed green.
        */
-      const catchAt = src.lastIndexOf('catch', at);
+      const catchAt = src.indexOf('catch', at);
+      const exitAt = src.indexOf('process.exit', catchAt);
       const blockEnd = src.indexOf('\n}', at);
-      if (catchAt < 0 || blockEnd < 0) { errs.push(`${rel}: the missing-dependency guard is no longer a readable block`); continue; }
-      const window = src.slice(catchAt, src.indexOf('process.exit', at) + 120);
+      if (catchAt < 0 || exitAt < 0 || blockEnd < 0) { errs.push(`${rel}: the missing-dependency guard is no longer a readable block`); continue; }
+      const window = src.slice(catchAt, exitAt + 120);
       if (!/process\.exit\(\s*Number\(process\.env\.DEVREADY_ALLOW_SKIP\)\s*===\s*1\s*\?\s*0\s*:\s*1\s*\)/.test(window)) {
         errs.push(`${rel}: the ${label} can still exit 0 while skipping — a gate that skips is not a gate`);
       }
       const stdoutWrites = (window.match(/console\.(log|info)\(/g) || []).length;
       if (stdoutWrites) errs.push(`${rel}: the skip branch writes ${stdoutWrites} line(s) to stdout — a skipped gate must be reported on stderr`);
       if (!/console\.error/.test(window)) errs.push(`${rel}: a skipped gate has to be reported on stderr, not logged as if it ran`);
+      // …and it has to say *why*. Binding and printing the error is what separates "the package is missing" from
+      // "the package is there and refused to load" — this branch spent a round convinced of the first because the
+      // catch threw the error away, and the sentence it printed was a guess dressed as a diagnosis.
+      if (!/^catch\s*\(\s*[A-Za-z_$][\w$]*\s*\)/.test(src.slice(catchAt, catchAt + 40))) {
+        errs.push(`${rel}: the catch discards the error, so the skip message can only guess at the cause`);
+      }
+      if (!/err\s*&&\s*err\.code|\.message/.test(window)) {
+        errs.push(`${rel}: the skip branch prints a fixed sentence instead of the failure it caught`);
+      }
     }
     record('gate', 'the mount-level checks fail loudly instead of passing while skipping', errs);
   }
