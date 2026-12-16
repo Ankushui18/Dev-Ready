@@ -80,7 +80,7 @@ export function tidySvgMarkup(rawSvg: string): string {
   // `style="…"` reduced to its real declarations; empty then means the attribute goes.
   out = out.replace(/\s+style\s*=\s*(?:"([^"]*)"|'([^']*)')/gi, (_match, dq?: string, sq?: string) => {
     const body = String(dq ?? sq ?? '');
-    let kept = body.replace(STYLE_NOISE, '$1').replace(/^(;|,)+/, '').replace(/;+/g, ';').trim().replace(/;$/, '');
+    const kept = body.replace(STYLE_NOISE, '$1').replace(/^(;|,)+/, '').replace(/;+/g, ';').trim().replace(/;$/, '');
     if (kept && kept !== ';') return ` style="${kept.trim().replace(/^;+/, '')}"`;
     return '';
   });

@@ -25,8 +25,24 @@ export default async function handler(req, res) {
   if (req.method === 'OPTIONS') return res.status(204).end();
   if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed', requestId });
 
-  // Only guard when a secret is configured, so local dev and any self-host without cron stay usable.
   const expected = (process.env.CRON_SECRET || '').trim();
+
+  /**
+   * The route reads the store and sweeps expired rows, so an open one on a public host is a free request amplifier
+   * for anyone who finds it — and the response used to be `Cache-Control: public, max-age=3600`, which is the right
+   * call for a ping that already did its work but also means a stranger can be served the sweep's result. On
+   * production this now refuses outright rather than trusting nobody will look. Local dev and a self-host without
+   * cron stay usable, which is what the original comment was protecting.
+   */
+  if (!expected && (process.env.VERCEL_ENV || process.env.NODE_ENV) === 'production') {
+    logEvent('error', '/api/keepalive', 'keepalive_unconfigured', { requestId });
+    return res.status(503).json({
+      error: 'Keepalive is disabled until CRON_SECRET is set on this deployment.',
+      reason: 'cron_secret_unset',
+      requestId
+    });
+  }
+
   if (expected) {
     const header = typeof req.headers?.authorization === 'string' ? req.headers.authorization : '';
     const bearer = header.startsWith('Bearer ') ? header.slice(7).trim() : '';

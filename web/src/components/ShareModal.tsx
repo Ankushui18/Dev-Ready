@@ -310,7 +310,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
                 {meta?.backend === 'hash'
                   ? 'Permanent portable link · Full inspection & codegen · No login needed'
                   : meta?.backend === 'upstash' || meta?.backend === 'supabase' || meta?.durable
-                    ? `Can inspect & copy code · ${meta.ttlDays}d · E2E encrypted · survives restarts`
+                    ? `Can inspect & copy code · ${meta.ttlDays}d · encrypted in your browser · survives restarts`
                     : 'Opens full interactive inspection, redlines & codegen in any browser'}
               </div>
             </div>

@@ -403,7 +403,7 @@ try {
   // -------------------- 2. Multi-User Team Sync Collaboration --------------------
   await runTest('Team Sync: multi-user status transitions, comments, resolve, delete & validation', async () => {
     runtimeMod.__resetRuntimeForTests();
-    const room = 'share-teamRoom99';
+    const room = 'share-3f1a9c2b7d4e6f80';
 
     // Alice updates status to in-progress & pins a comment
     let r = makeMockRes();
@@ -671,7 +671,7 @@ try {
     await syncHandler(
       {
         method: 'POST',
-        query: { room: 'share-room1234' },
+        query: { room: 'share-kQ2vN8xR4tB7' },
         headers: {
           origin: 'https://evil-attacker.example',
           'sec-fetch-site': 'cross-site',
@@ -689,7 +689,7 @@ try {
     await syncHandler(
       {
         method: 'POST',
-        query: { room: 'share-room1234' },
+        query: { room: 'share-kQ2vN8xR4tB7' },
         headers: {
           origin: 'https://devready-studio.vercel.app',
           'content-type': 'application/json'
@@ -1024,7 +1024,13 @@ try {
     assert.ok(!ldGraph.some(node => node['@type'] === 'FAQPage'),
       'FAQPage markup describes text a visitor must be able to see, so it waits for the prerendered page');
     const trustHtml = renderToStaticMarkup(React.createElement(TrustSecurityModal, { onClose: noop }));
-    assert.ok(trustHtml.includes('Zero-Knowledge Share Encryption') && trustHtml.includes('AES-256-GCM'));
+    // The pillar has to describe what the client really does — AES-256-GCM before upload, key in the fragment.
+    // It used to assert the panel said "Zero-Knowledge", which is a claim /api/handoff does not support:
+    // the server keeps the link's name, permissions, view count and a per-open audit entry in plaintext, and a
+    // client without WebCrypto may upload `enc: false`. Pin the behaviour, not the slogan (tests/ui-safety.js
+    // is what fails the build if the phrase comes back).
+    assert.ok(trustHtml.includes('Encrypted in your browser, before upload') && trustHtml.includes('AES-256-GCM'));
+    assert.ok(!/Zero-Knowledge/i.test(trustHtml), 'the trust panel must not claim zero-knowledge');
     assert.ok(trustHtml.includes('not affiliated with or endorsed by Figma, Inc.'));
 
     // PWA Installable Desktop App & Offline Service Worker

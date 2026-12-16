@@ -674,7 +674,7 @@ export const App: React.FC = () => {
     }
     const savedList: DevReadyBundle[] = [];
     setScreens(prev => {
-      let nextList = [...prev];
+      const nextList = [...prev];
       const inserted: DevReadyBundle[] = [];
       for (const bundle of incoming) {
         const existingIdx = nextList.findIndex(

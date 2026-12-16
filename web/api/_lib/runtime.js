@@ -101,11 +101,29 @@ export function getClientIpHash(req) {
   const xffIp = xff.length > 0 ? xff[xff.length - 1] : '';
 
   const raw = vercelIp || cfIp || realIp || xffIp || req?.socket?.remoteAddress || 'unknown';
-  return crypto.createHash('sha256').update(`devready-ip:${raw}`).digest('hex').slice(0, 16);
+  // SHA-256 of a literal string is a lookup table: an IPv4 address space is 4.3 billion values, and a pepper
+  // that ships in public source is not a secret. With DEVREADY_IP_SALT set this becomes an HMAC, so reversing
+  // the stored viewer key needs the deployment's secret rather than a laptop and an afternoon. Without it the
+  // hash is still stable (the feature works) and PRIVACY.md's wording is what has to stay honest.
+  const pepper = process.env.DEVREADY_IP_SALT;
+  return pepper
+    ? crypto.createHmac('sha256', pepper).update(String(raw)).digest('hex').slice(0, 16)
+    : crypto.createHash('sha256').update(`devready-ip:${raw}`).digest('hex').slice(0, 16);
 }
 
-/** Determine whether an Origin header belongs to a trusted DevReady deployment or local dev host */
-export function isTrustedOrigin(origin, req) {
+/**
+ * Determine whether an Origin header belongs to a trusted DevReady deployment or local dev host.
+ *
+ * `patternHosts` is the difference between "this origin may read" and "this origin may write". The two patterns
+ * below match hosts that are **not ours to control**: any Vercel account can create a project named
+ * `devready-studio-anything`, and any e2b user has a host under `.e2b.app`. They exist so a developer's preview
+ * deployment or agent sandbox can talk to the API without editing env vars, which is fine for GETs and for the
+ * CORS echo, and is not fine as an answer to "did this cross-site write come from us?".
+ *
+ * State-changing requests therefore pass `patternHosts: false`, leaving only three ways in: the request is
+ * same-origin, it is the exact production host, or an operator listed it in `DEVREADY_ALLOWED_ORIGINS`.
+ */
+export function isTrustedOrigin(origin, req, { patternHosts = true } = {}) {
   if (!origin || typeof origin !== 'string') return false;
   let parsed;
   try {
@@ -120,20 +138,21 @@ export function isTrustedOrigin(origin, req) {
   const reqHostRaw = String(req?.headers?.['x-forwarded-host'] || req?.headers?.host || '').split(':')[0].toLowerCase();
   if (reqHostRaw && host === reqHostRaw) return true;
 
-  // Production & Vercel preview domains for DevReady Studio
+  // The production host is trusted for reads and writes alike.
   if (host === 'devready-studio.vercel.app') return true;
-  if (/^devready-studio-[a-z0-9-]+\.vercel\.app$/.test(host)) return true;
 
-  // Local dev & sandbox previews
-  if (host === 'localhost' || host === '127.0.0.1') return true;
-  if (/^[a-z0-9-]+\.e2b\.app$/.test(host)) return true;
-
-  // Optional custom domain allowlist via env
+  // Optional custom domain allowlist via env — also the escape hatch for a preview deployment that must write.
   const extra = (process.env.DEVREADY_ALLOWED_ORIGINS || '')
     .split(',')
     .map(s => s.trim().toLowerCase())
     .filter(Boolean);
   if (extra.includes(origin.toLowerCase()) || extra.includes(host)) return true;
+
+  // Below here: conveniences that match hosts anyone can register, so they never authorise a write.
+  if (!patternHosts) return false;
+  if (/^devready-studio-[a-z0-9-]+\.vercel\.app$/.test(host)) return true;
+  if (host === 'localhost' || host === '127.0.0.1') return true;
+  if (/^[a-z0-9-]+\.e2b\.app$/.test(host)) return true;
 
   return false;
 }
@@ -164,10 +183,11 @@ export function checkBotGuard(req, { requireTrustedOrigin = false, requireJsonOn
     const origin = typeof headers.origin === 'string' ? headers.origin.trim() : '';
     const secFetchSite = typeof headers['sec-fetch-site'] === 'string' ? headers['sec-fetch-site'].toLowerCase() : '';
 
-    if (origin && !isTrustedOrigin(origin, req)) {
+    // Writes only accept an origin this deployment actually controls (see isTrustedOrigin).
+    if (origin && !isTrustedOrigin(origin, req, { patternHosts: false })) {
       return { ok: false, status: 403, error: 'Cross-origin request blocked.', reason: 'untrusted_origin' };
     }
-    if (secFetchSite === 'cross-site' && !isTrustedOrigin(origin, req)) {
+    if (secFetchSite === 'cross-site' && !isTrustedOrigin(origin, req, { patternHosts: false })) {
       return { ok: false, status: 403, error: 'Cross-site write request blocked.', reason: 'cross_site_fetch' };
     }
   }
@@ -672,7 +692,27 @@ export async function kvDelete(key, route = '/api') {
   }
 
   const deletedFromMem = memoryKv.delete(key);
-  return { deleted: deletedFromRemote || deletedFromMem };
+
+  /**
+   * `deleted` has to mean "removed from the backend that holds the record", not "something reported success".
+   * The old expression was `deletedFromRemote || deletedFromMem`, and in production the memory map never contains
+   * a durable key, so a failed store DELETE could still be answered by a local `true` from a key that happened to
+   * be cached there. Revoked links came back.
+   *
+   * So the answer follows whoever owns the data: a memory-only deployment deletes from the map, and anything with
+   * a durable store has to hear from the store. Callers that *revoke* something must check this and answer 5xx —
+   * reporting `revoked: true` when the row is alive is worse than an outage, because the user stops trying.
+   */
+  const ownsKey = store.kind === 'memory' ? deletedFromMem : deletedFromRemote;
+  if (!ownsKey) {
+    logEvent('warn', route, 'storage_delete_unconfirmed', { key: key.slice(0, 48), backend: store.kind });
+  }
+  return {
+    deleted: ownsKey,
+    backend: store.kind,
+    durable: store.kind !== 'memory',
+    ...(ownsKey ? {} : { reason: 'delete_not_confirmed' })
+  };
 }
 
 /** Which backend the API is actually talking to, checked the way the health route wants it. */
@@ -750,13 +790,13 @@ async function evalWindowLimit(scope, ipHash, limit, windowSec) {
     // the old number and sail past the limit. See devready_incr in web/supabase/schema.sql.
     try {
       count = await supabaseIncr(store.supabase, rlKey, windowSec + 5, 1);
-      return { count, limit, remaining: Math.max(0, limit - count), resetAtSec, retryAfterSec };
+      return { count, limit, remaining: Math.max(0, limit - count), resetAtSec, retryAfterSec, degraded: false };
     } catch (err) {
       logEvent('warn', '/api', 'ratelimit_fallback', {
         reason: err instanceof Error ? err.message : 'unknown'
       });
       count = incrementMemoryWindow(rlKey, windowSec);
-      return { count, limit, remaining: Math.max(0, limit - count), resetAtSec, retryAfterSec };
+      return { count, limit, remaining: Math.max(0, limit - count), resetAtSec, retryAfterSec, degraded: true };
     }
   }
 
@@ -773,21 +813,48 @@ async function evalWindowLimit(scope, ipHash, limit, windowSec) {
       } else {
         throw new Error(`Upstash INCR ${res.status}`);
       }
+      return { count, limit, remaining: Math.max(0, limit - count), resetAtSec, retryAfterSec, degraded: false };
     } catch {
       count = incrementMemoryWindow(rlKey, windowSec);
+      return { count, limit, remaining: Math.max(0, limit - count), resetAtSec, retryAfterSec, degraded: true };
     }
-  } else {
-    count = incrementMemoryWindow(rlKey, windowSec);
   }
 
-  return { count, limit, remaining: Math.max(0, limit - count), resetAtSec, retryAfterSec };
+  // No durable store configured: this is the deployment's chosen mode, not an outage. A local or memory-backed
+  // deploy has always counted requests per instance, and `/api/handoff` already answers `durable: false` so the
+  // app offers a portable link instead. Treating it as `degraded` would make `failClosed` refuse every write and
+  // turn a development deployment into a 503 — which is exactly what the web suite caught on the first run.
+  // `degraded` therefore means "a durable store was configured and did not answer", and nothing else.
+  count = incrementMemoryWindow(rlKey, windowSec);
+  return { count, limit, remaining: Math.max(0, limit - count), resetAtSec, retryAfterSec, degraded: false };
+}
+
+/**
+ * Build a rate-limit scope from a fixed vocabulary.
+ *
+ * A scope is part of a KV key (`devready:rl:<scope>:<ip>:<bucket>`), so a scope that contains anything the
+ * client controls is two bugs at once: every new value opens a fresh bucket, which makes the limit
+ * unreachable, and each one writes a row that has to be swept. `action` fields in request bodies are exactly
+ * that — a caller can send a new string per request for free. So routes name the actions they actually
+ * branch on, and everything else collapses into one bucket that is still limited.
+ */
+export function rateScope(route, action, known = [], fallback = 'other') {
+  // A non-array vocabulary is a caller bug, and the failure mode is silent: `'callback'.includes('')` is true,
+  // so a string would let every request through on one empty bucket. Reject it rather than honour it.
+  const list = Array.isArray(known) ? known : [];
+  const a = String(action || '').trim().toLowerCase().slice(0, 24);
+  return `${route}:${a && list.includes(a) ? a : fallback}`;
 }
 
 /**
  * Dual-window per-IP rate limiter (optional short burst window + sustained window)
  * backed by Upstash Redis when configured, falling back to bounded in-memory counters.
+ *
+ * `failClosed: true` turns the in-memory fallback off for a route that cannot afford an unbounded caller —
+ * a per-instance counter in a scale-to-zero runtime is not a limit, it is a polite suggestion. Reads should
+ * stay open (a 500 in KV should not take the product down); writes and publishes should not.
  */
-export async function checkRateLimit(req, res, scope, { limit, windowSec, burstLimit, burstWindowSec = 10 }) {
+export async function checkRateLimit(req, res, scope, { limit, windowSec, burstLimit, burstWindowSec = 10, failClosed = false }) {
   const ipHash = getClientIpHash(req);
 
   // Check rapid bot burst first when configured
@@ -804,6 +871,15 @@ export async function checkRateLimit(req, res, scope, { limit, windowSec, burstL
   }
 
   const sustained = await evalWindowLimit(scope, ipHash, limit, windowSec);
+  if (failClosed && sustained.degraded) {
+    // The store that makes the limit real is not answering. A route that opted into failClosed would rather
+    // shed this request than accept an unlimited one; the caller retries in a few seconds.
+    res.setHeader('Retry-After', '5');
+    res.setHeader('X-RateLimit-Limit', String(limit));
+    res.setHeader('X-RateLimit-Remaining', '0');
+    recordMetric('ratelimit_store_error', 1).catch(() => {});
+    return { allowed: false, storeError: true, count: sustained.count, limit, remaining: 0, retryAfterSec: 5 };
+  }
   res.setHeader('X-RateLimit-Limit', String(sustained.limit));
   res.setHeader('X-RateLimit-Remaining', String(sustained.remaining));
   res.setHeader('X-RateLimit-Reset', String(sustained.resetAtSec));

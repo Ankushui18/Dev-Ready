@@ -19,9 +19,9 @@ jobs:
       matrix:
         node: ['20.19.0', '22.13.0', '24.0.0']
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: ${{ matrix.node }}
           cache: npm
@@ -48,9 +48,9 @@ jobs:
     name: Web Studio (typecheck + build + regression)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '22.13.0'
           cache: npm
@@ -58,6 +58,12 @@ jobs:
 
       - name: Install Web Studio dependencies
         run: npm --prefix web ci
+
+      - name: ESLint over web/src
+        # Added because the audit was right that `npm run lint` never looked at the studio: the root config
+        # covered the plugin, the tests and the scripts, and web/src — 100+ files, the whole product — had only
+        # tsc and a build. It found no correctness bugs, which is worth knowing either way.
+        run: npm --prefix web run lint
 
       - name: TypeScript typecheck
         run: npm --prefix web run typecheck
@@ -80,9 +86,9 @@ jobs:
     name: Browser (panel + preview sandbox)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '22.13.0'
           cache: npm
@@ -90,7 +96,7 @@ jobs:
       - name: Install browser test dependencies
         run: npm ci --engine-strict
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
 
@@ -112,14 +118,14 @@ jobs:
   release:
     name: Release ZIP
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, browser]
+    needs: [test, browser, web-studio]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '22'
 

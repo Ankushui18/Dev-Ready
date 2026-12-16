@@ -13,8 +13,8 @@ export const TrustSecurityModal: React.FC<TrustSecurityModalProps> = ({ onClose 
   const pillars = [
     {
       icon: Lock,
-      title: 'Zero-Knowledge Share Encryption',
-      body: 'Cloud share links are encrypted in your browser with AES-256-GCM before upload. The decryption key stays in the URL hash (#k=...) and is never transmitted to our server.'
+      title: 'Encrypted in your browser, before upload',
+      body: 'Cloud share links are encrypted client-side with AES-256-GCM. The key stays in the URL hash (#k=...) and is never sent to us, so the design is readable only by someone you gave the link to. The link itself is the secret, and the server does keep in the clear that it exists, its name, its permissions, its view count and one audit entry per open. So share the URL, not the fact of it.'
     },
     {
       icon: KeyRound,

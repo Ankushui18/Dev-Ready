@@ -37,13 +37,48 @@ export function saveAuthorName(name: string): void {
   }
 }
 
+const ROOM_SALT_KEY = 'devready-sync-room-salt-v1';
+
+/**
+ * `/api/sync` has no accounts, so the room id is the only thing that says "this thread is yours" — a room derived
+ * purely from a typed screen name ("scr-design-1") was enumerable, and the same string ships in exported code and
+ * ZIPs. Local screens therefore carry a per-device random tail: stable across reloads, long enough that guessing
+ * somebody else's room is not a thing you can do with a word list. Shared links need none, because their handoff
+ * code is already 12–16 random characters.
+ */
+function roomSalt(screenId: string): string {
+  let map: Record<string, string> = {};
+  try {
+    map = JSON.parse(localStorage.getItem(ROOM_SALT_KEY) || '{}') as Record<string, string>;
+  } catch {
+    map = {};
+  }
+  if (!map[screenId]) {
+    const bytes = new Uint8Array(9);
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+      crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    map[screenId] = Array.from(bytes)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    try {
+      localStorage.setItem(ROOM_SALT_KEY, JSON.stringify(map));
+    } catch {
+      // A private-mode browser just means a fresh room per session: still unguessable, just not durable.
+    }
+  }
+  return map[screenId];
+}
+
 /** Stable sync room key for a screen or shared ?s= link */
 export function makeSyncRoomId(screenId: string, shareId?: string | null): string {
   if (shareId && /^[A-Za-z0-9_-]{4,32}$/.test(shareId)) {
     return `share-${shareId}`;
   }
-  const clean = screenId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 52);
-  return `scr-${clean || 'default'}`;
+  const clean = screenId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 40);
+  return `scr-${clean || 'screen'}-${roomSalt(screenId)}`;
 }
 
 function readLocalCache(room: string): TeamSyncState {

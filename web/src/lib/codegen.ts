@@ -1868,7 +1868,7 @@ function renderInsp(){
   insp.innerHTML = '<div style="font-size:15px;font-weight:600">'+esc(l.name)+'</div><div style="color:#9ca3af;margin-top:2px">'+esc(l.type)+'</div>'
     + '<div class="meta"><div class="kv"><span>Width × Height</span><b>'+Math.round(l.width)+' × '+Math.round(l.height)+'px</b></div><div class="kv"><span>Position</span><b>X '+Math.round(l.x)+' · Y '+Math.round(l.y)+'</b></div></div>'
     + (l.text ? '<h3>Text Content</h3><pre>'+esc(l.text)+'</pre>' : '')
-    + (l.rotation && Math.abs(l.rotation) > 0.01 ? '<div class=\"meta\"><div class=\"kv\"><span>Rotation</span><b>'+(Math.round(l.rotation*10)/10)+'°</b></div></div>' : '')
+    + (l.rotation && Math.abs(l.rotation) > 0.01 ? '<div class="meta"><div class="kv"><span>Rotation</span><b>'+(Math.round(l.rotation*10)/10)+'°</b></div></div>' : '')
     + '<h3>CSS</h3><pre>'+esc(css.join('\\n'))+'</pre>'
     + '<h3>Design Tokens</h3><pre>'+esc(TOKENS_CSS)+'</pre>';
 }

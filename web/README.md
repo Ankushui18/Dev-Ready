@@ -76,9 +76,7 @@ through where a browser would still understand it and dropped where a generated 
 |---|---|---|
 | **1-Click Encrypted Link** | Companion plugin (`web/figma-bridge-plugin/`) compresses + **AES-256-GCM encrypts** the frame locally, uploads ciphertext to Vercel `/api/handoff` (7-day TTL in Supabase/Postgres or Upstash Redis — both free at this scale, see *Deploy to Vercel* below), and opens `https://your-app.vercel.app/?s=<id>#k=<key>` directly. Server never sees the key (`#k=`). | **$0 / month** |
 | **Offline Clipboard Bridge** | Click **Copy for Web** → opens Web Studio, which reads the code off the clipboard and opens that design (no keystroke in Chrome; `Ctrl+V` / `Cmd+V` is the fallback wherever the browser asks first). Works with zero server and unlimited size. | **$0 forever** |
-| **Durable store** | `/api/handoff`, team sync, MCP tokens and the rate limiter share one key→JSON store: Supabase/Postgres (`SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY`, schema in [`web/supabase/schema.sql`](supabase/schema.sql)) or Upstash Redis. Nothing works only with it — without one the store is per-instance memory and share links fall back to portable `#b=` URLs. In `npm run dev` only `/api/handoff` is served locally, so point `SUPABASE_URL` at your project from `web/.env.local` (git-ignored — it holds a secret) and the short-link path is testable without
-   deploying. If the store host is unreachable the response says `degraded: true`, which is also how you
-   can tell the file was read at all. | **$0 / month** |
+| **Durable store** | `/api/handoff`, team sync, MCP tokens and the rate limiter share one key→JSON store: Supabase/Postgres (`SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY`, schema in [`web/supabase/schema.sql`](supabase/schema.sql)) or Upstash Redis. Nothing works only with it — without one the store is per-instance memory and share links fall back to portable `#b=` URLs. In `npm run dev` only `/api/handoff` is served locally, so point `SUPABASE_URL` at your project from `web/.env.local` (git-ignored — it holds a secret) and the short-link path is testable without deploying. If the store host is unreachable the response says `degraded: true`, which is also how you can tell the file was read at all. | **$0 / month** |
 | **Portable `.html` / `.devready.json`** | Export a self-contained interactive `.html` inspect file or `.devready.json` bundle to share on Slack/Drive. | **$0 forever** |
 
 **What travels.** A share code (`DEVREADY1:…`) and a portable `#b=` link carry the inspectable screen —
@@ -155,9 +153,10 @@ plus `CRON_SECRET`, because `web/vercel.json` also schedules `GET /api/keepalive
 plan a project pauses when nothing touches it, and Postgres cannot schedule its own cleanup, so that one
 route pings the store *and* deletes rows whose `expires_at` has passed. Vercel Hobby allows one invocation a
 day and sends `Authorization: Bearer $CRON_SECRET`; `/api/keepalive` requires that header whenever the
-variable exists, so the URL is not a public "please sweep my database" endpoint. Without `CRON_SECRET` set
-the route stays open (that is what makes local dev work) — which is exactly why it is set in the deploy
-before this ships.
+variable exists, so the URL is not a public "please sweep my database" endpoint. It used to stay **open** when the
+variable was missing, which was justified by local development and left any deployment that forgot the secret
+exposing a route that reads the store and deletes rows. Now a missing `CRON_SECRET` on `VERCEL_ENV=production`
+answers **503 `cron_secret_unset`**, and dev plus self-hosting without cron stay open.
 
 ---
 
@@ -221,6 +220,7 @@ npm --prefix web run check:reload
 cd web
 npm install
 npm run dev
+npm run lint      # ESLint over src/ (0 errors; the warnings are hook-dependency advisories)
 ```
 
 Open `http://localhost:5173`. Both the Web Studio and local `/api/handoff` encrypted share links work out of the box.
@@ -244,18 +244,27 @@ Open `http://localhost:5173`. Both the Web Studio and local `/api/handoff` encry
    pins one explicitly. `GET /api/health` reports which store answered (`backend`, `ok`), and
    `/api/handoff` answers `durable: true` only when the row outlives the request — which is exactly what
    the app and the bridge plugin use to decide between a short link and a portable one. With neither
-   `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` also turn on the shared team workspace (`/api/project`, see
-   above) — the same table, the same TTL discipline, one extra function (`devready_cas`) for the write check.
-   `CRON_SECRET` is the third var worth setting: it guards the daily `/api/keepalive` route that pings the
-   database (a free-tier Supabase project pauses when idle) and sweeps expired rows.
-
-   When both are set, Upstash wins (native TTL, cheaper `INCR`); `DEVREADY_STORE=supabase|upstash|memory`
-   pins one explicitly. `GET /api/health` reports which store answered (`backend`, `ok`), and
-   `/api/handoff` answers `durable: true` only when the row outlives the request — which is exactly what
-   the app and the bridge plugin use to decide between a short link and a portable one. With neither
    configured the store is a per-instance in-memory map: links work until the next cold start, so the
    portable link is offered instead. The service-role key is server-only — it never reaches a browser, and
    RLS is enabled with no policies, so the anon key reads nothing.
+
+   The same two Supabase variables also turn on the shared team workspace (`/api/project`) — one table, the
+   same TTL discipline, and one extra function (`devready_cas`) so a second writer cannot clobber the first.
+   `CRON_SECRET` is the third var worth setting: it guards the daily `/api/keepalive` route that pings the
+   database (a free-tier Supabase project pauses when idle) and sweeps expired rows.
+
+   Two more decide who may talk to the API, and neither has a usable default:
+
+   | Var | What it does | If you leave it unset |
+   | --- | --- | --- |
+   | `DEVREADY_ALLOWED_ORIGINS` | comma-separated origins allowed to make **writes** (`POST`/`DELETE`) cross-origin | only the production host and same-origin calls can write; a preview deployment that posts to the production API is refused with 403 |
+   | `DEVREADY_IP_SALT` | turns the stored viewer digest into an HMAC | the digest is a plain SHA-256 of the address, and an IPv4 space is enumerable — see [PRIVACY.md](../PRIVACY.md) |
+
+   Vercel preview URLs and `*.e2b.app` sandbox hosts are accepted for reads and for same-origin writes with no
+   configuration, because both patterns match hosts anyone can register. That is why they are not enough for a
+   write against someone else's deployment: a page on `devready-studio-whatever.vercel.app` can load a
+   `/api/handoff?id=…` but cannot POST to one. Add the exact host to `DEVREADY_ALLOWED_ORIGINS` when it is
+   yours and it genuinely needs to write.
 
    **Before this faces real traffic, rotate the two credentials that were created programmatically.** A
    project made through the API keeps whatever `db_pass` was passed at creation, and the service-role key

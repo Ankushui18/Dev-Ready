@@ -74,10 +74,16 @@ export default async function handler(req, res) {
   }
 
   // Dual-window rate limit: burst protection + sustained per-minute ceiling
+  // Creating a handoff is the one write that leaves something behind for 30 days, so it is the one that must
+  // not be governed by a per-instance counter. Reads stay fail-open: a KV blip should not lock anyone out of a
+  // link they were already looking at.
   const rlCfg = req.method === 'POST'
-    ? { limit: 30, windowSec: 60, burstLimit: 12, burstWindowSec: 10 }
+    ? { limit: 30, windowSec: 60, burstLimit: 12, burstWindowSec: 10, failClosed: true }
     : { limit: 120, windowSec: 60 };
   const rl = await checkRateLimit(req, res, `handoff:${req.method}`, rlCfg);
+  if (rl.storeError) {
+    return res.status(503).json({ error: 'Sharing is briefly unavailable — retry in a few seconds.', requestId });
+  }
   if (!rl.allowed) {
     logEvent('warn', '/api/handoff', 'rate_limited', { requestId, method: req.method });
     return res.status(429).json({
@@ -186,7 +192,25 @@ export default async function handler(req, res) {
       if (!record.revokeHash || !safeEqual(record.revokeHash, hashSecret(token))) {
         return res.status(403).json({ error: 'Invalid revoke token', requestId });
       }
-      await kvDelete(keyFor(id), '/api/handoff');
+      const del = await kvDelete(keyFor(id), '/api/handoff');
+      if (!del.deleted) {
+        // The owner is holding a live link and was told it is gone. Say so, and say it with a status code, so the
+        // panel can offer a retry instead of printing "revoked".
+        recordMetric('revoke_failed', 1).catch(() => {});
+        logEvent('error', '/api/handoff', 'handoff_revoke_unconfirmed', {
+          requestId,
+          id,
+          backend: del.backend,
+          durationMs: Date.now() - startedAt
+        });
+        return res.status(502).json({
+          error: 'The link could not be revoked right now — it is still active. Please try again.',
+          reason: del.reason || 'delete_not_confirmed',
+          revoked: false,
+          retry: true,
+          requestId
+        });
+      }
       recordMetric('handoffs_revoked', 1).catch(() => {});
       logEvent('info', '/api/handoff', 'handoff_revoked', {
         requestId,

@@ -265,7 +265,15 @@ def run_suite() -> None:
             page.locator("button[aria-label='Security and privacy']").click()
             trust_dialog = page.locator("[role='dialog'][aria-label='Security and privacy architecture']")
             trust_dialog.wait_for(state="visible", timeout=5000)
-            assert "Zero-Knowledge Share Encryption" in trust_dialog.inner_text()
+            # The pillar has to name what the client really does. This line used to assert the panel contained
+            # "Zero-Knowledge Share Encryption" — a claim /api/handoff does not support, since it keeps a link's
+            # name, permissions, view count and one audit entry per open in plaintext. A test that pins a slogan
+            # cannot fail while the slogan is wrong; it fails only when somebody edits the copy.
+            trust_text = trust_dialog.inner_text()
+            assert "Encrypted in your browser, before upload" in trust_text
+            assert "AES-256-GCM" in trust_text
+            assert "zero-knowledge" not in trust_text.lower(), "the panel may not claim zero-knowledge"
+            assert "end-to-end encrypted" not in trust_text.lower(), "the server is an endpoint that stores ciphertext"
             page.keyboard.press("Escape")
             trust_dialog.wait_for(state="hidden", timeout=5000)
             print("  ✓ Workspace Home, compact + Import popover, Import & Security/Privacy modals")
@@ -505,10 +513,61 @@ def run_suite() -> None:
             hpage.wait_for_function("() => document.body.innerText.includes('Screens (1)')", timeout=8000)
             print("  ✓ Figma handoff opens an empty workspace and the paste prompt retires on arrival")
 
+            # 9. Reduced motion, measured in the engine rather than read out of the stylesheet. The CSS check in
+            # tests/ui-safety.js can tell that the block exists and that `.spin` is named inside it; it cannot
+            # tell that the media query still means *reduced motion*, that the wildcard actually wins over the
+            # author rule, or that the busy spinner kept its loop. A rule swapped to `@media (min-width: 1px)`
+            # passes a text scan and animates anyway, so both halves are asserted here: the same probe element,
+            # two contexts, different durations.
+            probe = """() => {
+                const btn = document.createElement('div');
+                btn.className = 'fig-btn-primary';
+                const spin = document.createElement('div');
+                spin.className = 'spin';
+                document.body.append(btn, spin);
+                const cb = getComputedStyle(btn);
+                const cs = getComputedStyle(spin);
+                const out = {
+                    transition: cb.transitionDuration,
+                    animDuration: cs.animationDuration,
+                    animCount: cs.animationIterationCount,
+                    reduce: window.matchMedia('(prefers-reduced-motion: reduce)').matches
+                };
+                btn.remove(); spin.remove();
+                return out;
+            }"""
+            def seconds(value):
+                head = (value or "0s").split(",")[0].strip()
+                return float(head.replace("ms", "").replace("s", "")) / (1000 if head.endswith("ms") else 1)
+
+            full_ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+            full_page = full_ctx.new_page()
+            full_page.goto(base_url, wait_until="networkidle")
+            normal = full_page.evaluate(probe)
+            reduced_ctx = browser.new_context(viewport={"width": 1280, "height": 800}, reduced_motion="reduce")
+            reduced_page = reduced_ctx.new_page()
+            reduced_page.goto(base_url, wait_until="networkidle")
+            calm = reduced_page.evaluate(probe)
+            full_ctx.close()
+            reduced_ctx.close()
+
+            assert calm["reduce"] is True, "the context did not actually ask for reduced motion"
+            assert normal["reduce"] is False, "the control context must be the animated one"
+            assert seconds(normal["transition"]) >= 0.05, f"the control has no transition to reduce ({normal['transition']})"
+            assert seconds(calm["transition"]) < 0.005, f"transition survived reduced motion ({calm['transition']})"
+            # 0.01ms rather than `none`: the browser still completes the transition, so an element whose entry
+            # animation carries its final opacity lands on that state instead of being stranded at the start.
+            assert seconds(calm["animDuration"]) > 0, "duration was zeroed rather than collapsed"
+            assert calm["animCount"] == "infinite", (
+                f"the busy spinner stopped meaning busy under reduced motion ({calm['animCount']})"
+            )
+            assert normal["animCount"] == "infinite", "the spinner loop is the baseline, not the exception"
+            print("  ✓ Reduced motion collapses transitions but keeps the spinner's busy loop")
+
             browser.close()
 
         assert not page_errors, f"Uncaught JS page errors detected: {page_errors}"
-        print("\nSummary: All 9 real-browser Playwright E2E checks PASSED (0 JS errors).\n")
+        print("\nSummary: All 10 real-browser Playwright E2E checks PASSED (0 JS errors).\n")
     finally:
         httpd.shutdown()
         httpd.server_close()

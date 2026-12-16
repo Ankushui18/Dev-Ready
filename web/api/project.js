@@ -30,6 +30,7 @@ import {
   applyCommonHeaders,
   checkBotGuard,
   checkRateLimit,
+  rateScope,
   generateRequestId,
   hashSecret,
   kvCas,
@@ -185,13 +186,20 @@ export default async function handler(req, res) {
   const action = typeof body.action === 'string' ? body.action : '';
   const id = cleanText(req.query?.id ?? body.id, 20);
 
+  // Only `ping` gets a looser ceiling, so only `ping` belongs in the key. Anything else a caller puts in
+  // `body.action` used to become part of `devready:rl:project:POST:<that>` — a free way to get a fresh bucket
+  // per request and a fresh KV row per guess. See rateScope() in _lib/runtime.js.
+  const scope = rateScope(`project:${method}`, action, ['ping']);
   const rlCfg =
     method === 'POST' && action === 'ping'
       ? { limit: 180, windowSec: 60 }
       : method === 'POST'
-        ? { limit: 40, windowSec: 60, burstLimit: 12, burstWindowSec: 10 }
+        ? { limit: 40, windowSec: 60, burstLimit: 12, burstWindowSec: 10, failClosed: true }
         : { limit: 240, windowSec: 60 };
-  const rl = await checkRateLimit(req, res, `project:${method}:${action || 'read'}`, rlCfg);
+  const rl = await checkRateLimit(req, res, scope, rlCfg);
+  if (rl.storeError) {
+    return res.status(503).json({ error: 'Workspace service is briefly unavailable — retry in a few seconds.', retryAfterSec: rl.retryAfterSec, requestId });
+  }
   if (!rl.allowed) {
     return res.status(429).json({ error: 'Too many workspace requests — slow down slightly.', retryAfterSec: rl.retryAfterSec, requestId });
   }
@@ -378,8 +386,21 @@ export default async function handler(req, res) {
       if (!token || !safeEqual(existing.value.tokenHash, hashSecret(token))) {
         return res.status(403).json({ error: 'The edit token is required to delete a workspace', requestId });
       }
-      await kvDelete(projectKey(id), '/api/project');
+      const del = await kvDelete(projectKey(id), '/api/project');
       await kvDelete(presenceKey(id), '/api/project');
+      if (!del.deleted) {
+        // A workspace that reports deleted while its row lives on is both a lie and a leak: the members think they
+        // have removed the design, and the id keeps serving it until the TTL.
+        recordMetric('project_delete_unconfirmed', 1).catch(() => {});
+        logEvent('error', '/api/project', 'project_delete_unconfirmed', { requestId, id, backend: del.backend });
+        return res.status(502).json({
+          error: 'The workspace could not be deleted right now — it is still reachable. Please try again.',
+          reason: del.reason || 'delete_not_confirmed',
+          deleted: false,
+          retry: true,
+          requestId
+        });
+      }
       recordMetric('workspaces_deleted', 1).catch(() => {});
       return res.status(200).json({ deleted: true, requestId });
     } catch (err) {

@@ -13,6 +13,7 @@ import {
   applyCommonHeaders,
   checkBotGuard,
   checkRateLimit,
+  rateScope,
   generateRequestId,
   logEvent,
   recordMetric,
@@ -85,12 +86,19 @@ export default async function handler(req, res) {
   const cfg = getOAuthConfig(req);
   const origin = getOrigin(req);
 
-  const rl = await checkRateLimit(req, res, `figma-auth:${action}`, {
+  // `action` arrives on the query string, so it is attacker text inside a rate-limit key. The four values this
+  // route branches on are the vocabulary; the rest share one bucket and one KV row.
+  const rl = await checkRateLimit(req, res, rateScope('figma-auth', action, ['callback', 'login', 'refresh', 'status']), {
     limit: 30,
     windowSec: 60,
     burstLimit: 10,
-    burstWindowSec: 10
+    burstWindowSec: 10,
+    // `callback` and `login` both create server-side session state, so they are the writes here.
+    failClosed: action === 'callback' || action === 'login'
   });
+  if (rl.storeError) {
+    return res.status(503).json({ error: 'Auth service is briefly unavailable — retry in a few seconds.', requestId });
+  }
   if (!rl.allowed) {
     logEvent('warn', '/api/figma-auth', 'rate_limited', { requestId, action });
     return res.status(429).json({ error: 'Too many auth requests — try again shortly.', requestId });

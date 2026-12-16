@@ -8221,6 +8221,29 @@ button.artboard-name.is-selected {
   white-space: pre-wrap;
   word-break: break-word;
 }
+.eb-confirm {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid rgba(230, 126, 34, 0.45);
+  border-radius: 8px;
+  background: rgba(230, 126, 34, 0.08);
+  color: #b06a1c;
+  font-size: 12.5px;
+  line-height: 1.5;
+  text-align: left;
+}
+
+.eb-cancel {
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+  color: inherit;
+}
+
 .eb-actions {
   display: flex;
   align-items: center;
@@ -9893,4 +9916,51 @@ button:focus-visible,
 .rg-ack-input {
   flex: 1;
   font-size: 10.5px;
+}
+
+/*
+ * Reduced motion (audit U-01). `styles.css` is 9,954 lines, 99 `transition:` declarations and three keyframe
+ * animations — `figModalIn`, `spin`, `team-pulse` — and until now there was no `prefers-reduced-motion` rule
+ * anywhere in `web/src`, so a visitor whose system asked for no animation still got the modal slide, a spinner
+ * looping forever, and a dot pulsing to mean "this is in conflict".
+ *
+ * Four deliberate choices, in the order they cost something to get wrong.
+ *
+ * `!important` is load-bearing here, not sloppy. `*` has the lowest specificity in the cascade, so a plain
+ * declaration loses to `.fig-btn-primary { transition: background 0.12s }` no matter where it sits in the
+ * stylesheet — which is exactly what the browser suite caught: the block existed, matched, and changed nothing
+ * (0.12s, 0.12s). Every rule below, including the ones that restore a loop, has to be important, or the
+ * wildcard it follows is decoration.
+ *
+ * Durations collapse to 0.01ms rather than to `none`: an entry animation that also carries the element's final
+ * opacity would otherwise stop at its start value. 0.01ms still completes the transition, so end states are
+ * reached and correct.
+ *
+ * The two loops that carry meaning instead of motion are re-declared, so they out-rank the wildcard: `.spin` is
+ * how the app says "still working" (RightInspector uses it on the Figma refresh, the photo upload and the
+ * starter-pack export), and the pulsing dot marks a live conflict. Removing either trades a vestibular trigger
+ * for hidden information, which is the wrong trade.
+ *
+ * `figModalIn` is left cut. It is decoration on a panel that is already there.
+ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0s !important;
+    scroll-behavior: auto !important;
+  }
+
+  .spin {
+    animation: spin 2.4s linear infinite !important;
+  }
+
+  .team-status-warn .team-status-dot,
+  .inspector-team-btn.is-conflict .inspector-team-dot {
+    animation: team-pulse 1.6s ease-in-out infinite !important;
+  }
 }

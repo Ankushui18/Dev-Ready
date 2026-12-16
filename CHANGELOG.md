@@ -5,6 +5,105 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 ## [Unreleased]
 
 ### Added
+- **ESLint now covers `web/src`.** The audit was right (P-03) that the root `npm run lint` covered the plugin, the
+  tests and the scripts and never once looked at the studio — 100+ files, the entire product, guarded only by `tsc`
+  and a build. The new config is deliberately narrow (unreachable code, swallowed catches, dead expressions,
+  conditional hooks) rather than `recommended` wholesale, because a linter that reports 300 style findings is a
+  linter that gets ignored; it currently reports **0 errors and 10 warnings** and CI fails on errors. It found no
+  correctness bugs in the studio, which is worth writing down as loudly as the findings it did produce: four
+  useless escapes, two `let`s that were never reassigned, and one `eslint-disable` comment that no longer
+  suppresses anything. Wiring it into CI also caught a mistake of mine: the step was added before the
+  `web/package.json` script was (the patch put the script behind an `if` that did not match, so it silently no-oped),
+  and CI failed with `Missing script: "lint"` — which the repository suite does not check, because it never runs
+  `npm --prefix web run lint`: a command nobody can invoke is not a gate, and the repository suite cannot catch
+  that because it calls the binaries directly rather than through the scripts CI runs.
+
+- **The gate now checks that CI can run what CI says it runs.** `.github/workflows/*.yml` are parsed for
+  `npm run <script>` steps and each script is looked up in the `package.json` its `--prefix` names; likewise every
+  bare binary a script shells out to must be a declared dependency, because `npm ci` installs the manifest and
+  nothing else. This is the direct descendant of the red job last round — a step calling `npm --prefix web run lint`
+  when no `lint` script had ever been added — which no test could see because the suite invokes binaries directly
+  instead of through the scripts the pipeline runs. Two mutations turn it red: a renamed step, an undeclared binary.
+- **`jsdom` is a declared devDependency of `web/`, not a `--no-save` install.** The reload/paste boot check
+  prints *"jsdom is not installed — skipping"* and exits successfully, so on a fresh clone — and on any machine
+  where someone ran `npm ci` after a reset — 13 mount-level checks were silently not running while the job stayed
+  green. The audit flagged the `--no-save` habit (X-14); the sharper problem is a gate step whose skip is a pass.
+
+- **CodeQL was written, reviewed and then withdrawn — P-03's other half, recorded so it does not look done.** The
+  audit asked for static analysis alongside lint; a workflow was added, pinned by SHA like the rest of CI, and every
+  push on this branch produced a run with **zero jobs**: no check-suite, no annotation, no retrievable log. The file
+  parses under a strict YAML loader with no duplicate keys and mirrors the CI workflow that passes, so the failure is
+  not in the YAML — this repository's code-scanning endpoints answer 403/404 and `has_security_and_analysis` is null,
+  which points at Code scanning being switched off in *Settings → Code security and analysis*, something no branch
+  can change. It is withdrawn rather than left as a job that can only ever be red, because a gate that always fails
+  is the same mistake as a gate that skips and passes. The reviewed file is one command away once CodeQL is enabled:
+  `git show 9cc95c5:.github/workflows/codeql.yml > .github/workflows/codeql.yml`.
+
+### Fixed
+- **A failed delete could be reported as a successful revoke.** `kvDelete` returned
+  `deleted: deletedFromRemote || deletedFromMem`, and in production the in-process map never holds a durable key —
+  so when the store's DELETE threw, a key that happened to be cached locally answered `true`, and all six call
+  sites ignored the return value anyway. `/api/handoff` and `/api/mcp` revoke and `/api/project` delete now check
+  it and answer **502 with `retry: true`** and a message that says the link is *still live*: telling someone their
+  secret share was revoked when it is not is worse than an outage, because they stop trying. The three best-effort
+  deletes on the read path (expired record, exhausted burn-after-N, final view) stay best-effort, because the
+  stored counter already refuses the next read. `deleted` now follows whichever backend owns the key.
+- **`/api/keepalive` was an anonymous ping target on production.** It only enforced `CRON_SECRET` when that
+  variable happened to be set, so a deployment that forgot it exposed a route that reads the store and sweeps
+  expired rows — and answered `Cache-Control: public, max-age=3600` on top. It now refuses with 503 on
+  `VERCEL_ENV=production` when the secret is missing, and local dev plus self-hosting without cron stay open.
+- **The error boundary deleted your work on the first click, and could not do the two things it advertised.**
+  `ErrorBoundary.tsx` called `indexedDB.deleteDatabase('devready-studio-db')` — every screen you had imported —
+  with no confirmation, while removing `devready:recents` and `devready:pinned`: key names the app stopped writing
+  long ago, so the button destroyed the database and silently failed at clearing recents and pinned. Deletion now
+  lives in one module (`web/src/lib/localData.ts`) that refuses to touch anything unless the caller passes
+  `confirmed: true` literally — not `'yes'`, not `1`, not `{}` — removes only the scopes it was named for, and
+  keeps credentials out of a design clear, because "the UI is stuck" is not a request to be signed out of Figma.
+  The panel asks first and lists what goes. Its key inventory is checked against the `devready-*` constants the
+  source actually writes, which found three more keys nothing described.
+- **`prefers-reduced-motion` did not exist.** 99 `transition:` declarations and three keyframe animations in a
+  9,954-line stylesheet, and no rule anywhere in `web/src`. Durations now collapse to `0.01ms` rather than `none`,
+  because an entry animation that also carries an element's final opacity would strand it at its start value. The
+  declarations are `!important`, which is not a style note: `*` is the weakest selector in the cascade, so the
+  first version of this block matched, existed in the sheet, and changed nothing — `.fig-btn-primary`'s own
+  `transition: background 0.12s` simply outranked it. The text scan passed that version; the Playwright suite,
+  which now measures the same probe element in two contexts, failed it with `0.12s, 0.12s`. The two loops that carry meaning rather than
+  motion — the busy `.spin` and the `.team-status-dot` pulse that marks a conflict — are re-declared after the
+  wildcard, and a test fails if either one loses its `infinite` keyword there.
+- **A Team Sync room was named after whatever you typed.** There are no accounts, so a room id is not an address,
+  it is the credential: whoever can name a room can post in it. Rooms for local screens were derived from the
+  screen's name (`scr-design-1`) — the same string that ships in exported code, READMEs and ZIPs — so a thread was
+  enumerable rather than merely private-to-the-link. Local rooms now end in a per-device random salt, and
+  `/api/sync` refuses to *create* a room whose last segment is shorter than the shortest id this product generates
+  (11 characters, a share code); rooms that already exist keep accepting writes, because their records are in the
+  store and nobody can hand their owner a new id. Writes gained a per-room counter keyed on a digest, alongside the
+  per-visitor one. PRIVACY.md now says the part users get wrong: an author name on a comment is a label, not an
+  identity, and a team thread is stored as plain JSON rather than encrypted the way a share link is.
+- **The trust panel claimed `zero-knowledge` and the command palette claimed `AES-256 E2E`.** Both were pinned by
+  the web suite — which is how a slogan becomes load-bearing: the test asserted the string was *present*. The copy
+  now describes what the client really does (AES-256-GCM before upload, key in the URL fragment) and what the
+  server keeps in the clear anyway (that a link exists, its name, permissions, view count, one audit entry per
+  open). The suite's assertion was rewritten to the behaviour, and `tests/ui-safety.js` scans user-visible string
+  literals — comments stripped, or it fails on prose about the Playwright suite — for the phrases that overreach.
+- **The serverless API had no tests, and the four P0s that needed them now have them.** An external audit arrived
+  claiming thirteen backend issues; none of `web/api/*.js` was reachable from `npm test`, so the coverage came
+  first and then the fixes it could prove. `rateScope()` keeps client-controlled `action` values out of rate-limit
+  keys (each one was a fresh bucket *and* a fresh KV row), `failClosed` refuses writes when a *configured* durable
+  store stops answering — while still serving them in a memory-backed deployment, which is a mode, not an outage —
+  and `isTrustedOrigin()` now requires same-origin, the exact production host, or `DEVREADY_ALLOWED_ORIGINS`
+  before a wildcard-matching host may **write**, because `devready-studio-*.vercel.app` and `*.e2b.app` are
+  patterns anyone can register. In `web/supabase/schema.sql` the `REVOKE/GRANT EXECUTE` pair for
+  `devready_incr` ran nine lines before the function existed — Postgres errors instead of shrugging, so a fresh
+  project could not be initialised — and a test now walks every function grant in the file to keep that order.
+  `DEVREADY_IP_SALT` turns the viewer digest into an HMAC (SHA-256 of an IPv4 address is a 4.3-billion-entry
+  lookup table, and a pepper in public source is not a secret).
+- **PRIVACY.md and the site copy said more than the code does.** "There is no IP log to keep" was written while
+  `/api/handoff` was appending a per-view audit entry containing an IP digest to each link's record, and
+  "zero-knowledge" was written while the server stored the share's bookkeeping, the MCP design context, and a
+  plaintext upload from any client without WebCrypto. Both now say what is secret (the design, because the key
+  never leaves the URL fragment) and what is not (that a link exists, who opened it, and roughly from where).
+
+### Added
 - **Asset exports now choose the container by what the bytes are, not by what the design tool declared.**
   `AssetEntry.format` says `PNG` for a photo the Assets panel re-encoded to `data:image/jpeg`, and the ZIP was
   believing it: a lossy JPEG got re-encoded into PNG at every density (same picture, several times the size), a
@@ -131,7 +230,6 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   this file is swallowed with `continue` — a 429 lost the photos *and* the icons silently. The vector pass is
   now a single capped call (`format=svg` without `scale`, 24 nodes) and the fill pass batches 24 ids per
   request instead of 12.
-### Fixed
 - **The crisp render must not beat a screenshot it cannot reproduce** (#59 follow-up). `hasCrispVectorTree`
   counted vectors and painted layers but never checked whether an `IMAGE` marker had pixels, so a deck whose
   hero photo failed to resolve lost the Figma screenshot — soft but faithful — and gained the light striped
@@ -157,7 +255,6 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   layer tree*, so the user saw a soft (and past 2.5x, deliberately blocky) copy of a design it could draw
   exactly. The vector tree wins whenever the deck actually has geometry to draw; the raster stays for decks that
   have none, and for QA diff mode, where comparing pixels is the whole feature.
-### Fixed
 - **Imported images stopped arriving at half resolution.** The design was not wrong — the *order* was. Both
   paths that ask Figma to rasterise a layer hardcoded `scale=1`: `fetchFillImageUrls` sent
   `format=png&scale=1`, and the deck-hydration path sent `format=jpg&scale=1`. Figma renders a node at
@@ -169,7 +266,6 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   bitmap is a megabyte nobody crops. Since `/v1/images` takes one format+scale per call, nodes are **bucketed**
   by request and each bucket is chunked at 12 ids — a deck of icons and heroes is now three calls instead of one
   wrong one. A pin asserts neither importer hardcodes a 1x raster again.
-### Fixed
 - **Underlined links and struck-through prices are no longer plain text.** `textDecoration` was read by neither
   importer — the grep this came out of returned 0 hits in the bridge, and neither `types.ts` nor `codegen.ts`
   contained `underline` or `lineThrough` anywhere, so a sale price lost its strike on the way to the web and the
@@ -182,7 +278,6 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   needs the arbitrary `[text-decoration-line:underline_line-through]` form when both apply, because two
   utilities compose by source order and silently lose one. Bridge `2.4.4`; ~20 characters per decorated run, so
   the lean transfer is untouched.
-### Fixed
 - **Photos now arrive from Figma — as a key, not as pixels.** Copy-for-Web has always marked an image fill
   (`{type:'IMAGE'}`) and deliberately left the bitmap behind, because ~15 kB of base64 per photo is what made
   handoff codes too heavy to paste; the canvas drew a labelled gap and there was no way to close it. The bridge
@@ -390,8 +485,6 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 
 ### Changed
 - Demo-screen output for the Tailwind and React + Tailwind targets carries the real elevation shadow instead of `shadow-md`.
-
-### Changed
 - **The plugin carries the photos, so the metered door is no longer the only door.** Figma's Tier-1 endpoints —
   `GET /v1/files/:key`, `/nodes`, `/v1/images` — allow 6–20 requests a *month* on a free plan or a View seat
   ([Figma's own table](https://help.figma.com/hc/en-us/articles/34963238552855-What-if-I-m-rate-limited)), and one
@@ -444,8 +537,6 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   Also structural: the vector and fill helpers had ended up declared *inside* `fetchFigmaBundle`'s body (legal,
   because block-scoped, and invisible until a module-level function tried to use one of them), so they are back at
   module scope.
-
-### Fixed
 - **A full audit of the bridge plugin, starting with the photos that still did not arrive.** Reading
   `web/figma-bridge-plugin/` end to end turned up six ways the copy could hang, balloon, or lie about itself, and
   the first one was the answer to "images don't come through": the sandbox posted `Uint8Array` bytes across
@@ -471,7 +562,6 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   `figma.com` is not reachable from this sandbox, which is why every path still degrades to a marker and a note
   instead of a failed copy.
 
-### Fixed
 - **The import was showing a photograph of the design instead of the design.** Three separate causes, and the
   symptom the user described — "100% par pata nahi chalta, 300% par poora pixelated" — needed all three.
   (1) `hasCrispVectorTree` sent a whole screen back to the PNG backdrop if *any* `IMAGE` marker had no pixels, so

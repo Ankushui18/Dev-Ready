@@ -300,8 +300,12 @@ export default async function handler(req, res) {
     limit: 180,
     windowSec: 60,
     burstLimit: 40,
-    burstWindowSec: 10
+    burstWindowSec: 10,
+    failClosed: req.method === 'POST'
   });
+  if (rl.storeError) {
+    return res.status(503).json({ error: 'MCP is briefly unavailable — retry in a few seconds.', requestId });
+  }
   if (!rl.allowed) {
     logEvent('warn', '/api/mcp', 'rate_limited', { requestId, method: req.method });
     return res.status(429).json({
@@ -325,7 +329,18 @@ export default async function handler(req, res) {
       if (!record.revokeHash || !safeEqual(record.revokeHash, hashSecret(token))) {
         return res.status(403).json({ error: 'Invalid revoke token', requestId });
       }
-      await kvDelete(keyFor(id), '/api/mcp');
+      const del = await kvDelete(keyFor(id), '/api/mcp');
+      if (!del.deleted) {
+        recordMetric('revoke_failed', 1).catch(() => {});
+        logEvent('error', '/api/mcp', 'mcp_revoke_unconfirmed', { requestId, id, backend: del.backend });
+        return res.status(502).json({
+          error: 'The MCP endpoint could not be revoked right now — it is still live. Please try again.',
+          reason: del.reason || 'delete_not_confirmed',
+          revoked: false,
+          retry: true,
+          requestId
+        });
+      }
       recordMetric('mcp_revoked', 1).catch(() => {});
       logEvent('info', '/api/mcp', 'mcp_revoked', { requestId, id, durationMs: Date.now() - startedAt });
       return res.status(200).json({ revoked: true, requestId });
@@ -405,7 +420,7 @@ export default async function handler(req, res) {
 
     // 1. Publish a new live MCP snapshot
     if (body.action === 'publish') {
-      const pubRl = await checkRateLimit(req, res, 'mcp:publish', { limit: 25, windowSec: 60 });
+      const pubRl = await checkRateLimit(req, res, 'mcp:publish', { limit: 25, windowSec: 60, failClosed: true });
       if (!pubRl.allowed) {
         return res.status(429).json({
           error: 'Publish rate limit reached — wait a moment.',

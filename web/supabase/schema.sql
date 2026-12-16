@@ -35,11 +35,6 @@ alter table public.devready_kv enable row level security;
 -- the role of the JWT it was given; the service_role bypasses RLS, which is what the API presents.
 revoke all on public.devready_kv from anon, authenticated;
 
--- The increment function runs as its owner (that is how it can write past RLS), so keep it to the API role
--- alone: an anonymous caller could otherwise bump a rate-limit window or a metric counter at will.
-revoke execute on function public.devready_incr(text, integer, integer) from public, anon, authenticated;
-grant execute on function public.devready_incr(text, integer, integer) to service_role;
-
 -- Atomic increment for rate-limit windows and metric counters.
 --
 -- A read-then-write would let two concurrent requests both see the old count and both sail past the
@@ -72,6 +67,16 @@ as $$
          updated_at = now()
   returning (kv.value ->> 'n')::int;
 $$;
+
+-- The increment function runs as its owner (that is how it can write past RLS), so keep it to the API role
+-- alone: an anonymous caller could otherwise bump a rate-limit window or a metric counter at will.
+--
+-- These two statements have to sit *below* the create. `REVOKE EXECUTE ON FUNCTION <signature>` is not a
+-- no-op when the function is missing — Postgres raises `function ... does not exist`, and the whole script
+-- aborts, so a fresh project could never be initialised at all. The cas/rev grants below already follow this
+-- order; this one pair was the exception.
+revoke execute on function public.devready_incr(text, integer, integer) from public, anon, authenticated;
+grant execute on function public.devready_incr(text, integer, integer) to service_role;
 
 -- Compare-and-swap for the shared team workspace (web/api/project.js).
 --

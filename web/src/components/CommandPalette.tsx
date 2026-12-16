@@ -138,7 +138,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: 'act-share',
         group: 'Actions',
         label: 'Share encrypted web link or export HTML',
-        meta: 'AES-256 E2E',
+        meta: 'AES-256-GCM in browser',
         icon: <Share2 size={14} />,
         run: onOpenShare
       },

@@ -479,7 +479,6 @@ export function useTeamWorkspace({ screens, setScreens, notify, workspaceName, o
       clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.enabled, applyRemote, notify, persist, push]);
 
   /* ── actions ──────────────────────────────────────────────────────────────── */
