@@ -30,7 +30,11 @@ import { createRequire } from 'node:module';
 
 const WEB_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const OUT_DIR = path.join(WEB_DIR, '.cache', 'reload-boot');
-const require2 = createRequire(path.join(WEB_DIR, 'noop.js'));
+// Anchor the resolution on web/ so `jsdom` and `esbuild` come from web/node_modules rather than
+// whatever the caller happened to install at the repository root. The path does not have to name an
+// existing file — createRequire only derives the lookup directories from it — but pointing it at
+// package.json means a reader never stops to wonder whether a file is missing from the checkout.
+const require2 = createRequire(path.join(WEB_DIR, 'package.json'));
 
 let JSDOM;
 try {

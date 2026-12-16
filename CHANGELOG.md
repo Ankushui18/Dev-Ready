@@ -73,6 +73,15 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   to be legible, not merely present.
 
 ### Fixed
+- **CI's remaining `--no-save jsdom@31` step was removed, and the red it caused is now self-reporting.** The
+  workflow still carried the habit the audit called out (X-14): install a dependency for the job only, then run a
+  script that pretends its absence is fine. With the script refusing to pass silently, that step went red on this
+  PR while three faithful local repros — fresh clone of the pushed commit, `npm --prefix web ci`, Node 22, the same
+  command sequence — all came back 13/13. The difference could not be read: the runner log lives on
+  `*.blob.core.windows.net`, which this environment cannot reach. So the job now posts the failing output to the
+  pull request itself (`if: failure() && github.event_name == 'pull_request'`, scoped to `pull-requests: write`,
+  60 lines, fenced code neutralised). Chasing a CI-only failure by guessing at it from a sandbox is not debugging;
+  a gate that cannot say why it failed is the same blind spot as one that skips and passes.
 - **`npm test` could exit 0 having never finished.** Deleting the abort signal from a store fetch did not fail this
   suite: the hung read left an unresolved promise, the event loop emptied, Node exited **0**, and no summary line was
   ever printed. A green check on a run that computed no verdict — the same class as the skipping gate script two

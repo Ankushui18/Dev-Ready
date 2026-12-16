@@ -74,13 +74,41 @@ jobs:
       - name: Automated regression suite (MCP, Team Sync, OAuth, Handoff, Export)
         run: npm --prefix web test
 
-      # Mount-level boot check: what the *first paint* contains. jsdom is deliberately not a declared
-      # dependency (a $0 hobby deploy keeps the install list honest), so this installs it for the job only
-      # and the script itself skips, with instructions, if the install cannot happen.
+      # Mount-level boot check: what the *first paint* contains. jsdom is a declared devDependency of web/ now,
+      # so the job runs the script as-is; the script itself exits non-zero if a declared dependency is missing,
+      # because a gate step that skips and passes is how thirteen checks went unnoticed for a round.
       - name: Reload & paste boot check (jsdom)
+        run: npm --prefix web run check:reload
+
+      # This sandbox cannot reach the Actions log bucket, so a red step here was an unfalsifiable guess: three
+      # faithful local repros (fresh clone, `npm --prefix web ci`, Node 22) all passed while CI failed. The
+      # runner can reach api.github.com, and so can I — so on failure the job posts the output that made it red
+      # to the PR. Only on failure, only the tail, and only for pull requests.
+      - name: Report a failing boot check on the pull request
+        if: failure() && github.event_name == 'pull_request'
+        permissions:
+          pull-requests: write
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          npm --prefix web install --no-save --no-audit --no-fund jsdom@31
-          npm --prefix web run check:reload
+          { npm --prefix web run check:reload; echo "exit=$?"; } >/tmp/boot.log 2>&1 || true
+          node -e '
+            const fs = require("fs");
+            const tail = fs.readFileSync("/tmp/boot.log", "utf8").split("\n").slice(-60).join("\n");
+            fetch(`https://api.github.com/repos/${process.env.GITHUB_REPOSITORY}/issues/${process.env.PR_NUMBER}/comments`, {
+              method: "POST",
+              headers: {
+                authorization: `Bearer ${process.env.GH_TOKEN}`,
+                "content-type": "application/json",
+                "user-agent": "devready-ci"
+              },
+              body: JSON.stringify({
+                body: "**`check:reload` failed on the runner but passes locally — here is what it printed.**\n\n```\n"
+                  + tail.replace(/```/g, "´´´") + "\n```\n"
+              })
+            }).then(r => console.log("comment status", r.status));
+          '
 
   browser:
     name: Browser (panel + preview sandbox)
