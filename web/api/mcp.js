@@ -617,6 +617,27 @@ export default async function handler(req, res) {
       const toolName = body.params?.name;
       const toolArgs = body.params?.arguments || {};
       const result = executeMcpTool(record, toolName, toolArgs);
+
+      /**
+       * `callCount` was created at zero, returned to every client that asked, and never written again — so the
+       * endpoint reported "used 0 times" forever, which is worse than missing: it looks like evidence nobody read
+       * the design. Counted here, on `tools/call` only, because `initialize`/`tools/list` are protocol chatter an
+       * MCP client emits on every connect and counting them would make the number mean nothing.
+       *
+       * Best-effort, deliberately unlike the revoke path. A usage counter is not a security claim, so a store hiccup
+       * must not fail the request the client actually made; an unconfirmed *delete* is a security claim and refuses
+       * with 502. The TTL is recomputed from `expiresAt` so a bump cannot silently extend the token's life.
+       */
+      record.callCount = (Number(record.callCount) || 0) + 1;
+      record.lastUsedAt = new Date().toISOString();
+      try {
+        const until = Date.parse(record.expiresAt);
+        const ttl = Number.isFinite(until) ? Math.max(60, Math.round((until - Date.now()) / 1000)) : TTL_POLICIES.MCP_SEC;
+        await kvSetJson(keyFor(id), record, ttl, '/api/mcp');
+      } catch {
+        // the tool result below is what the caller asked for; the counter can be wrong, the answer cannot be late
+      }
+
       return res.status(200).json({ jsonrpc: '2.0', id: rpcId, result });
     }
 

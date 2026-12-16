@@ -533,4 +533,258 @@ module.exports = async function apiSecurityTests(record) {
     record('api/keepalive', 'an unconfigured cron route refuses on production, and localhost still cannot write', errs);
   }
 
+  /* ---------------- 11. credentials travel in headers, and outbound calls are bounded ---------------- */
+  {
+    const errs = [];
+    const saved = {
+      CRON: process.env.CRON_SECRET, HEALTH: process.env.HEALTH_SECRET, VERCEL_ENV: process.env.VERCEL_ENV, SILENT: process.env.DEVREADY_SILENT_LOGS
+    };
+    const realFetch = global.fetch;
+    process.env.DEVREADY_SILENT_LOGS = '1';
+    try {
+      const resOf = () => ({
+        code: 0, payload: null, headers: {},
+        status(c) { this.code = c; return this; },
+        json(p) { this.payload = p; return this; },
+        end() { return this; },
+        setHeader(k, v) { this.headers[k.toLowerCase()] = v; return this; }
+      });
+
+      /* (a) /api/keepalive: the query-string secret is gone, and a sweep answer is not cacheable */
+      delete process.env.HEALTH_SECRET;
+      process.env.CRON_SECRET = 'unit-cron-secret-2';
+      process.env.VERCEL_ENV = 'production';
+      const { default: keepalive } = await import(path.join(API_DIR, 'keepalive.js'));
+      const qOnly = resOf();
+      await keepalive({ method: 'GET', query: { secret: 'unit-cron-secret-2' }, headers: { host: 'devready-studio.vercel.app' } }, qOnly);
+      if (qOnly.code !== 401) errs.push(`a cron secret sent in the query must no longer pass (${qOnly.code}) — query strings are logged`);
+      const hdr = resOf();
+      await keepalive({
+        method: 'GET', query: {},
+        headers: { host: 'devready-studio.vercel.app', authorization: 'Bearer unit-cron-secret-2' }
+      }, hdr);
+      if (hdr.code !== 200) errs.push(`the header path must still work for cron, got ${hdr.code} ${JSON.stringify(hdr.payload)}`);
+      if (!/no-store/.test(hdr.headers['cache-control'] || '')) {
+        errs.push(`a sweep response describes live store state, so it must not be cacheable (got "${hdr.headers['cache-control']}")`);
+      }
+
+      /* (b) /api/health: same rule, asserted on what the secret unlocks rather than on prose */
+      process.env.HEALTH_SECRET = 'unit-health-secret';
+      const { default: health } = await import(path.join(API_DIR, 'health.js'));
+      const h1 = resOf();
+      await health({ method: 'GET', query: { key: 'unit-health-secret' }, headers: { host: 'devready-studio.vercel.app' } }, h1);
+      if (h1.payload && h1.payload.runtime) errs.push('HEALTH_SECRET in a query string must not reveal runtime details');
+      const h2 = resOf();
+      await health({ method: 'GET', query: {}, headers: { host: 'devready-studio.vercel.app', authorization: 'Bearer unit-health-secret' } }, h2);
+      if (!h2.payload || !h2.payload.runtime) errs.push('the bearer path must still reveal them, or the check proves nothing');
+
+      /* (c) fetchWithTimeout: a stalled upstream rejects with a named reason instead of hanging the function */
+      const { fetchWithTimeout } = await import(path.join(API_DIR, 'figma-auth.js'));
+      // The first draft of this stub ignored `init.signal` and rejected after 5 s, and the test faithfully measured
+      // 5007 ms: it was proving that a helper cannot make an uncancellable promise shrink, which is not the product
+      // bug. Real fetch (undici) *does* reject when its signal aborts, so the stub has to behave the same way — this
+      // now checks the wiring that matters: the helper passes a live, aborting signal into fetch.
+      let sawSignal = false, sawAbort = false;
+      global.fetch = (_url, init) => new Promise((_resolve, reject) => {
+        const signal = init && init.signal;
+        // Q5 survived the first battery: the stub rejected on its own timer, the real AbortSignal.timeout had
+        // fired by then anyway, and the helper reported a timeout it had not caused. The assertion has to be about
+        // the signal the helper *passed in*, so the stub records it and refuses to settle on any other path.
+        if (!signal) return setTimeout(() => reject(new Error('stub: no signal passed at all')), 5000);
+        sawSignal = true;
+        if (signal.aborted) { sawAbort = true; return reject(new DOMException('Aborted', 'AbortError')); }
+        signal.addEventListener('abort', () => { sawAbort = true; reject(new DOMException('Aborted', 'AbortError')); }, { once: true });
+      });
+      // …and that the three real call sites actually use it. This one is a source check, deliberately: proving it
+      // behaviourally means completing an OAuth exchange against api.figma.com with real client credentials, which a
+      // unit suite must not do. A wiring mistake is cheap to make and cheap to catch this way, so the trade is worth
+      // writing down instead of pretending the test is stronger than it is.
+      const authSrc = fs.readFileSync(path.join(API_DIR, 'figma-auth.js'), 'utf8');
+      for (const upstream of ['/v1/oauth/token', '/v1/oauth/refresh', '/v1/me']) {
+        const re = new RegExp('await\\s+(\\w+)\\(\'https://api\\.figma\\.com' + upstream.replace(/[.*+?^${}()|[\]\\]/g, m => '\\' + m));
+        const m = authSrc.match(re);
+        if (!m) errs.push(`no outbound call to ${upstream} was found — the check has drifted`);
+        else if (m[1] !== 'fetchWithTimeout') errs.push(`${upstream} is called with ${m[1]}, which has no deadline`);
+      }
+
+      const started = Date.now();
+      let timedOut = null;
+      try {
+        await fetchWithTimeout('https://api.figma.com/v1/me', {}, 40);
+      } catch (err) {
+        timedOut = err;
+      }
+      if (!sawSignal) errs.push('fetchWithTimeout called fetch without a signal, so nothing can bound the call');
+      else if (!sawAbort) errs.push('the signal was passed but never aborted — the deadline is not attached to it');
+      const elapsed = Date.now() - started;
+      if (!timedOut) errs.push('a never-settling fetch must be cut off, not awaited');
+      else if (timedOut.timeout !== true || timedOut.message !== 'figma_request_timeout') {
+        errs.push(`the stall has to be named figma_request_timeout with timeout:true, got "${timedOut.message}"`);
+      } else if (elapsed > 2000) errs.push(`the cutoff took ${elapsed}ms, so the timeout is not doing its job`);
+
+      /* (d) MCP callCount: the field is returned to clients, so it has to move when a client calls */
+      delete process.env.HEALTH_SECRET;
+      process.env.CRON_SECRET = saved.CRON || '';
+      if (!process.env.CRON_SECRET) delete process.env.CRON_SECRET;
+      const rt = await import(path.join(API_DIR, '_lib', 'runtime.js'));
+      const { default: mcp } = await import(path.join(API_DIR, 'mcp.js'));
+      const id = 'unitcounted01';
+      const key = `devready:mcp:${id}`;
+      // Seeded to expire in 7 minutes, and written through the durable path so the TTL the route asks the store for
+      // is visible in the request body. On the memory store an expired-row write is unobservable, which is how Q7
+      // (replacing the recomputed TTL with the full MCP_SEC policy window) survived the first battery: a usage bump
+      // that quietly buys the token another day is exactly the bug worth catching, not a detail.
+      const expiresAt = new Date(Date.now() + 7 * 60 * 1000).toISOString();
+      const rows = new Map();
+      const writes = [];
+      const envKeys = ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'DEVREADY_STORE', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN'];
+      const savedStore = Object.fromEntries(envKeys.map(k => [k, process.env[k]]));
+      process.env.DEVREADY_STORE = 'supabase';
+      process.env.SUPABASE_URL = 'https://unit-test.supabase.co';
+      process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-role-value';
+      const realGlobalFetch = globalThis.fetch;
+      // `okRows` belongs to group 9's block and is not in scope here — referencing it made this stub throw a
+      // ReferenceError, which the runtime reported as a store outage and the route answered with a 503. A broken
+      // test double looks exactly like the failure the route is designed to survive, which is worth remembering
+      // the next time a "store unavailable" shows up in a unit run.
+      const rowsOk = (rows) => ({ ok: true, status: 200, json: async () => rows, text: async () => JSON.stringify(rows) });
+      globalThis.fetch = (url, init) => {
+        const u = String(url);
+        const body = init && typeof init.body === 'string' ? init.body : '';
+        if (body) {
+          // Only row upserts are arrays; the rate-limit RPC posts an object, and `push(...object)` throws — which
+          // surfaced as a 503 from the route's fail-closed guard, i.e. a broken stub looked like a store outage.
+          try {
+            const parsed = JSON.parse(body);
+            if (Array.isArray(parsed)) {
+              writes.push(...parsed);
+              // and apply it, so a later read sees what the write said — a PostgREST upsert that only recorded
+              // bodies would let a counter survive the request but not survive the next reader.
+              for (const row of parsed) if (row && typeof row.key === 'string' && row.value) rows.set(row.key, { value: row.value, expires_at: row.expires_at });
+            }
+          } catch { /* not JSON */ }
+        }
+        // Both `json()` and `text()` have to answer: the first draft filled only `text()`, the runtime read `.json()`
+        // and got an empty array, and the route reported "endpoint expired" — a counter test silently testing a miss.
+        const hit = u.match(/key=eq\.([^&]+)/);
+        if (hit) {
+          const row = rows.get(decodeURIComponent(hit[1]));
+          return Promise.resolve(rowsOk(row ? [{ value: row.value, expires_at: row.expires_at }] : []));
+        }
+        if (/\/rpc\//.test(u)) return Promise.resolve(rowsOk([{ count: 1 }]));
+        return Promise.resolve(rowsOk([{ key: 'ok' }]));
+      };
+      try {
+        rows.set(key, { value: {
+          v: 1, name: 'unit mcp', context: { node: null, tokens: [], source: { screenName: 'unit screen' } },
+          promptMarkdown: '# unit', revokeHash: 'x', callCount: 0, rotationCount: 0,
+          createdAt: new Date().toISOString(), expiresAt
+        }, expires_at: expiresAt });
+        const post = resOf();
+        await mcp({
+          method: 'POST', query: { id },
+          body: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_design_context' } },
+          headers: { host: 'devready-studio.vercel.app', origin: 'https://devready-studio.vercel.app', 'content-type': 'application/json' }
+        }, post);
+        if (post.code !== 200) errs.push(`tools/call should answer 200 for the counter test, got ${post.code} ${JSON.stringify(post.payload).slice(0, 120)}`);
+        const bump = writes[writes.length - 1];
+        if (!bump) errs.push('a served tool call wrote nothing back, so callCount cannot survive the request');
+        else {
+          const counted = Number(bump.value && bump.value.callCount) || 0;
+          if (counted !== 1) errs.push(`a served tool call must increment callCount (wrote ${counted}) — the field is returned to clients as usage`);
+          const reread = await rt.kvGetJson(key, '/api/test');
+          const seen = Number(reread.value && reread.value.callCount) || 0;
+          if (seen !== counted) errs.push(`the next reader saw callCount ${seen}, the write said ${counted} — the bump did not land in the row`);
+          const asked = Date.parse(bump.expires_at || '');
+          const want = Date.parse(expiresAt);
+          if (!Number.isFinite(asked)) errs.push('the write did not carry an expires_at the test could read');
+          else if (Math.abs(asked - want) > 5000) {
+            errs.push(`the counter write moved the row's expiry ${Math.round((asked - want) / 1000)}s from the token's own expiry — bumping a stat must not extend a secret's life`);
+          }
+        }
+      } finally {
+        globalThis.fetch = realGlobalFetch;
+        for (const [k, v] of Object.entries(savedStore)) {
+          if (v === undefined) delete process.env[k]; else process.env[k] = v;
+        }
+      }
+    } catch (err) {
+      errs.push(`this group could not run: ${err instanceof Error ? err.message : err}`);
+    } finally {
+      global.fetch = realFetch;
+      for (const [k, v] of Object.entries({ CRON_SECRET: saved.CRON, HEALTH_SECRET: saved.HEALTH, VERCEL_ENV: saved.VERCEL_ENV, DEVREADY_SILENT_LOGS: saved.SILENT })) {
+        if (v === undefined) delete process.env[k]; else process.env[k] = v;
+      }
+    }
+    record('api/secrets & stalls', 'secrets arrive by header only, stalls are named, and MCP usage actually counts', errs);
+  }
+
+  /* ---------------- 12. the CSP entry that looks unused and is not ---------------- */
+  {
+    const errs = [];
+    // I nearly deleted `*.amazonaws.com` from this CSP this cycle, on the strength of `grep amazonaws web/src`
+    // finding nothing. That reasoning is wrong: the host never appears in source because it is *returned by
+    // Figma at runtime* — `GET /v1/images/:key` hands back S3 URLs (`figma-alpha-api.s3.us-west-2.amazonaws.com`),
+    // which the studio then loads and re-encodes for asset export. A grep for a hostname can only find hosts that
+    // were typed in, so it cannot prove a policy entry is dead. Pinned so the next reader does the same arithmetic
+    // and lands on "keep it".
+    try {
+      const cfg = JSON.parse(fs.readFileSync(path.join(API_DIR, '..', 'vercel.json'), 'utf8'));
+      const headers = (cfg.headers || []).flatMap(h => h.headers || []);
+      const csp = (headers.find(h => /content-security-policy/i.test(h.key)) || {}).value || '';
+      if (!csp) errs.push('no Content-Security-Policy header found in web/vercel.json');
+      for (const directive of ['img-src', 'connect-src']) {
+        const seg = (csp.match(new RegExp(directive + '([^;]*)')) || [])[1] || '';
+        if (!seg.includes('https://*.amazonaws.com')) {
+          errs.push(`${directive} lost *.amazonaws.com — Figma's /v1/images returns S3-hosted URLs, so photos stop loading`);
+        }
+      }
+      const readme = fs.readFileSync(path.join(API_DIR, '..', 'README.md'), 'utf8');
+      if (!/amazonaws/i.test(readme)) errs.push('the reason has to live in web/README.md too, not only in this test');
+    } catch (err) {
+      errs.push(`vercel.json could not be read: ${err instanceof Error ? err.message : err}`);
+    }
+    record('policy', 'the CSP Figma-image hosts are kept, and the reason is written down', errs);
+  }
+
+  /* ---------------- 13. a prose file cannot silently double ---------------- */
+  {
+    const errs = [];
+    // This check exists because of an accident in this very branch: a patch to web/README.md was written as
+    // `s.replace(anchor, s)` instead of `s.replace(anchor, block + anchor)`, which pasted the whole file in place
+    // of one anchor and grew it from 283 lines to 583. The suite stayed green — nothing looked at the prose files —
+    // and it reached a pushed commit, where the only trace was a +308-line hunk and 18 headings instead of 9.
+    // Copy is load-bearing here (PRIVACY.md is cited from the panel), so doubling deserves a structural guard the
+    // same way generated code has a byte budget.
+    const docs = ['README.md', path.join('web', 'README.md'), 'PRIVACY.md', path.join('docs', 'PRODUCT.md')];
+    for (const rel of docs) {
+      const fp = path.join(__dirname, '..', rel);
+      if (!fs.existsSync(fp)) continue;
+      const text = fs.readFileSync(fp, 'utf8');
+      const lines = text.split('\n');
+      const heads = lines.filter(l => /^#{1,6}\s/.test(l)).map(l => l.trim());
+      const seen = new Set();
+      for (const h of heads) {
+        if (seen.has(h)) errs.push(`${rel}: heading "${h.slice(0, 58)}" appears twice`);
+        seen.add(h);
+      }
+      const blocks = text.split(/\n[ \t]*\n/).map(b => b.trim()).filter(b => b.length > 240);
+      const once = new Set();
+      for (const b of blocks) {
+        if (once.has(b)) errs.push(`${rel}: a ${b.length}-character paragraph appears twice — text was pasted over itself`);
+        once.add(b);
+      }
+      // Whole-block equality was not enough: a mutation that pasted one long wrapped line beside itself split the
+      // paragraphs differently and slipped through. A prose line over 240 characters is a soft-wrapped sentence, and
+      // seeing it twice in one file is the same accident in a smaller hat.
+      const longLines = lines.filter(l => l.trim().length > 240 && !/^\s*[|`>]/.test(l));
+      const seenLine = new Set();
+      for (const l of longLines) {
+        if (seenLine.has(l)) errs.push(`${rel}: the same ${l.trim().length}-character line appears twice`);
+        seenLine.add(l);
+      }
+    }
+    record('docs', 'the prose files have unique headings and no duplicated paragraphs', errs);
+  }
+
 };

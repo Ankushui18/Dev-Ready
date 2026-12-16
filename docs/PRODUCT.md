@@ -24,7 +24,7 @@ back here.
 | The privacy docs describe half the product | `PRIVACY.md:3` "DevReady is a local Figma plugin. It has no server…", `README.md:38` "no account, no server, no tracking" — while `web/api/` ships `handoff`, `project`, `sync`, `mcp`, `figma-auth`, `health`, `keepalive` on Vercel with a Supabase store | `code` — fixed today |
 | Money | `LICENSE` = PolyForm Noncommercial 1.0.0 ("**Commercial use is not permitted**", `docs/LICENSING.md`). Meanwhile the app's own demo data contains a *"Simple, Transparent Pricing — Team Workspace $12/mo"* screen | `decide` |
 
-The engineering itself is in good shape: 182 repository checks, 27 web regression suites, and — since this audit — ESLint over `web/src` plus a CodeQL job, a jsdom mount check,
+The engineering itself is in good shape: 186 repository checks, 27 web regression suites, and — since this audit — ESLint over `web/src` plus a CodeQL job, a jsdom mount check,
 CI across three Node versions, and a `$0` hosting story (Hobby Vercel + free Supabase + a daily cron). Product
 work is **not** blocked on code quality. It is blocked on a name, a domain, a licence stance, and a listing.
 
@@ -218,7 +218,7 @@ would close it.
   documented and a converter is a weekend, but the audience overlap with a Figma-plugin distribution channel is
   small; revisit when the §4 row 3 listing is live and the numbers say otherwise.
 
-### What is still unchecked here
+### What is still unverified about Locofy
 
 Locofy's Figma Community *plugin* install count — the search turned up only their old
 "Locofy FREE BETA" community **file** (898 users, updated ~4 years ago), not the plugin's numbers, so
@@ -307,7 +307,7 @@ not by asserting that they exist. Run it again after any change to `types.ts`. N
 pointed at: `layoutSizingHorizontal`/`layoutSizingVertical`, `minWidth`/`maxWidth`, `dashCap`, `strokeJoin`,
 and `constraints`; `blendMode` currently reads as declared on both sides and used by neither.
 
-### What is still unchecked here
+### What is still unverified about Zeplin
 
 Their marketing numbers (install counts, seat counts) are not public, so none are quoted. And nothing in this
 section was validated against a live Zeplin project: it is their documentation, read at face value, plus the

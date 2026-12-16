@@ -20,6 +20,34 @@ import {
   safeEqual
 } from './_lib/runtime.js';
 
+/**
+ * Every outbound call in this file used to be a bare `fetch`, which means an unresponsive api.figma.com pinned the
+ * function until the platform killed it: the user stared at a redirect that never came, and the only trace was a
+ * generic 500. `AbortSignal.timeout` is available on Node 17.3+ (the runtime is 22), so each call is bounded and a
+ * stall is *named* — that distinction is the point, since "Figma did not answer in 8 seconds" is actionable and
+ * "function timed out" is not. Tests shrink the budget through the env var rather than waiting for it.
+ */
+const FIGMA_FETCH_TIMEOUT_MS = Number(process.env.DEVREADY_FIGMA_TIMEOUT_MS) || 8000;
+
+export async function fetchWithTimeout(url, init = {}, timeoutMs = FIGMA_FETCH_TIMEOUT_MS) {
+  let signal, timer;
+  try {
+    signal = AbortSignal.timeout(timeoutMs);
+  } catch {
+    const c = new AbortController();
+    timer = setTimeout(() => c.abort(), timeoutMs);
+    signal = c.signal;
+  }
+  try {
+    return await fetch(url, { ...init, signal });
+  } catch (err) {
+    const stalled = signal && signal.aborted;
+    throw Object.assign(new Error(stalled ? 'figma_request_timeout' : (err instanceof Error ? err.message : 'fetch_failed')), { timeout: stalled });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 const STATE_COOKIE = 'devready_figma_oauth_state';
 const OAUTH_SCOPES = 'files:read';
 
@@ -125,7 +153,7 @@ export default async function handler(req, res) {
     try {
       const basicAuth = Buffer.from(`${cfg.clientId}:${cfg.clientSecret}`, 'utf8').toString('base64');
       const formBody = new URLSearchParams({ refresh_token: refreshToken });
-      const tokenRes = await fetch('https://api.figma.com/v1/oauth/refresh', {
+      const tokenRes = await fetchWithTimeout('https://api.figma.com/v1/oauth/refresh', {
         method: 'POST',
         headers: {
           Authorization: `Basic ${basicAuth}`,
@@ -235,7 +263,7 @@ export default async function handler(req, res) {
         grant_type: 'authorization_code'
       });
 
-      const tokenRes = await fetch('https://api.figma.com/v1/oauth/token', {
+      const tokenRes = await fetchWithTimeout('https://api.figma.com/v1/oauth/token', {
         method: 'POST',
         headers: {
           Authorization: `Basic ${basicAuth}`,
@@ -259,7 +287,7 @@ export default async function handler(req, res) {
 
       let user = { handle: 'Figma User', email: undefined, img_url: undefined };
       try {
-        const meRes = await fetch('https://api.figma.com/v1/me', {
+        const meRes = await fetchWithTimeout('https://api.figma.com/v1/me', {
           headers: { Authorization: `Bearer ${accessToken}` }
         });
         if (meRes.ok) {
