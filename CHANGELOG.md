@@ -5,20 +5,36 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 ## [Unreleased]
 
 ### Added
-- **ESLint now covers `web/src`, and CodeQL runs on every pull request.** The audit was right (P-03) that the root
-  `npm run lint` covered the plugin, the tests and the scripts and never once looked at the studio — 100+ files,
-  the entire product, guarded only by `tsc` and a build. The new config is deliberately narrow (unreachable code,
-  swallowed catches, dead expressions, conditional hooks) rather than `recommended` wholesale, because a linter
-  that reports 300 style findings is a linter that gets ignored; it currently reports **0 errors and 10 warnings**
-  and CI fails on errors. It found no correctness bugs in the studio, which is worth writing down as loudly as the
-  findings it did produce: four useless escapes, two `let`s that were never reassigned, and one `eslint-disable`
-  comment that no longer suppresses anything.
-
+- **ESLint now covers `web/src`.** The audit was right (P-03) that the root `npm run lint` covered the plugin, the
+  tests and the scripts and never once looked at the studio — 100+ files, the entire product, guarded only by `tsc`
+  and a build. The new config is deliberately narrow (unreachable code, swallowed catches, dead expressions,
+  conditional hooks) rather than `recommended` wholesale, because a linter that reports 300 style findings is a
+  linter that gets ignored; it currently reports **0 errors and 10 warnings** and CI fails on errors. It found no
+  correctness bugs in the studio, which is worth writing down as loudly as the findings it did produce: four
+  useless escapes, two `let`s that were never reassigned, and one `eslint-disable` comment that no longer
+  suppresses anything. Wiring it into CI also caught a mistake of mine: the step was added before the
+  `web/package.json` script was (the patch put the script behind an `if` that did not match, so it silently no-oped),
+  and CI failed with `Missing script: "lint"` — which the repository suite does not check, because it never runs
+  `npm --prefix web run lint`: a command nobody can invoke is not a gate, and the repository suite cannot catch
+  that because it calls the binaries directly rather than through the scripts CI runs.
 
 - **`jsdom` is a declared devDependency of `web/`, not a `--no-save` install.** The reload/paste boot check
   prints *"jsdom is not installed — skipping"* and exits successfully, so on a fresh clone — and on any machine
   where someone ran `npm ci` after a reset — 13 mount-level checks were silently not running while the job stayed
   green. The audit flagged the `--no-save` habit (X-14); the sharper problem is a gate step whose skip is a pass.
+
+#### P-03's other half, kept honest
+
+The audit also asked for CodeQL. A workflow was written and pinned by SHA like the rest of CI, and every push on
+this branch produced a run with **zero jobs** — GitHub created no check-suite and left no annotation, and this
+repository's Actions logs are not retrievable from here. The file parses under a strict YAML loader with no
+duplicate keys and is structurally the same as the CI workflow that passes, so the failure is not in the YAML; the
+code-scanning endpoints for this repo return 403/404 and `has_security_and_analysis` is null, which points at Code
+scanning being switched off in Settings → Code security and analysis. Rather than leave a job that can only ever be
+red — the same "a skipped gate is a passing gate" mistake this round is fixing elsewhere — it is taken out of this
+PR. The reviewed file is not lost: `git show <sha>:.github/workflows/codeql.yml` (last commit that carried it) and
+it can be restored once CodeQL is enabled on the repository. Lint is what shipped; the taint analysis is an
+account setting away, not a code change.
 
 ### Fixed
 - **A failed delete could be reported as a successful revoke.** `kvDelete` returned
