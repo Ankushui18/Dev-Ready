@@ -49,6 +49,30 @@ export async function fetchWithTimeout(url, init = {}, timeoutMs = FIGMA_FETCH_T
 }
 
 const STATE_COOKIE = 'devready_figma_oauth_state';
+const PKCE_COOKIE = 'devready_figma_pkce_verifier';
+
+/**
+ * PKCE (RFC 7636) for the Figma authorization-code flow.
+ *
+ * Figma documents `code_challenge` on the authorize URL and `code_verifier` on the token exchange as "optional but
+ * highly recommended", and supports **S256 only** — so this is additive rather than a protocol gamble: an
+ * authorization server that ignores the parameter still issues a code, and the callback degrades to the old
+ * exchange if the verifier cookie is missing (logged as `oauth_exchange_pkce_absent`, not silently). It closes a
+ * real gap: before this, an authorization code intercepted anywhere between the browser and `/api/figma-auth` —
+ * a misconfigured redirect, a leaked referer, a log ship — was directly redeemable, because the only thing proving
+ * the redeemer started the flow was the state value, which travels in the very URL the attacker already has.
+ *
+ * The verifier is 48 random bytes as unpadded base64url (64 characters, inside RFC 7636's 43–128), the challenge is
+ * the unpadded base64url of its SHA-256 over ASCII, and the verifier lives in an HttpOnly cookie scoped to
+ * `/api/figma-auth` — never in a URL, never in a log line.
+ */
+function newCodeVerifier() {
+  return crypto.randomBytes(48).toString('base64url');
+}
+
+function codeChallengeFrom(verifier) {
+  return crypto.createHash('sha256').update(String(verifier), 'ascii').digest('base64url');
+}
 const OAUTH_SCOPES = 'files:read';
 
 function getOrigin(req) {
@@ -209,11 +233,16 @@ export default async function handler(req, res) {
     }
 
     const state = crypto.randomBytes(16).toString('hex');
+    const verifier = newCodeVerifier();
     const isHttps = origin.startsWith('https://');
-    res.setHeader(
-      'Set-Cookie',
-      `${STATE_COOKIE}=${encodeURIComponent(state)}; HttpOnly; Path=/api/figma-auth; Max-Age=600; SameSite=Lax${isHttps ? '; Secure' : ''}`
-    );
+    const cookieAttrs = `HttpOnly; Path=/api/figma-auth; Max-Age=600; SameSite=Lax${isHttps ? '; Secure' : ''}`;
+    // An array is the only correct way to send two Set-Cookie values: Node joins an array into separate headers,
+    // while a single string with an embedded comma is a legacy form browsers still accept but proxies have been
+    // known to truncate.
+    res.setHeader('Set-Cookie', [
+      `${STATE_COOKIE}=${encodeURIComponent(state)}; ${cookieAttrs}`,
+      `${PKCE_COOKIE}=${encodeURIComponent(verifier)}; ${cookieAttrs}`
+    ]);
 
     const authUrl = new URL('https://www.figma.com/oauth');
     authUrl.searchParams.set('client_id', cfg.clientId);
@@ -221,15 +250,18 @@ export default async function handler(req, res) {
     authUrl.searchParams.set('scope', OAUTH_SCOPES);
     authUrl.searchParams.set('state', state);
     authUrl.searchParams.set('response_type', 'code');
+    authUrl.searchParams.set('code_challenge', codeChallengeFrom(verifier));
+    authUrl.searchParams.set('code_challenge_method', 'S256');
 
-    logEvent('info', '/api/figma-auth', 'oauth_login_redirect', { requestId });
+    logEvent('info', '/api/figma-auth', 'oauth_login_redirect', { requestId, pkce: true });
     res.setHeader('Location', authUrl.toString());
     return res.status(302).end();
   }
 
   if (action === 'callback') {
     const isHttps = origin.startsWith('https://');
-    const clearCookie = `${STATE_COOKIE}=; HttpOnly; Path=/api/figma-auth; Max-Age=0; SameSite=Lax${isHttps ? '; Secure' : ''}`;
+    const clearAttrs = `HttpOnly; Path=/api/figma-auth; Max-Age=0; SameSite=Lax${isHttps ? '; Secure' : ''}`;
+    const clearCookie = [`${STATE_COOKIE}=; ${clearAttrs}`, `${PKCE_COOKIE}=; ${clearAttrs}`];
     res.setHeader('Set-Cookie', clearCookie);
 
     if (!cfg.configured) {
@@ -248,6 +280,9 @@ export default async function handler(req, res) {
     const state = typeof req.query?.state === 'string' ? req.query.state.trim() : '';
     const cookies = parseCookies(req.headers?.cookie);
     const expectedState = cookies[STATE_COOKIE] || '';
+    // Read from the cookie header the browser actually sent: the Max-Age=0 response header above tells the *client*
+    // to drop the verifier, it does not remove it from this request, so clearing first is still safe.
+    const verifier = typeof cookies[PKCE_COOKIE] === 'string' ? cookies[PKCE_COOKIE].trim() : '';
 
     if (!code || !state || !expectedState || !safeEqual(state, expectedState)) {
       logEvent('warn', '/api/figma-auth', 'oauth_csrf_mismatch', { requestId });
@@ -262,6 +297,10 @@ export default async function handler(req, res) {
         code,
         grant_type: 'authorization_code'
       });
+      // Figma authorization codes expire **30 seconds** after issue, which is why this exchange is inline rather
+      // than queued; the verifier rides along with it.
+      if (verifier) tokenBody.set('code_verifier', verifier);
+      else logEvent('info', '/api/figma-auth', 'oauth_exchange_pkce_absent', { requestId });
 
       const tokenRes = await fetchWithTimeout('https://api.figma.com/v1/oauth/token', {
         method: 'POST',
@@ -273,7 +312,11 @@ export default async function handler(req, res) {
       });
 
       if (!tokenRes.ok) {
-        logEvent('warn', '/api/figma-auth', 'oauth_exchange_failed', { requestId, status: tokenRes.status });
+        logEvent('warn', '/api/figma-auth', 'oauth_exchange_failed', {
+          requestId,
+          status: tokenRes.status,
+          pkce: Boolean(verifier)
+        });
         res.setHeader('Location', `${origin}/?figma_oauth_error=token_exchange_failed`);
         return res.status(302).end();
       }

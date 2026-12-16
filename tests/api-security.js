@@ -787,4 +787,158 @@ module.exports = async function apiSecurityTests(record) {
     record('docs', 'the prose files have unique headings and no duplicated paragraphs', errs);
   }
 
+  /* ---------------- 14. PKCE on the Figma login, and what Origin: null can actually do ---------------- */
+  {
+    const errs = [];
+    const saved = {
+      CID: process.env.FIGMA_CLIENT_ID, CSEC: process.env.FIGMA_CLIENT_SECRET, RURI: process.env.FIGMA_REDIRECT_URI,
+      SILENT: process.env.DEVREADY_SILENT_LOGS
+    };
+    const realFetch = globalThis.fetch;
+    process.env.DEVREADY_SILENT_LOGS = '1';
+    process.env.FIGMA_CLIENT_ID = 'unit-client-id';
+    process.env.FIGMA_CLIENT_SECRET = 'unit-client-secret';
+    process.env.FIGMA_REDIRECT_URI = 'https://devready-studio.vercel.app/api/figma-auth?action=callback';
+    try {
+      const crypto = require('crypto');
+      const { default: auth } = await import(path.join(API_DIR, 'figma-auth.js'));
+      const resOf = () => ({
+        code: 0, payload: null, headers: {},
+        status(c) { this.code = c; return this; },
+        json(p) { this.payload = p; return this; },
+        end() { return this; },
+        setHeader(k, v) { this.headers[k] = v; return this; }
+      });
+      const req = (query, cookie) => ({
+        method: 'GET', query,
+        headers: { host: 'devready-studio.vercel.app', origin: 'https://devready-studio.vercel.app', ...(cookie ? { cookie } : {}) }
+      });
+      const split = header => [].concat(header || []).map(c => c.split(';')[0]);
+
+      const login = resOf();
+      await auth(req({ action: 'login' }), login);
+      const loc = new URL(login.headers.Location || 'https://x.invalid/');
+      const setCookies = [].concat(login.headers['Set-Cookie'] || []);
+      const cookieOf = name => {
+        const raw = setCookies.find(c => c.startsWith(`${name}=`));
+        return raw ? decodeURIComponent(raw.split(';')[0].split('=').slice(1).join('=')) : '';
+      };
+      const state = cookieOf('devready_figma_oauth_state');
+      const verifier = cookieOf('devready_figma_pkce_verifier');
+      const challenge = loc.searchParams.get('code_challenge') || '';
+
+      if (loc.hostname !== 'www.figma.com') errs.push(`login must redirect to Figma, got ${loc.hostname}`);
+      if (!challenge) errs.push('the authorize redirect carries no code_challenge — PKCE is not actually wired');
+      if (loc.searchParams.get('code_challenge_method') !== 'S256') errs.push('Figma supports S256 only; anything else is a broken exchange');
+      if (verifier.length < 43 || verifier.length > 128) errs.push(`the verifier is ${verifier.length} chars, outside RFC 7636's 43–128`);
+      if (challenge && crypto.createHash('sha256').update(verifier, 'ascii').digest('base64url') !== challenge) {
+        errs.push('code_challenge is not BASE64URL(SHA256(verifier)) — the exchange would fail with invalid_grant');
+      }
+      if (/code_verifier/.test(login.headers.Location || '')) errs.push('the verifier leaked into the authorize URL');
+      if (setCookies.length < 2) errs.push(`expected two Set-Cookie values, got ${setCookies.length} — one may be overwriting the other`);
+      if (!setCookies.every(c => /HttpOnly/.test(c) && /SameSite=Lax/.test(c) && /Path=\/api\/figma-auth/.test(c))) {
+        errs.push('a cookie attribute is missing: the verifier must be HttpOnly and scoped to this route');
+      }
+
+      const posts = [];
+      globalThis.fetch = (url, init) => {
+        if (init && init.body) posts.push({ url: String(url), body: String(init.body) });
+        if (/\/oauth\/token/.test(String(url))) {
+          return Promise.resolve({ ok: true, status: 200, json: async () => ({ access_token: 'unit-access', refresh_token: 'unit-refresh', expires_in: 7776000 }) });
+        }
+        if (/\/v1\/me/.test(String(url))) return Promise.resolve({ ok: true, status: 200, json: async () => ({ handle: 'unit' }) });
+        return Promise.resolve({ ok: false, status: 404, json: async () => ({}) });
+      };
+      const tokenBody = () => {
+        const hit = posts.find(p => /\/oauth\/token/.test(p.url));
+        return hit ? new URLSearchParams(hit.body) : null;
+      };
+      const fragment = r => {
+        const m = /#figma_oauth=([^&]+)/.exec(r.headers.Location || '');
+        if (!m) return null;
+        try { return JSON.parse(Buffer.from(m[1], 'base64url').toString('utf8')); } catch { return 'unparseable'; }
+      };
+
+      const cb = resOf();
+      await auth(req({ action: 'callback', code: 'unit-auth-code', state }, split(login.headers['Set-Cookie']).join('; ')), cb);
+      const form = tokenBody();
+      if (!form) errs.push('the callback never exchanged the code, so PKCE could not be observed');
+      else if (form.get('code_verifier') !== verifier) errs.push('code_verifier was not sent, or not the one issued at login — Figma would reject this exchange');
+      const tok = fragment(cb);
+      if (!tok || tok.accessToken !== 'unit-access') errs.push(`the PKCE callback did not deliver the token, got ${JSON.stringify(tok)}`);
+      const cleared = [].concat(cb.headers['Set-Cookie'] || []).filter(c => /Max-Age=0/.test(c));
+      if (cleared.length < 2) errs.push('both the state and the verifier cookie must be cleared, or a spent verifier can be replayed');
+
+      // A login from before this deploy has no verifier cookie: Figma calls PKCE optional, so the user must still
+      // get signed in. The alternative — refusing — would break every session started minutes earlier.
+      posts.length = 0;
+      const legacy = resOf();
+      await auth(req({ action: 'callback', code: 'unit-legacy-code', state }, `devready_figma_oauth_state=${state}`), legacy);
+      const legacyForm = tokenBody();
+      if (!legacyForm) errs.push('a pre-PKCE login must still complete the exchange');
+      else if (legacyForm.get('code_verifier')) errs.push('the fallback sent a verifier it never received');
+      if (!fragment(legacy)) errs.push('the compat path has to deliver the token like the normal one');
+
+      // CSRF stays shut: a state that does not match the cookie must not touch Figma at all.
+      posts.length = 0;
+      const attack = resOf();
+      await auth(req({ action: 'callback', code: 'stolen-code', state: 'deadbeef'.repeat(4) }, split(login.headers['Set-Cookie']).join('; ')), attack);
+      if (posts.length) errs.push('a mismatched state still reached the token endpoint — the state check is decoration');
+      if (!/figma_oauth_error=invalid_state/.test(attack.headers.Location || '')) errs.push('a mismatched state must redirect with invalid_state');
+
+      /* Origin: null — the Figma plugin's sandboxed iframe, and every other sandboxed frame on the internet. */
+      const { applyCommonHeaders, isTrustedOrigin } = await import(path.join(API_DIR, '_lib', 'runtime.js'));
+      process.env.DEVREADY_ALLOWED_ORIGINS = 'https://devready-studio.vercel.app';
+      const hdr = () => { const h = {}; return { setHeader: (k, v) => { h[k] = v; }, _h: h }; };
+      const pr = hdr();
+      applyCommonHeaders(pr, { req: { headers: { origin: 'null' } }, cors: 'plugin', requestId: 'r' });
+      if (pr._h['Access-Control-Allow-Origin'] !== 'null') {
+        errs.push('the plugin reads its own API from a sandboxed iframe; dropping the null echo breaks the plugin');
+      }
+      if (isTrustedOrigin('null', { headers: { host: 'devready-studio.vercel.app' } })) {
+        errs.push('Origin: null must never satisfy the write trust check');
+      }
+      if (pr._h['Access-Control-Allow-Credentials']) errs.push('null-origin echo combined with credentials would ride the user session');
+      // …and that invariant has to hold for every route, not just the one sampled above.
+      for (const f of fs.readdirSync(API_DIR).filter(f => f.endsWith('.js'))) {
+        if (/allow-credentials/i.test(fs.readFileSync(path.join(API_DIR, f), 'utf8'))) {
+          errs.push(`${f}: sets Access-Control-Allow-Credentials while echoing origins`);
+        }
+      }
+      // …and the same two modes observed **through the routes**, not only through the helper: asserting on
+      // applyCommonHeaders alone would still pass if somebody flipped `cors: 'public'` to `'strict'` in mcp.js,
+      // which is the change that actually breaks every MCP client. S10 in the mutation battery is exactly that
+      // edit, and it survived the first run of this group for precisely this reason.
+      const { default: mcpRoute } = await import(path.join(API_DIR, 'mcp.js'));
+      const pub = resOf();
+      await mcpRoute({ method: 'GET', query: { id: 'unitcors0001' }, headers: { host: 'devready-studio.vercel.app', origin: 'https://elsewhere.example' } }, pub);
+      if (pub.headers['Access-Control-Allow-Origin'] !== '*') {
+        errs.push(`the MCP endpoint answered an outside origin with "${pub.headers['Access-Control-Allow-Origin'] || '(nothing)'}" — MCP clients are local processes with arbitrary origins, so a wildcard is the feature`);
+      }
+      if (pub.headers['Access-Control-Allow-Credentials']) errs.push('a wildcard must never be paired with credentials');
+
+      const { default: handoffRoute } = await import(path.join(API_DIR, 'handoff.js'));
+      const nul = resOf();
+      await handoffRoute({ method: 'GET', query: { id: 'unitcors0001' }, headers: { host: 'devready-studio.vercel.app', origin: 'null', 'user-agent': 'Mozilla/5.0' } }, nul);
+      if (nul.headers['Access-Control-Allow-Origin'] !== 'null') {
+        errs.push('the plugin iframe (Origin: null) must still be able to read /api/handoff, or the bridge stops working');
+      }
+      if (nul.headers['Access-Control-Allow-Credentials']) errs.push('the null echo must never carry credentials');
+      // the write gate is what keeps the null echo honest — checked as a route would use it, not as a predicate
+      const nullWrite = checkBotGuard(
+        { method: 'POST', headers: { origin: 'null', host: 'devready-studio.vercel.app', 'content-type': 'application/json' } },
+        { requireTrustedOrigin: true, requireJsonOnWrite: true }
+      );
+      if (nullWrite.ok) errs.push('Origin: null must not authorise a write — it identifies nothing, since every sandboxed iframe sends it');
+    } catch (err) {
+      errs.push(`this group could not run: ${err instanceof Error ? err.message : err}`);
+    } finally {
+      globalThis.fetch = realFetch;
+      for (const [k, v] of Object.entries({ FIGMA_CLIENT_ID: saved.CID, FIGMA_CLIENT_SECRET: saved.CSEC, FIGMA_REDIRECT_URI: saved.RURI, DEVREADY_SILENT_LOGS: saved.SILENT })) {
+        if (v === undefined) delete process.env[k]; else process.env[k] = v;
+      }
+    }
+    record('api/oauth', 'the Figma login uses PKCE (S256), degrades safely, and null origins stay read-only', errs);
+  }
+
 };

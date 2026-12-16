@@ -598,8 +598,19 @@ try {
     );
     assert.equal(r.result().statusCode, 302);
     assert.ok(r.result().headers.location.startsWith('https://www.figma.com/oauth?'));
-    assert.ok(r.result().headers['set-cookie'].includes('HttpOnly'));
-    assert.ok(r.result().headers['set-cookie'].includes('SameSite=Lax'));
+    // Joined before matching: these two lines were written when the login handler set exactly one cookie, so
+    // `.includes('HttpOnly')` hit String.prototype.includes. PKCE adds a second Set-Cookie value — the correct Node
+    // form is an array — and on an Array `.includes` means "some element equals this", which was always false.
+    // Meaning: assert on the text of all cookies, not on the container type the handler happened to use.
+    const setCookies = [].concat(r.result().headers['set-cookie'] || []).join(', ');
+    assert.ok(setCookies.includes('HttpOnly'));
+    assert.ok(setCookies.includes('SameSite=Lax'));
+    // …and the point of the second cookie: the login must send a challenge to Figma and keep the verifier server-side.
+    assert.ok(setCookies.includes('devready_figma_pkce_verifier='), 'the PKCE verifier cookie is missing from the login response');
+    const authQuery = new URL(r.result().headers.location).searchParams;
+    assert.ok(authQuery.get('code_challenge'), 'the authorize redirect must carry code_challenge');
+    assert.equal(authQuery.get('code_challenge_method'), 'S256');
+    assert.ok(!authQuery.get('code_verifier'), 'the verifier must never appear in the redirect URL');
 
     // CSRF state mismatch rejected
     r = makeMockRes();
