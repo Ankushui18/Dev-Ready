@@ -624,7 +624,10 @@ def run_suite() -> None:
                   });
                   const paint = cands[0] || null;
                   const prevStyle = paint ? paint.getAttribute('style') : null;
-                  if (paint) paint.classList.add('e2e-contrast-probe');
+                  // axe serialises each node with the *shortest unique* selector it can build, which is not
+                  // necessarily the class I add — so identity is carried by an id and by scope instead: the
+                  // contrast probe runs with `include`, and every node it can report belongs to the probe.
+                  if (paint) paint.id = 'e2e-paint-probe';
                   const ctx = { exclude: [['iframe']] };
                   const r = await axe.run(ctx, { runOnly: { type: 'tags', values: ['wcag2a', 'wcag2aa'] } });
                   const targets = v => (v.nodes || []).map(n => (n.target || []).join(' '));
@@ -641,9 +644,12 @@ def run_suite() -> None:
                   if (paint) {
                     paint.style.setProperty('color', '#ffffff', 'important');
                     paint.style.setProperty('background-color', '#0d99ff', 'important');
-                    const again = await axe.run(ctx, { runOnly: { type: 'rule', values: ['color-contrast'] } });
-                    out.afterRepaint = again.violations.flatMap(targets).filter(t => t.includes('e2e-contrast-probe'));
-                    out.afterRepaintAll = again.violations.flatMap(targets);
+                    const again = await axe.run({ include: [['#e2e-paint-probe']] },
+                      { runOnly: { type: 'rule', values: ['color-contrast'] } });
+                    out.afterRepaint = again.violations.flatMap(targets);
+                    // incomplete would mean axe found the node but could not resolve its colours — worth
+                    // distinguishing from "the scan never looked", so it is reported rather than accepted.
+                    out.probeIncomplete = (again.incomplete || []).flatMap(targets);
                   }
                   probe.remove();
                   if (paint) {
@@ -652,13 +658,16 @@ def run_suite() -> None:
                     // never sees.
                     if (prevStyle === null) paint.removeAttribute('style');
                     else paint.setAttribute('style', prevStyle);
-                    paint.classList.remove('e2e-contrast-probe');
+                    paint.removeAttribute('id');
                   }
                   return out;
                 }"""
             )
             assert control["buttonNameNodes"], f"axe did not report the injected unnamed button: {control}"
-            assert control["afterRepaint"], f"axe did not report the repainted chrome element: {control}"
+            assert control["afterRepaint"], (
+                f"axe did not report the repainted chrome element as a color-contrast violation "
+                f"(incomplete: {control.get('probeIncomplete')}): {control}"
+            )
             assert studio_scan["scanned"] > 200, f"axe scanned only {studio_scan['scanned']} nodes; the studio did not mount"
             assert not studio_violations, (
                 f"axe reports {len(studio_violations)} WCAG A/AA violation(s) in the studio chrome: "
