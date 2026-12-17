@@ -281,3 +281,28 @@ file loads a name nothing in that file binds. Proven on the original bug (line 5
 announced rows, the focusable file input, and axe over the built studio under the AA tags, with the `.a-sw`
 chips and the generated preview `iframe` excluded for the same reason the panel run excludes them: they are the
 specimen, not the chrome.
+**6. Four red rounds, all of them the new gate's own bugs.** §5c reached CI and stayed red until commit 5, and not
+once was the studio the problem. Recording the sequence, because each step is a general failure mode rather than a
+one-off:
+
+| Round | Symptom | Actual cause |
+|---|---|---|
+| 1 | `NameError: name 'Path' is not defined` | my edit script died on an unrelated assertion *before* its write; the file still compiled, because `py_compile` and `ast.parse` check syntax, never name binding → now `scripts/check_python_names.py` runs in CI before the suites |
+| 2 | axe reported 5 violations, 4 inside design content | `axe.run(root, { exclude })` — exclusions belong on the **context**, not the options, and axe ignores the key without a word → `axe.run({ exclude }, …)`, the shape the panel run had used correctly all along |
+| 3 | the injected unreadable probe was *not* reported | `color-contrast` was the wrong instrument for a liveness test: an appended button's colour pair depends on what the stylesheet resolves for it |
+| 4 | `button-name` fired, the repaint still "wasn't reported" | axe serialises nodes with the **shortest unique selector it can build**, not with the class I added, so filtering targets on my own marker was testing my guess about selector generation → identity now comes from scope: `{ include: [['#e2e-paint-probe']] }` |
+
+Round 3 is the one worth keeping in mind: I had written a control that could fail for a reason unrelated to the
+thing it claimed to check, and it took the *diagnostic payload* — the button-name nodes, the computed colours, the
+rect — to say so. A control asserts the harness; an assertion asserts the product. They need different evidence,
+and the failure text has to make that difference visible without a fifth round. Final state: both liveness probes
+pass, the studio chrome reports **0 violations** under `wcag2a` + `wcag2aa`, and `incomplete` is collected and
+named in the message, because "axe saw the node but could not resolve its colours" is a different failure from
+"axe never looked".
+
+**7. What the widened runs bought, stated as numbers.** The plugin panel and the studio chrome are now both
+scanned by a rule engine over the full A/AA tag set — 24 rules pass in the panel, and the studio returns zero
+violations after three genuine fixes. Two of those fixes (white-on-accent pills at 2.99:1 and a scrollable code
+region with no keyboard path) existed before this PR, were invisible to the previous single-rule configuration,
+and would have stayed invisible through any number of green runs. That is the argument for E-12, and it arrived as
+a red pipeline rather than as an opinion.

@@ -5,6 +5,20 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 ## [Unreleased]
 
 ### Added
+- **Four red rounds on the new studio scan, and every one of them was the scan's own bug.** Worth reading as a
+  sequence, because the failure modes are general: an edit script that died before its write while the file still
+  compiled (fixed by `scripts/check_python_names.py`, above); `axe.run(root, { exclude })` — exclusions go on the
+  *context*, and axe silently ignores them anywhere else; a liveness control written against `color-contrast`,
+  whose result depends on stylesheet resolution; and finally axe's habit of serialising nodes with the *shortest
+  unique selector it can build*, which made filtering on a class I had just added a test of my guess about
+  selector generation. The controls are now two: an unnamed `<button>` must trip `button-name` (no layout maths
+  involved, so it proves the scan sees the live DOM), and an existing visible chrome element repainted
+  white-on-accent must trip `color-contrast` — with identity carried by scope (`{ include: [['#e2e-paint-probe']] }`)
+  instead of by a selector I hoped axe would echo. Both inline styles and the id are removed afterwards, since the
+  later sections screenshot the same page. A green run that cannot tell "clean" from "misconfigured" is not
+  evidence, and this run had already proven it could not: it reported three design-content violations that the
+  exclusion list was supposed to hide, and it reported zero at the round where the exclusions were being ignored.
+
 - **The contrast gate was blind to the way CSS is actually written, and real Chromium proved it.** The rule-local
   check compared text and background *within one rule*; the box-model spacing pill failed axe at **2.99:1** while
   that gate stayed green, because the pair is split the way pills are always split — `.fbm2-outer-pill { color: #ffffff }`
