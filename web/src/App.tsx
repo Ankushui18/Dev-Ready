@@ -794,14 +794,15 @@ export const App: React.FC = () => {
     if (handoffAutoPasteRef.current) return false;
     handoffAutoPasteRef.current = true;
     if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) return false;
-    let text = '';
+    // Assigned on every path that reaches here (the catch returns), so no empty value is ever observed.
+    let text: string;
     try {
       text = ((await navigator.clipboard.readText()) || '').trim();
     } catch {
       return false;
     }
     if (!text || /^https?:\/\//i.test(text) || !isPasteable(text)) return false;
-    let bundles: DevReadyBundle[] = [];
+    let bundles: DevReadyBundle[];
     try {
       bundles = await decodeClipboardOrJsonMany(text);
     } catch {
@@ -1536,7 +1537,7 @@ export const App: React.FC = () => {
   };
 
   const handleQuickPasteBanner = async () => {
-    let txt = '';
+    let txt: string;
     try {
       txt = await navigator.clipboard.readText();
     } catch {

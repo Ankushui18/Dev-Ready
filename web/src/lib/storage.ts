@@ -326,7 +326,7 @@ function openDb(): Promise<IDBDatabase> {
 }
 
 export async function loadSavedScreens(): Promise<DevReadyBundle[]> {
-  let list: DevReadyBundle[] = [];
+  let list: DevReadyBundle[];
   try {
     const db = await openDb();
     list = await new Promise<DevReadyBundle[]>((resolve, reject) => {

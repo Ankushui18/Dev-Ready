@@ -95,7 +95,7 @@ export function pasteFailureNote(text: string): string {
   // A URL is the most likely paste after Share → Copy link, so say which half is missing rather than
   // implying the clipboard held nothing useful at all.
   if (/^https?:\/\//i.test(trimmed)) {
-    let link: URL | null = null;
+    let link: URL | null;
     try {
       link = new URL(trimmed);
     } catch {
