@@ -1,6 +1,13 @@
 #!/usr/bin/env node
 /**
- * Post the tail of a failed `check:reload` run to the pull request.
+ * Post the tail of a failed CI step to the pull request.
+ *
+ * Built for `npm --prefix web run check:reload`, and now used by the Playwright job too, so it takes the log path
+ * and a human label as arguments. The reason a step needs this at all: **the Actions log bucket is unreachable from
+ * this development sandbox** (`*.blob.core.windows.net` is not on the egress allowlist, and the annotations API
+ * returns 404 for the job). A red job whose message cannot be read is not a gate — it is a rumour, and the previous
+ * round of this repository's history shows what people do with rumours: they change the test until it stops
+ * failing. Posting the output makes the failure evidence instead of speculation.
  *
  * Why this exists as a file rather than inline YAML: the previous version was a `node -e` block inside a
  * `run: |` scalar, and the workflow then failed GitHub's validation with no job and no readable reason — a
@@ -13,9 +20,10 @@
 import fs from 'node:fs';
 
 const logPath = process.argv[2] || '/tmp/boot.log';
+const label = process.argv[3] || 'npm --prefix web run check:reload';
 const { GITHUB_TOKEN, GITHUB_REPOSITORY, PR_NUMBER } = process.env;
 if (!GITHUB_TOKEN || !GITHUB_REPOSITORY || !PR_NUMBER) {
-  console.error('ci-report-boot-failure: need GITHUB_TOKEN, GITHUB_REPOSITORY and PR_NUMBER; nothing posted.');
+  console.error('ci-report-step-failure: need GITHUB_TOKEN, GITHUB_REPOSITORY and PR_NUMBER; nothing posted.');
   process.exit(0); // a diagnostic must never turn a red job into something harder to read
 }
 
@@ -27,9 +35,9 @@ const safe = tail.replace(/```/g, "'''").slice(-9000);
 const exitLine = /exit=(\d+)/.exec(raw);
 
 const body = [
-  '`npm --prefix web run check:reload` failed on the runner. The Actions log itself is not readable from the',
-  'development sandbox this branch is worked in (`*.blob.core.windows.net` is not reachable), so the output is',
-  'reproduced here instead of guessed at.',
+  `\`${label}\` failed on the runner. The Actions log itself is not readable from the`,
+  'development sandbox this branch is worked in (`*.blob.core.windows.net` is not reachable, and the job',
+  'annotations endpoint 404s), so the output is reproduced here instead of guessed at.',
   '',
   `Exit code: ${exitLine ? exitLine[1] : 'unknown'}`,
   '',

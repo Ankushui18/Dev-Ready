@@ -98,7 +98,7 @@ jobs:
       # Why this step exists: a red job here could not be read from the development sandbox (the Actions log
       # bucket lives on a host outside its egress allowlist), so three faithful local repros all passing left the
       # failure unverifiable. The job now reports what the runner actually printed, onto the pull request, on
-      # failure only. Keeping the payload in scripts/ci-report-boot-failure.mjs rather than inline YAML is not
+      # failure only. Keeping the payload in scripts/ci-report-step-failure.mjs rather than inline YAML is not
       # cosmetic — the inline version broke GitHub's workflow validation silently, which is how you get a run with
       # zero jobs, no log and no annotation.
       - name: Report a failing boot check on the pull request
@@ -119,7 +119,7 @@ jobs:
             ls web/node_modules 2>/dev/null | grep -c '^jsdom$' | sed 's/^/jsdom dir present: /'
             node -e "const{createRequire}=require('module');const r=createRequire(process.cwd()+'/web/package.json');try{console.log('jsdom resolves to',r.resolve('jsdom'))}catch(e){console.log('jsdom resolve failed:',e.code,e.message.split(String.fromCharCode(10))[0])}"
           } >>/tmp/boot.log 2>&1 || true
-          node scripts/ci-report-boot-failure.mjs /tmp/boot.log
+          node scripts/ci-report-step-failure.mjs /tmp/boot.log "npm --prefix web run check:reload"
 
   browser:
     name: Browser (panel + preview sandbox)
@@ -156,7 +156,21 @@ jobs:
         run: npm --prefix web ci --engine-strict && npm --prefix web run build
 
       - name: Web Studio real-browser E2E (Playwright Chromium)
-        run: python3 web/tests/browser_e2e.py
+        run: |
+          # Same reason the boot check reports itself: without the output, a red Playwright job leaves only the
+          # assertion's existence to guess from, and guessing under a red pipeline selects for deleting the test.
+          # pipefail keeps python's status — a succeeding `tee` would otherwise be reported as the step's result,
+          # which is the same class of bug as a catch that discards its error.
+          set -o pipefail
+          python3 web/tests/browser_e2e.py 2>&1 | tee /tmp/e2e.log
+
+      - name: Report a failing browser E2E on the pull request
+        if: failure() && github.event_name == 'pull_request'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          node scripts/ci-report-step-failure.mjs /tmp/e2e.log "python3 web/tests/browser_e2e.py (Playwright)"
 
   release:
     name: Release ZIP
