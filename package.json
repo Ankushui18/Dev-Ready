@@ -19,6 +19,7 @@
     "verify": "npm run check:layout && npm run check && npm run lint && npm test",
     "zip": "node scripts/zip.js",
     "compare": "node scripts/compare-engines.mjs",
+    "compare:check": "node scripts/compare-engines.mjs --check",
     "sync:fonts": "node scripts/sync-font-catalog.mjs"
   },
   "devDependencies": {

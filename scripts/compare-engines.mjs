@@ -512,7 +512,7 @@ lines.push('- **Plugin**: `devready-plugin/code.js` loaded in the `tests/harness
 lines.push('- **Web Studio**: `web/src/lib/codegen.ts` consuming the `InspectLayer` tree directly (`generateCodeFiles`, the same entry the Code panel and the ZIP use).');
 lines.push('- Both are asked for the same 9 targets, at `px` units, root component named `DevReadyScreen`.');
 lines.push('');
-lines.push('This is a **fair test of each engine\'s decisions** (tag choice, class naming, token usage, layout model, asset handling, file shape), not of Figma data quality: the mock node tree is authored from the same numbers both engines receive. Where the plugin needs a Figma-only fact the demo data cannot carry (`layoutSizingHorizontal/Vertical`, real image bytes), it is derived from the layer boxes or stubbed, and that is called out below.');
+lines.push("This is a **fair test of each engine's decisions** (tag choice, class naming, token usage, layout model, asset handling, file shape), not of Figma data quality: the mock node tree is authored from the same numbers both engines receive. Where the plugin needs a Figma-only fact the demo data cannot carry (`layoutSizingHorizontal/Vertical`), it is derived from the layer boxes or stubbed, and that is called out below. **Image bytes are no longer in that list**: since bridge `2.4.5` the plugin reads each `IMAGE` fill with `figma.getImageByHash().getBytesAsync()` \u2014 a Plugin-API call, not a REST one, so it costs none of Figma's Tier-1 allowance \u2014 resamples it in the plugin UI and carries it on the layer. A *transfer* still never carries those bytes: `leanScreen()` drops them and keeps the marker, mirroring `leanShareBundle` in the web app.");
 lines.push('');
 lines.push('## Totals');
 lines.push('');
@@ -710,6 +710,41 @@ lines.push(`- Free-form geometry kept: plugin ${sum('plugin', 'absolute')} absol
 lines.push('');
 lines.push('_Regenerate with `node scripts/compare-engines.mjs`; `--json` gives the raw metric dump._');
 
+const rendered = lines.filter(l => l !== undefined).join('\n') + '\n';
+const CHECK = process.argv.includes('--check');
+
+if (CHECK) {
+  // A gate, not a report. `npm run compare` was the only way to refresh this document and it overwrites the whole
+  // file — including prose the script does not contain — so the honest cost of checking the numbers was losing the
+  // words. That is why this document had drifted: five of its figures (web output 260.0 KB vs the current 260.5 KB,
+  // `react-tailwind` 20.5 vs 20.6, `react-native` 27.4 vs 27.7, and two more in the size sections) were two
+  // codegen changes behind the engine they claim to describe, and nothing in CI noticed because nothing in CI ran.
+  // Every sentence now comes from this file, which makes regeneration safe and drift an exit code.
+  let committed = null;
+  try {
+    committed = fs.readFileSync(OUT_DOC, 'utf8');
+  } catch {
+    console.error(`--check: ${path.relative(ROOT, OUT_DOC)} does not exist`);
+    process.exit(1);
+  }
+  if (committed === rendered) {
+    console.log(`compare --check: ${path.relative(ROOT, OUT_DOC)} matches a fresh run (${rows.length} paired generations)`);
+    process.exit(0);
+  }
+  const a = committed.split('\n');
+  const b = rendered.split('\n');
+  const wrong = [];
+  for (let k = 0; k < Math.max(a.length, b.length); k++) if (a[k] !== b[k]) wrong.push(k + 1);
+  console.error(`compare --check: ${path.relative(ROOT, OUT_DOC)} is stale — ${wrong.length} line(s) differ from a fresh run (at line(s) ${wrong.slice(0, 12).join(', ')}${wrong.length > 12 ? ', …' : ''}).`);
+  console.error('  Fix: `node scripts/compare-engines.mjs` regenerates it; commit the result with the codegen change.');
+  for (const k of wrong.slice(0, 4)) {
+    console.error(`  line ${k}:`);
+    console.error(`    committed: ${String(a[k - 1] ?? '<missing>').slice(0, 160)}`);
+    console.error(`    fresh run: ${String(b[k - 1] ?? '<missing>').slice(0, 160)}`);
+  }
+  process.exit(1);
+}
+
 fs.mkdirSync(path.dirname(OUT_DOC), { recursive: true });
-fs.writeFileSync(OUT_DOC, lines.filter(l => l !== undefined).join('\n') + '\n');
+fs.writeFileSync(OUT_DOC, rendered);
 console.log(`wrote ${path.relative(ROOT, OUT_DOC)} (${rows.length} paired generations)`);

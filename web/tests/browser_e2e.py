@@ -357,7 +357,79 @@ def run_suite() -> None:
 
             page.locator(".mobile-drawer-backdrop").click(position={"x": 16, "y": 420})
             assert stage.get_attribute("data-mobile-drawer") == "none"
-            print("  ✓ Mobile (390x844) slide-over Layers/Inspect drawers & backdrop dismissal")
+
+            # U-03 asked for "a real device check" of the phone layout, and the drawer mechanics above were only half
+            # of it. Two things are what a person on a 390px screen actually feels: a page that scrolls sideways, and
+            # controls too small to hit with a thumb. Neither is a drawer state. The audit's reasoning was also off —
+            # it counted breakpoints, but the shell collapses to a single column at 720px and stays there, so the
+            # number of media queries is not what decides the phone experience.
+            def phone_metrics() -> dict:
+                return page.evaluate(
+                    "() => {"
+                    "  const doc = document.documentElement;"
+                    "  const dock = document.querySelector('.mobile-inspect-dock');"
+                    "  const small = [], beyond = [];"
+                    "  if (dock) {"
+                    "    for (const b of dock.querySelectorAll('button')) {"
+                    "      const r = b.getBoundingClientRect();"
+                    "      if (r.width < 24 || r.height < 24) {"
+                    "        small.push(b.textContent.trim().slice(0, 18) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height));"
+                    "      }"
+                    "    }"
+                    "  }"
+                    "  for (const el of document.querySelectorAll('body *')) {"
+                    "    const cs = getComputedStyle(el);"
+                    "    if (cs.position !== 'fixed' || cs.pointerEvents === 'none') continue;"
+                    "    const r = el.getBoundingClientRect();"
+                    "    if (r.width === 0 || r.height === 0) continue;"
+                    "    if (r.right > window.innerWidth + 1) {"
+                    "      beyond.push((el.className || el.tagName).toString().slice(0, 44) + ' → right ' + Math.round(r.right));"
+                    "    }"
+                    "  }"
+                    "  const se = document.scrollingElement || doc;"
+                    "  se.scrollLeft = 9999;"
+                    "  const maxScrollLeft = se.scrollLeft;"
+                    "  se.scrollLeft = 0;"
+                    "  return {"
+                    "    scrollWidth: doc.scrollWidth, clientWidth: doc.clientWidth,"
+                    "    innerWidth: window.innerWidth, maxScrollLeft: maxScrollLeft,"
+                    "    dockButtons: dock ? dock.querySelectorAll('button').length : 0,"
+                    "    smallTargets: small, fixedBeyondViewport: beyond.slice(0, 6)"
+                    "  };"
+                    "}"
+                )
+
+            metrics = phone_metrics()
+            # The measure is whether the page *can be scrolled sideways*, not what `scrollWidth` reports. The
+            # stylesheet sets `overflow: hidden` on html/body, and `position: fixed` descendants are not clipped by
+            # an ancestor's overflow — so a scrollWidth number here would be inflated by the translated-out drawers
+            # (opacity 0, pointer-events none, never reachable) and would fail for a reason no user can experience.
+            # Scroll range is the honest version: it is exactly what a thumb on a phone can do. If this fails,
+            # `fixedBeyondViewport` lists the interactive fixed elements sitting past the right edge.
+            assert metrics["maxScrollLeft"] <= 1, (
+                f"the studio scrolls sideways at 390px: scrollLeft advanced to {metrics['maxScrollLeft']}px "
+                f"(innerWidth {metrics['innerWidth']}, scrollWidth {metrics['scrollWidth']}); suspects: "
+                f"{metrics['fixedBeyondViewport']}"
+            )
+            assert metrics["dockButtons"] >= 2, f"the mobile dock lost its controls at 390px: {metrics}"
+
+            dock.locator("button").filter(has_text="Inspect").click()
+            stage.wait_for(timeout=4000)
+            open_metrics = phone_metrics()
+            assert open_metrics["maxScrollLeft"] <= 1, (
+                f"opening the Inspect drawer makes the page scroll sideways: scrollLeft {open_metrics['maxScrollLeft']}px "
+                f"at innerWidth {open_metrics['innerWidth']}; suspects: {open_metrics['fixedBeyondViewport']}"
+            )
+            # WCAG 2.2 AA, 2.5.8: 24x24 CSS px. The dock's buttons are 5px padding over an 11.5px label, which
+            # clears it; this fails if the padding is ever trimmed for density.
+            assert not open_metrics["smallTargets"], (
+                f"mobile dock buttons are below the 24x24 target minimum: {open_metrics['smallTargets']}"
+            )
+            page.locator(".mobile-drawer-backdrop").click(position={"x": 16, "y": 420})
+            print(
+                "  ✓ Mobile (390x844) slide-over drawers, backdrop dismissal, no sideways scroll "
+                f"(scrollWidth {metrics['scrollWidth']}px, range {metrics['maxScrollLeft']}px) and ≥24px dock targets"
+            )
 
             # 7. Webfonts in a real browser: what the app asks Google for, and what it writes down
             page.set_viewport_size({"width": 1366, "height": 860})

@@ -129,6 +129,57 @@ module.exports = async function uiSafetyTests(record) {
     record('local data', 'nothing is deleted unless the caller passes an explicit confirmation, and only the scopes it names', errs);
   }
 
+  /* ---------------- 6. the wipe reaches sessionStorage, where a session-only credential lives ---------------- */
+  {
+    const errs = [];
+    // S-10 moved the OAuth record into sessionStorage when the session-only preference is on. That made an existing
+    // gap in the deletion path load-bearing rather than cosmetic: `clearLocalStudioData` walked `localStorage`
+    // alone, so "Remove Figma sign-in" could report the credentials gone while the tab stayed signed in with a
+    // refresh token — the writer honoured the preference and the deleter did not. The credential wipe had already
+    // been missing a session-only *PAT* the same way; nobody had noticed because the flag and the token were
+    // written to different stores than the code that removes them read.
+    const persistent = instrumentedStore({ ...FULL_STATE });
+    const ephemeral = instrumentedStore({
+      'devready-figma-oauth-v1': JSON.stringify({ token: 'figu_secret', refreshToken: 'figr_secret', authType: 'oauth' }),
+      'devready:figma-token-session-only:v1': '1',
+      'devready-studio-theme-v1': 'dark'
+    });
+    const res = ld.clearLocalStudioData(['credentials'], { confirmed: true, stores: [persistent, ephemeral] });
+    if (ephemeral.map.has('devready-figma-oauth-v1')) {
+      errs.push('a credentials wipe left the OAuth record (and its refresh token) in sessionStorage');
+    }
+    if (ephemeral.map.has('devready:figma-token-session-only:v1')) {
+      errs.push('the session-only flag survived the wipe it controls');
+    }
+    if (!persistent.map.has('devready-studio-screens-v1')) errs.push('a credentials wipe deleted design data it was not asked to touch');
+    if (!persistent.map.has('somebody-elses-key')) errs.push('a credentials wipe removed a key the inventory does not describe');
+    if (persistent.map.has('devready-figma-oauth-v1')) errs.push('the persistent copy of the credential was not removed');
+    if (!res.ok) errs.push(`the wipe reported failure: ${res.reason}`);
+    if (ephemeral.map.has('devready-studio-theme-v1') === false) errs.push('a credentials wipe deleted a preference it was not asked to touch');
+    // Both stores can hold the same key name; the report lists keys, not deletions.
+    const dup = instrumentedStore({ 'devready-figma-pat-v1': 'a' });
+    const dup2 = instrumentedStore({ 'devready-figma-pat-v1': 'b' });
+    const dupRes = ld.clearLocalStudioData(['credentials'], { confirmed: true, stores: [dup, dup2] });
+    if (dupRes.clearedKeys.filter(k => k === 'devready-figma-pat-v1').length !== 1) {
+      errs.push(`clearedKeys must name each key once, got ${JSON.stringify(dupRes.clearedKeys)}`);
+    }
+    // And the default, no-argument path — the one ErrorBoundary uses — must see both web storages.
+    const dfltLs = instrumentedStore({ 'devready-figma-pat-v1': 'x' });
+    const dfltSs = instrumentedStore({ 'devready-figma-oauth-v1': 'y' });
+    const prevLs = globalThis.localStorage;
+    const prevSs = globalThis.sessionStorage;
+    try {
+      globalThis.localStorage = dfltLs;
+      globalThis.sessionStorage = dfltSs;
+      ld.clearLocalStudioData(['credentials'], { confirmed: true });
+      if (dfltSs.map.has('devready-figma-oauth-v1')) errs.push('the default wipe still looks only at localStorage');
+      if (dfltLs.map.has('devready-figma-pat-v1')) errs.push('the default wipe stopped clearing localStorage');
+    } finally {
+      if (prevLs === undefined) delete globalThis.localStorage; else globalThis.localStorage = prevLs;
+      if (prevSs === undefined) delete globalThis.sessionStorage; else globalThis.sessionStorage = prevSs;
+    }
+    record('local data', 'the credential wipe covers sessionStorage as well as localStorage, because session-only writes there', errs);
+  }
   /* ---------------- 2. the database drop is behind the same gate ---------------- */
   {
     const errs = [];
@@ -396,5 +447,112 @@ module.exports = async function uiSafetyTests(record) {
       }
     }
     record('gate', `every CI step invokes a script that exists (${steps} npm-run steps)`, errs);
+  }
+
+  /* ---------------- 9. the two codegen engines are still compared, and the comparison is current ---------------- */
+  {
+    const errs = [];
+    // P-08. `scripts/compare-engines.mjs` is the only artefact that answers "has the plugin engine drifted from
+    // the web engine?", and it was unreachable from CI. Reading why was more interesting than the missing step:
+    // the script rewrote `docs/plugin-vs-web-codegen.md` whole, and that document carries hand-written prose the
+    // script does not contain — so the honest cost of refreshing the numbers was deleting the sentences. The
+    // document had drifted exactly as far as that cost predicts: five figures were two codegen changes behind.
+    const ROOT = path.join(__dirname, '..');
+    const scriptRel = path.join('scripts', 'compare-engines.mjs');
+    const docRel = path.join('docs', 'plugin-vs-web-codegen.md');
+    if (!fs.existsSync(path.join(ROOT, scriptRel))) {
+      errs.push('scripts/compare-engines.mjs is gone — the parity question has no answer left');
+    } else {
+      const src = fs.readFileSync(path.join(ROOT, scriptRel), 'utf8');
+      if (!src.includes('--check')) {
+        errs.push('compare-engines.mjs has no --check mode, so it can only overwrite the document it is meant to verify');
+      }
+      // An earlier draft of this check hunted for prose that lived only in the document by looking each sentence up
+      // as a substring of the script. It mis-flagged three lines — including the "Generated by …" header, which the
+      // script *does* emit, from a template literal, so no 60-character window of it appears in the source. The
+      // equality assertion below makes that check unnecessary and correct: if a fresh run reproduces the document
+      // byte for byte, then every sentence in it demonstrably comes from the generator, whatever its syntax.
+      // And the gate itself: run the check, rather than asserting that somebody could.
+      // Declared without placeholders on purpose: both branches below assign, so an initial `null`/`''` is a value
+      // no path can read — the rule eslint 10 added and eslint 9 did not have.
+      let status;
+      let out;
+      try {
+        const { execFileSync } = require('child_process');
+        out = execFileSync(process.execPath, [scriptRel, '--check'], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 90000 });
+        status = 0;
+      } catch (e) {
+        status = e.status === undefined ? -1 : e.status;
+        out = `${e.stdout || ''}${e.stderr || ''}${e.message}`;
+      }
+      if (status !== 0) {
+        const line = String(out).split('\n').find(l => /is stale|does not exist|Error/.test(l)) || `exit ${status}`;
+        errs.push(`${docRel} does not match a fresh run of the comparison — ${line.trim()}`);
+      }
+      const rootScripts = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).scripts || {};
+      const wired = Object.values(rootScripts).some(c => /compare-engines\.mjs\s+--check/.test(String(c)));
+      if (!wired) errs.push('no npm script runs compare-engines.mjs --check, so the gate is only reachable by hand');
+    }
+    record('gate', 'the plugin/web codegen comparison is current and re-runnable as a gate', errs);
+  }
+
+  /* ---------------- 10. the phone layout keeps the geometry the browser test measures ---------------- */
+  {
+    const errs = [];
+    // U-03 asked for "a real device check" of the studio below 720px. The Playwright job now measures it in
+    // Chromium (web/tests/browser_e2e.py, check 6: sideways scroll range and dock target size at 390x844), but
+    // two of those properties are arithmetic in the stylesheet rather than behaviour, and they are the two a
+    // future density tweak breaks without noticing. Pinned here so the rule fails in `npm test`, in every job,
+    // not only where a browser is installed.
+    const css = fs.readFileSync(path.join(WEB, 'src', 'styles.css'), 'utf8');
+    const blockOf = selector => {
+      const i = css.indexOf(selector);
+      if (i === -1) return null;
+      const open = css.indexOf('{', i);
+      const close = css.indexOf('}', open);
+      return open === -1 || close === -1 ? null : css.slice(open + 1, close);
+    };
+
+    // 1. Any fixed width wider than a phone must be clamped in the same rule. There are nine such declarations in
+    //    9,966 lines; both of the ones above 390px carry `max-width: calc(100vw - …)`, and one forgotten rule with
+    //    `width: 420px` on a mobile-reachable panel is enough to make the studio scroll sideways on a phone.
+    const ruleRe = /([^{}]+)\{([^{}]*)\}/g;
+    let m;
+    let scanned = 0;
+    while ((m = ruleRe.exec(css))) {
+      const [, selector, body] = m;
+      if (/@media/.test(selector)) continue;
+      for (const decl of body.split(';')) {
+        const w = /(^|[\s;])(min-)?width:\s*(\d{3,})px/.exec(decl);
+        if (!w) continue;
+        const px = Number(w[3]);
+        if (px <= 390) continue;
+        scanned += 1;
+        if (!/max-width:\s*calc\(\s*100vw/.test(body)) {
+          errs.push(`${selector.trim().split('\n').pop().trim()} sets width: ${px}px with no 100vw clamp — wider than a phone viewport`);
+        }
+      }
+    }
+    if (scanned === 0) errs.push('no fixed width above 390px was found to scan, so the clamp rule has nothing to check — the stylesheet or this parser changed');
+
+    // 2. Dock buttons stay ≥24px tall. The height is padding-top + padding-bottom + the inherited line-height
+    //    (html/body set an absolute `line-height: 16px`, so it does not scale with the button's own 11.5px font).
+    const dock = blockOf('.mobile-inspect-dock button');
+    const base = blockOf('html,\nbody,\n#root');
+    if (!dock) errs.push('.mobile-inspect-dock button is gone — the mobile drawer control has no rule to measure');
+    if (!base) errs.push('the html/body/#root base rule is gone — the inherited line-height the dock height depends on is unknown');
+    if (dock && base) {
+      const pad = /padding:\s*(\d+(?:\.\d+)?)px/.exec(dock) || /padding-top:\s*(\d+(?:\.\d+)?)px/.exec(dock);
+      const lh = /line-height:\s*(\d+(?:\.\d+)?)px/.exec(base);
+      if (!pad) errs.push('the mobile dock buttons declare no vertical padding, so their height is text-only');
+      if (!lh) errs.push('the base rule has no px line-height, so the dock height cannot be computed here');
+      if (pad && lh) {
+        const height = Number(pad[1]) * 2 + Number(lh[1]);
+        if (height < 24) {
+          errs.push(`mobile dock buttons compute to ${height}px tall (padding ${pad[1]}px + line-height ${lh[1]}px), below the WCAG 2.2 24px target minimum`);
+        }
+      }
+    }
+    record('styles', 'the phone layout keeps its 390px geometry: fixed widths clamped, dock targets ≥24px', errs);
   }
 };
