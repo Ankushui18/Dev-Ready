@@ -576,7 +576,11 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
 
   const handleMouseDown = (e: React.MouseEvent) => {
     if (tool === 'hand' || spaceDown || e.button === 1) {
+      // preventDefault() on mousedown is what stops the artboard text from being dragged into the selection, but
+      // it also suppresses the browser's default focus step — so a pan that starts on the canvas leaves focus
+      // somewhere else, and the next Tab escapes the canvas while the user believes they are still moving layers.
       e.preventDefault();
+      viewportRef.current?.focus();
       didPanRef.current = false;
       setIsPanning(true);
       panStartRef.current = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y };

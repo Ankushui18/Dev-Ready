@@ -9,6 +9,8 @@ rendering, interactions, accessibility, security sandboxing, and mobile layout:
   3. Live Interactive Code Preview (Design <-> Sandboxed HTML/CSS, live edit, Reset, XSS proof)
   4. Share Modal (24h/7d/30d TTL & burn-after-N view limits + Escape close)
   5. Compare / Pixel-Diff QA Overlay mode activation
+  5b. Keyboard traversal: Tab moves focus outside the canvas and cycles layers inside it, a focused
+      <select> is never a canvas shortcut, and the shortcuts modal's opt-out persists (A-01/A-02)
   6. Mobile (390x844) slide-over Layers / Inspect drawer toggle & backdrop dismissal
   7. Webfonts: every css2 request the running app sends names a hosted family at a published weight,
      the canvas renders with the design's family, and the handed-over HTML fetches what its CSS names
@@ -207,6 +209,13 @@ def note_font_failure(req) -> None:
 def run_suite() -> None:
     httpd, base_url = start_dist_server()
     page_errors: list[str] = []
+    checks: list[str] = []
+
+    def done(message: str) -> None:
+        # Announce and count in one place. The total in the summary line had already drifted from the
+        # assertions in this file — a check count nobody can verify is a badge, not evidence.
+        checks.append(message)
+        print(f"  \u2713 {message}")
     catalog = load_font_catalog()
     font_requests: list[str] = []
     font_failures = FONT_FAILURES  # the request listener above appends to this same list
@@ -276,7 +285,7 @@ def run_suite() -> None:
             assert "end-to-end encrypted" not in trust_text.lower(), "the server is an endpoint that stores ciphertext"
             page.keyboard.press("Escape")
             trust_dialog.wait_for(state="hidden", timeout=5000)
-            print("  ✓ Workspace Home, compact + Import popover, Import & Security/Privacy modals")
+            done("Workspace Home, compact + Import popover, Import & Security/Privacy modals")
 
             # 2. Enter Inspect Editor + Layer Tree + Tokens / Variables Table / Assets / Code
             page.locator(".ws-card").first.click()
@@ -300,7 +309,7 @@ def run_suite() -> None:
             # Code tab
             page.locator(".p-tab").filter(has_text="Code").click()
             page.locator(".code-well.full").wait_for(state="visible", timeout=5000)
-            print("  ✓ Inspect Editor, Layer Tree, Tokens/Variables Table, Assets & Code tabs")
+            done("Inspect Editor, Layer Tree, Tokens/Variables Table, Assets & Code tabs")
 
             # 3. Live Interactive Code Preview (Design <-> Sandboxed HTML/CSS + XSS isolation)
             page.locator(".p-tab").filter(has_text="Inspect").click()
@@ -323,7 +332,7 @@ def run_suite() -> None:
             pg_dialog.locator("button").filter(has_text="Reset").click()
             page.keyboard.press("Escape")
             pg_dialog.wait_for(state="hidden", timeout=5000)
-            print("  ✓ Live Interactive Code Preview (Split view, sandbox='', live edit, Reset & XSS proof)")
+            done("Live Interactive Code Preview (Split view, sandbox='', live edit, Reset & XSS proof)")
 
             # 4. Share Modal + Expiry / Burn-After-N View Limits
             page.locator(".btn-figma-dev-green").filter(has_text="Share").click()
@@ -333,14 +342,161 @@ def run_suite() -> None:
             assert "24h" in share_text and "30d" in share_text and "View limit" in share_text
             page.keyboard.press("Escape")
             share_dialog.wait_for(state="hidden", timeout=5000)
-            print("  ✓ Share Modal (24h/7d/30d expiry & burn-after-N view limits)")
+            done("Share Modal (24h/7d/30d expiry & burn-after-N view limits)")
 
             # 5. Compare / Pixel-Diff QA Overlay Mode
             compare_btn = page.locator("button").filter(has_text="Compare").first
             compare_btn.click()
             page.locator("button").filter(has_text="Diff").first.wait_for(state="visible", timeout=5000)
             page.locator("button").filter(has_text="Inspect").first.click()
-            print("  ✓ Compare / Pixel-Diff QA overlay mode")
+            done("Compare / Pixel-Diff QA overlay mode")
+
+            # 5b. Keyboard traversal and the shortcut hijack (A-01/A-02), measured in the engine.
+            #     Every case below pairs a *negative* assertion (the app must leave this key alone) with a
+            #     *positive control* (the same key still drives the canvas when nothing owns it). Without the
+            #     control, a handler that simply never ran would pass the whole section, which is exactly the
+            #     kind of green that hides a regression.
+            def zoom_label():
+                return page.evaluate(
+                    "() => document.querySelector('.zoom-menu-btn span')?.textContent || null"
+                )
+
+            def install_kbd_probe():
+                # A bubble-phase window listener registered *after* the app's own, so it reports the verdict the
+                # app reached (defaultPrevented) rather than this test's opinion about the key.
+                page.evaluate(
+                    """() => {
+                        window.__kbd = [];
+                        window.addEventListener('keydown', (e) => {
+                            const a = document.activeElement;
+                            const inCanvas = a ? a.getAttribute('data-canvas-focus-root') !== null : false;
+                            window.__kbd.push({
+                                key: e.key,
+                                tag: e.target.tagName,
+                                prevented: e.defaultPrevented,
+                                active: inCanvas ? 'CANVAS' : (a ? a.tagName : 'none')
+                            });
+                        });
+                    }"""
+                )
+
+            def last_kbd():
+                return page.evaluate("() => window.__kbd.at(-1)")
+
+            install_kbd_probe()
+            page.locator(".zoom-menu-btn").wait_for(state="visible", timeout=10000)
+
+            # --- positive control: with nothing focused, the canvas shortcuts really do fire.
+            page.evaluate("() => document.activeElement?.blur()")
+            page.keyboard.press("1")
+            page.wait_for_function("() => document.querySelector('.zoom-menu-btn span')?.textContent === '100%'", timeout=5000)
+            page.keyboard.press("=")
+            page.wait_for_function(
+                "() => parseInt(document.querySelector('.zoom-menu-btn span').textContent, 10) > 100", timeout=5000
+            )
+            done("Canvas shortcuts fire when no control owns the keyboard (positive control)")
+
+            # --- A-01: Tab on the document moves FOCUS. Before the fix the handler treated "not a button,
+            #     anchor or contenteditable" as "canvas owns Tab", and the document satisfies that — so Tab was
+            #     preventDefault()-ed, the *selection* moved, and a keyboard-only visitor could never reach the
+            #     studio's controls.
+            selection_before = page.evaluate(
+                "() => document.querySelector('.tree-row.selected .tree-name')?.textContent || null"
+            )
+            page.evaluate("() => document.activeElement?.blur()")
+            page.keyboard.press("Tab")
+            step = last_kbd()
+            assert step["prevented"] is False, (
+                f"Tab with focus on the document was swallowed by the canvas shortcut (A-01): {step}"
+            )
+            assert page.evaluate("() => document.activeElement !== document.body"), (
+                "the first Tab landed nowhere: the UI is still unreachable without a mouse"
+            )
+            assert page.evaluate(
+                "() => document.querySelector('.tree-row.selected .tree-name')?.textContent || null"
+            ) == selection_before, "Tab moved the layer selection instead of focus"
+            done("Tab on the document moves focus, not the canvas selection (A-01)")
+
+            # --- A-01, other half: inside the canvas the Figma behaviour has to survive, or the fix is a removal.
+            canvas_root = page.locator("[data-canvas-focus-root]").first
+            canvas_root.click(position={"x": 6, "y": 6})
+            assert page.evaluate(
+                "() => document.activeElement?.getAttribute('data-canvas-focus-root') !== null"
+            ), "the canvas viewport is not focusable, so canvas navigation has no scope to live in"
+            page.keyboard.press("Tab")
+            step = last_kbd()
+            assert step["active"] == "CANVAS" and step["prevented"] is True, (
+                f"Tab inside the canvas no longer cycles sibling layers: {step}"
+            )
+            done("Tab inside the canvas still cycles sibling layers (Figma behaviour retained)")
+
+            # --- A-01: a <select> is a typing domain. The shipped guard named two tags with `instanceof`, so a
+            #     focused select fell straight through and the letters that jump between options also zoomed the
+            #     canvas. Injected rather than found: the studio renders PopoverSelect today, and the guard has to
+            #     hold for the native control it will meet next.
+            page.evaluate(
+                """() => {
+                    const sel = document.createElement('select');
+                    sel.id = 'kbd-probe-select';
+                    sel.innerHTML = '<option>alpha</option><option>beta</option><option>gamma</option>';
+                    document.body.append(sel);
+                    sel.focus();
+                }"""
+            )
+            # Wait for the smooth-view animation from the positive control to settle before treating the label
+            # as a baseline, or the test would be racing its own previous keystroke.
+            page.wait_for_timeout(700)
+            zoom_before = zoom_label()
+            for typed in ["1", "=", "-", "0", "A", "R"]:
+                page.keyboard.press(typed)
+                step = last_kbd()
+                assert step["prevented"] is False, (
+                    f"typing {typed!r} into a focused <select> reached a canvas shortcut (A-01): {step}"
+                )
+                assert zoom_label() == zoom_before, (
+                    f"typing {typed!r} into a focused <select> moved the canvas zoom to {zoom_label()!r} (A-01)"
+                )
+            page.evaluate("() => document.getElementById('kbd-probe-select').remove()")
+            done("Typing into a focused <select> never reaches a canvas shortcut (A-01)")
+
+            # --- A-01: the documented off switch is a real control, it persists, and it actually passes the keys
+            #     back. Asserted through zoom rather than Tab, because an open modal returns early for its own
+            #     reason and would hide a dead gate.
+            page.evaluate("() => document.activeElement?.blur()")
+            page.keyboard.press("?")
+            shortcut_dialog = page.locator("[role='dialog']").filter(has_text="Keyboard shortcuts").first
+            shortcut_dialog.wait_for(state="visible", timeout=5000)
+            nav_switch = shortcut_dialog.locator("[role='switch']").first
+            nav_switch.wait_for(state="visible", timeout=5000)
+            assert nav_switch.get_attribute("aria-checked") == "true", (
+                "canvas navigation must default to on; it is the documented behaviour"
+            )
+            nav_switch.click()
+            assert page.evaluate(
+                "() => localStorage.getItem('devready-studio-keyboard-nav-v1')"
+            ) == "0", "the opt-out has to survive a reload, not just the current view"
+            page.keyboard.press("Escape")
+            shortcut_dialog.wait_for(state="hidden", timeout=5000)
+            page.wait_for_timeout(700)
+            zoom_before = zoom_label()
+            page.evaluate("() => document.activeElement?.blur()")
+            page.keyboard.press("1")
+            page.keyboard.press("=")
+            assert zoom_label() == zoom_before, (
+                f"the off switch did not hand the keyboard back: zoom moved to {zoom_label()!r} (A-01)"
+            )
+            page.keyboard.press("?")
+            shortcut_dialog.wait_for(state="visible", timeout=5000)
+            shortcut_dialog.locator("[role='switch']").first.click()
+            page.keyboard.press("Escape")
+            shortcut_dialog.wait_for(state="hidden", timeout=5000)
+            assert page.evaluate(
+                "() => localStorage.getItem('devready-studio-keyboard-nav-v1')"
+            ) == "1", "switching canvas navigation back on must not leave it disabled for the next visit"
+            page.evaluate("() => document.activeElement?.blur()")
+            page.keyboard.press("1")
+            page.wait_for_function("() => document.querySelector('.zoom-menu-btn span')?.textContent === '100%'", timeout=5000)
+            done("Shortcuts modal exposes a persisted canvas-navigation opt-out (A-01)")
 
             # 6. Mobile / Narrow-Tablet Responsive Slide-Over Drawers (390x844)
             page.set_viewport_size({"width": 390, "height": 844})
@@ -426,8 +582,8 @@ def run_suite() -> None:
                 f"mobile dock buttons are below the 24x24 target minimum: {open_metrics['smallTargets']}"
             )
             page.locator(".mobile-drawer-backdrop").click(position={"x": 16, "y": 420})
-            print(
-                "  ✓ Mobile (390x844) slide-over drawers, backdrop dismissal, no sideways scroll "
+            done(
+                "Mobile (390x844) slide-over drawers, backdrop dismissal, no sideways scroll "
                 f"(scrollWidth {metrics['scrollWidth']}px, range {metrics['maxScrollLeft']}px) and ≥24px dock targets"
             )
 
@@ -494,8 +650,8 @@ def run_suite() -> None:
             assert not font_failures, f"font requests the browser could not load: {font_failures}"
             page.keyboard.press("Escape")
             preview.wait_for(state="hidden", timeout=5000)
-            print(
-                f"  \u2713 Webfonts: {len(font_requests)} css2 request(s) from the running app, every one"
+            done(
+                f"Webfonts: {len(font_requests)} css2 request(s) from the running app, every one"
                 " a family Google hosts at a weight it publishes; canvas stack and preview <link> agree"
             )
 
@@ -531,7 +687,7 @@ def run_suite() -> None:
             page.locator(".pg-modal-live").wait_for(state="visible", timeout=10000)
             page.keyboard.press("Escape")
             context.set_offline(False)
-            print("  ✓ PWA Manifest, Service Worker precache & full Offline Mode reload/inspection")
+            done("PWA Manifest, Service Worker precache & full Offline Mode reload/inspection")
 
             # 9. Figma handoff entry: empty workspace, and the paste prompt retires on arrival.
             #    Fresh context because sections 1-8 touched IndexedDB and offline mode.
@@ -583,7 +739,7 @@ def run_suite() -> None:
                 code,
             )
             hpage.wait_for_function("() => document.body.innerText.includes('Screens (1)')", timeout=8000)
-            print("  ✓ Figma handoff opens an empty workspace and the paste prompt retires on arrival")
+            done("Figma handoff opens an empty workspace and the paste prompt retires on arrival")
 
             # 9. Reduced motion, measured in the engine rather than read out of the stylesheet. The CSS check in
             # tests/ui-safety.js can tell that the block exists and that `.spin` is named inside it; it cannot
@@ -634,12 +790,13 @@ def run_suite() -> None:
                 f"the busy spinner stopped meaning busy under reduced motion ({calm['animCount']})"
             )
             assert normal["animCount"] == "infinite", "the spinner loop is the baseline, not the exception"
-            print("  ✓ Reduced motion collapses transitions but keeps the spinner's busy loop")
+            done("Reduced motion collapses transitions but keeps the spinner's busy loop")
 
             browser.close()
 
         assert not page_errors, f"Uncaught JS page errors detected: {page_errors}"
-        print("\nSummary: All 10 real-browser Playwright E2E checks PASSED (0 JS errors).\n")
+        done("Zero uncaught JavaScript page errors across the entire flow")
+        print(f"\nSummary: All {len(checks)} real-browser Playwright E2E checks PASSED (0 JS errors).\n")
     finally:
         httpd.shutdown()
         httpd.server_close()

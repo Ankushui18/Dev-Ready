@@ -131,7 +131,9 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   companion: `showTeamWorkspace` was in the handler's early-return list but missing from the effect's
   dependency array, so the bound closure kept the previous render's `false` and keys drove the canvas behind an
   open team panel. The paste handler used the same two-tag test and now shares the helper — pasting into a
-  contenteditable used to import a design.
+  contenteditable used to import a design. Panning the canvas also had to focus it
+  explicitly, because `preventDefault()` on mousedown suppresses the browser's own focus step — a user who pans
+  and then presses Tab was outside the canvas without knowing it.
 - **The accessibility panel graded colours it could not read as `WCAG AAA Pass (NaN:1)` (G-06, G-07).**
   `parseHex` in `web/src/lib/a11y.ts` stripped a `#` and then trusted `length >= 6` to mean hex, so
   `rgba(0, 0, 0, 0.5)` was sliced into `parseInt('rg', 16)` — NaN. NaN is a number, so `contrastRatio`'s own
@@ -143,7 +145,10 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   doing the opposite. Now parsing defers to `color.ts` (`parseCssColor`: hex 3/4/6/8, named, rgb/rgba/hsl/hsla),
   `contrastRatio` returns null for anything non-finite, alpha is **composited over the background** rather than
   dropped (15% white on white is invisible, and was previously measured at 21:1), and an unreadable colour
-  produces a `Contrast not measurable` warning instead of a verdict. G-07 in the same function: "large text" was
+  produces a `Contrast not measurable` warning instead of a verdict. The handoff review grew the matching slot
+  (`stats.contrastUnmeasured`) and emits a `note`-level row for it, because the artefact a developer reads was
+  even quieter about unverified text than the panel was; an unverified colour is never counted as a failure, and
+  never as a pass either. G-07 in the same function: "large text" was
   `>= 18px`, reading WCAG's 18pt/14pt as pixels, so 18–23.99px body copy was graded against the looser 3:1 bar —
   now 24px, or 18.66px bold. The touch-target rule cited WCAG 2.2 for a 44px threshold; 44 is WCAG AAA (2.5.5)
   and the Apple HIG figure, AA (2.5.8) is 24 — so a 30px button was reported as a WCAG miss and a 20px one got

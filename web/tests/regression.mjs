@@ -731,7 +731,14 @@ try {
     const depBlock = deps.slice(0, deps.indexOf(']);'));
     assert.ok(/showTeamWorkspace,/.test(depBlock), 'A-02: showTeamWorkspace must be a dependency of the keydown effect');
     assert.ok(/keyboardNav,/.test(depBlock), 'the toggle must rebind the handler when it changes');
-    assert.ok(/data-canvas-focus-root/.test(fs.readFileSync(path.join(WEB_DIR, 'src', 'components', 'InspectCanvas.tsx'), 'utf8')), 'the canvas must expose the focus root');
+    const canvasSrc = fs.readFileSync(path.join(WEB_DIR, 'src', 'components', 'InspectCanvas.tsx'), 'utf8');
+    assert.ok(/data-canvas-focus-root/.test(canvasSrc), 'the canvas must expose the focus root');
+    assert.ok(/tabIndex=\{0\}/.test(canvasSrc), 'the focus root has to be focusable at all');
+    // Panning calls preventDefault() on mousedown to stop text selection, which also cancels the browser's focus
+    // step. Without the explicit focus() a user who pans and then presses Tab is outside the canvas and does not
+    // know it — the shortcut silently stops working rather than failing loudly.
+    const panBlock = canvasSrc.slice(canvasSrc.indexOf('const handleMouseDown'), canvasSrc.indexOf('const hoverRafRef'));
+    assert.ok(/e\.preventDefault\(\);\s*viewportRef\.current\?\.focus\(\);/.test(panBlock), 'a pan must focus the canvas it started on');
   });
 
   // -------------------- 6c. Contrast honesty (G-06, G-07) --------------------
@@ -799,6 +806,36 @@ try {
     assert.equal(touch(30, 30)[0].severity, 'warning', '30px meets AA; the 44px recommendation is AAA/HIG');
     assert.match(touch(30, 30)[0].detail, /Meets WCAG 2\.2 AA/, 'the report must not call an AA pass a WCAG miss');
     assert.equal(touch(48, 48).length, 0, '48×48 clears every bar');
+
+    // --- 5. the handoff review cannot silently drop the new state. The panel showing a warning is half the fix;
+    //         the artefact a developer reads is the other half, and it had no branch for "unknown" at all.
+    const reviewMod = await loadBuilt('lib/review.js');
+    const deck = demoMod.DEMO_SCREENS[0];
+    const onlyUnmeasurable = {
+      ...deck,
+      backgroundColor: '#FFFFFF',
+      root: { ...deck.root, children: [text({ fills: [{ type: 'SOLID', color: 'brand-blue-400' }] })] }
+    };
+    const rev = reviewMod.buildHandoffReview(onlyUnmeasurable);
+    assert.equal(rev.stats.contrastUnmeasured, 1, 'the unmeasurable count has to survive into the review stats');
+    assert.equal(rev.stats.contrastFailures, 0, 'an unmeasured colour is not also counted as a failure');
+    const a11yRow = rev.items.find(i => i.id === 'review-a11y');
+    assert.ok(a11yRow, 'the review must still emit its accessibility row');
+    assert.match(a11yRow.label, /contrast/i);
+    assert.match(a11yRow.label, /cannot be measured|unmeasured/i, (
+      `the row has to name the unmeasured colours rather than stay silent, got: ${a11yRow.label}`
+    ));
+    assert.match(a11yRow.level, /^(note|fix)$/, 'an unverified colour is not a pass for the reviewer');
+    assert.equal(a11yRow.level, 'note', 'nothing failed AA here, so the row must not be escalated to a fix');
+    // and a clean screen must not grow a row out of nothing
+    const cleanScreen = {
+      ...deck,
+      backgroundColor: '#FFFFFF',
+      root: { ...deck.root, children: [text({ fills: [{ type: 'SOLID', color: '#111111' }] })] }
+    };
+    const cleanRev = reviewMod.buildHandoffReview(cleanScreen);
+    assert.equal(cleanRev.stats.contrastUnmeasured, 0, 'measurable text is not reported as unknown');
+    assert.equal(cleanRev.stats.contrastFailures, 0, 'and high-contrast text is not a failure');
   });
 
   // -------------------- 1b. MCP output as an attack surface (S-12) --------------------
