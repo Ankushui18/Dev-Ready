@@ -417,18 +417,46 @@ def run_suite() -> None:
             ) == selection_before, "Tab moved the layer selection instead of focus"
             done("Tab on the document moves focus, not the canvas selection (A-01)")
 
-            # --- A-01, other half: inside the canvas the Figma behaviour has to survive, or the fix is a removal.
+            # --- A-01, other half: inside the canvas the Figma behaviour has to survive, or the fix is a
+            #     removal. The order matters and is not arbitrary: clicking the canvas selects the artboard
+            #     *root* (InspectCanvas.tsx calls onSelect(bundle.root.id)), and the root has no parent, so Tab
+            #     legitimately does nothing there — the first version of this check demanded preventDefault on
+            #     the one layer where cycling is undefined, and CI said so precisely
+            #     (`{'key': 'Tab', 'tag': 'DIV', 'prevented': False, 'active': 'CANVAS'}`). Enter is what moves
+            #     the selection down into a layer that *has* siblings, so Enter is asserted first and Tab after
+            #     it, against the demo file's known shape (the root has five children).
             canvas_root = page.locator("[data-canvas-focus-root]").first
             canvas_root.click(position={"x": 6, "y": 6})
             assert page.evaluate(
                 "() => document.activeElement?.getAttribute('data-canvas-focus-root') !== null"
             ), "the canvas viewport is not focusable, so canvas navigation has no scope to live in"
+            root_selection = page.evaluate(
+                "() => document.querySelector('.tree-row.selected .tree-name')?.textContent || null"
+            )
+            page.keyboard.press("Enter")
+            step = last_kbd()
+            assert step["prevented"] is True, f"Enter inside the canvas no longer steps into a child: {step}"
+            child_selection = page.evaluate(
+                "() => document.querySelector('.tree-row.selected .tree-name')?.textContent || null"
+            )
+            assert child_selection and child_selection != root_selection, (
+                f"Enter was consumed but the selection did not step in ({root_selection!r} -> {child_selection!r})"
+            )
             page.keyboard.press("Tab")
             step = last_kbd()
-            assert step["active"] == "CANVAS" and step["prevented"] is True, (
-                f"Tab inside the canvas no longer cycles sibling layers: {step}"
+            assert step["prevented"] is True, (
+                f"Tab on a layer that has siblings did not cycle them: {step}"
             )
-            done("Tab inside the canvas still cycles sibling layers (Figma behaviour retained)")
+            assert page.evaluate(
+                "() => document.activeElement?.getAttribute('data-canvas-focus-root') !== null"
+            ), "Tab was consumed by the canvas but focus escaped it anyway"
+            cycled = page.evaluate(
+                "() => document.querySelector('.tree-row.selected .tree-name')?.textContent || null"
+            )
+            assert cycled and cycled != child_selection, (
+                f"Tab was consumed but the selection stayed on {child_selection!r}"
+            )
+            done("Enter steps into a child and Tab cycles siblings, both only inside the canvas")
 
             # --- A-01: a <select> is a typing domain. The shipped guard named two tags with `instanceof`, so a
             #     focused select fell straight through and the letters that jump between options also zoomed the
@@ -497,6 +525,14 @@ def run_suite() -> None:
             page.keyboard.press("1")
             page.wait_for_function("() => document.querySelector('.zoom-menu-btn span')?.textContent === '100%'", timeout=5000)
             done("Shortcuts modal exposes a persisted canvas-navigation opt-out (A-01)")
+
+            # Leave the page in the state section 6 expects. This section pressed 1/= and left the desktop
+            # artboard at 100%, and the mobile checks below measure sideways scroll — a zoom the previous
+            # section happened to leave behind is exactly the kind of coupling that turns a green suite into a
+            # flaky one, so the state is rebuilt rather than inherited (same entry pattern as section 7).
+            page.goto(base_url, wait_until="networkidle")
+            page.locator(".ws-card").first.click()
+            page.locator("[role='tree'][aria-label='Layer hierarchy']").wait_for(state="visible", timeout=10000)
 
             # 6. Mobile / Narrow-Tablet Responsive Slide-Over Drawers (390x844)
             page.set_viewport_size({"width": 390, "height": 844})
