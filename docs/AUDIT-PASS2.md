@@ -1,0 +1,157 @@
+# DevReady — second-pass audit (27 Dec 2026)
+
+The first external audit arrived as a table of numbered findings — family prefix, claim, evidence, severity —
+and the rule it imposed on this repo was: **a finding without a line number is an opinion**. So this pass was
+run the same way, against `main` at `071ace7` (production `dpl_8ec7ALjkJnjdWPbUP8WRkpyBA2qU`, same commit) with
+PR #86 pending at `fa4ef0e`. Nothing below is inferred from a filename or remembered from a previous round:
+every row names the file, the line, and the measurement that made it a finding. Where a suspicion died under
+measurement, it is in §4 rather than deleted — a list of cleared items is what tells you the sweep was real.
+
+Method, in the order it was run:
+
+1. **The `types.ts` field sweep the repo already knows about** (§1 of `docs/PRODUCT.md` calls it "the cheapest
+   high-yield audit this repo has") — for every declared field: who *writes* it (plugin `code.js`/`ui.html`,
+   REST `figmaApi.ts`, the demo fixture) against who *reads* it (`web/src`).
+2. **The app's own accessibility, measured rather than counted** — WCAG maths over the shipped tokens, and a
+   TypeScript-AST scan of every JSX element that carries `onClick`, because grepping JSX for attributes is how
+   you get 50 "findings" of which 12 are backdrop scrims.
+3. **Server-side enforcement of the promises the UI makes** — share links, view limits, presence, health.
+4. **Production state read from the platform** (Vercel project `prj_QJGorirZ6rVHe9dj4muUA4fw69SL`), not from
+   the docs — which is what turned pass 1's S-08 fix into finding P-09: the code is right and the deployment
+   never enables it.
+5. **Whether a test would fail if the finding regressed.** A finding with no test behind it is a note in a
+   document, and this repo has already learned the difference (§3).
+
+Baseline at the time of writing, all green: root `npm test` **197/197**, `npm run lint` OK (19 files),
+`cd web && npm test` **31/31 suites**, web typecheck clean, 0 lint errors, build ✓, `check:reload` 13/13,
+`check:share` 7/7.
+
+**The headline, stated once:** this product audits other people's designs for contrast, and its own interface
+fails WCAG 1.4.3 on 97 rules — while `axe-core` sits in `package.json`, is installed by CI, and is configured to
+run exactly one rule against the *plugin* panel. That is not 21 independent oversights; it is one missing gate
+(E-12) expressing itself in six places (A-20 … A-25).
+
+---
+
+## 1. Findings
+
+Severity uses the same scale as pass 1: **P0** = a user-visible promise the code does not keep, or a control
+that a keyboard/screen-reader user cannot operate; **P1** = wrong output or wrong enforcement, contained;
+**P2** = accuracy and hygiene.
+
+| # | Sev | Finding | Evidence (verified) | Impact | Cost | Who |
+|---|---|---|---|---|---|---|
+| **A-20** | **P0** | **The studio's own text token fails WCAG AA in both themes.** `--text-3` is `rgba(255,255,255,0.38)` over `--bg-panel #2c2c2c` = **3.35:1** (dark) and `rgba(0,0,0,0.38)` over `#ffffff` = **2.68:1** (light). The AA bar for the sizes it is used at is 4.5:1. | `web/src/styles.css:21` (dark), `:69` (light). Measured over every surface token in both theme blocks. **140 rules** paint text with `var(--text-3)`; **97 of them sit below WCAG's large-text bar** — `.p-tab` (the panel tabs) 11px, `.file-sub` 10px, `.screen-row-dim` 10px, `.mini-unit button` 10px, `.footer-cmdk kbd` 10px. | Every secondary label, hint, timestamp and unit readout in the product is below AA. Shipped in screenshots, in the Figma listing, and in the demo the product uses to sell an a11y feature. | 2 lines. Measured minimums: dark **α 0.38 → 0.49** (4.57:1), light **α 0.38 → 0.54** (4.59:1). | `code` |
+| **A-21** | **P0** | **`--blue` used as text fails AA in the light theme.** `#0d99ff` on `#ffffff` = **2.99:1**; on `--bg-surface #f5f5f5` = **2.74:1**. The dark theme passes, barely (4.67:1 on `#2c2c2c`), so this is invisible in the default theme. | `web/src/styles.css:22` (dark) and `:70` (light); 51 rules paint text with `var(--blue)`, including `.text-action` (10.5px, the Copy affordance used across every panel), `.fig-mini-link` and `.fig-token-help-link` (11px). | Blue is the brand colour *and* the link colour. In light mode the app's own links and inline actions are unreadable at the sizes they are set. | Keep `--blue` for rings/fills (1.4.11 needs only 3:1) and add `--blue-text` for text: `#096EB2` measures **5.41:1** on white, 4.96:1 on surface. | `code` |
+| **A-22** | **P0** | **Four inputs have no visible focus indicator at all.** `outline: none` plus `border: none`, and no `:focus`/`:focus-within` rule anywhere in the sheet names them or their container. | `web/src/styles.css:1642` (`.chk-add-form input` — Add checkbox, `RightInspector.tsx`), `:2915` (**`.cmdk-input-row input` — the ⌘K palette**), `:4495` (`.vars-search-box input`, `VariablesTableModal.tsx`), `:4824` (`.rfd-search input`, `ReadyForDevFeed.tsx`); the `outline: none` declarations are at `:1646`, `:2919`, `:4499`, `:4828` respectively. The repo's own convention already exists and is applied elsewhere: `.ws-search input:focus` (`:7277`), `.fig-frame-search input:focus` (`:7895`), `.ws-pop-input-wrap input:focus` (`:8440`), `.cmp-nudge input:focus` (`:8540`), `.live-mcp-input:focus` (`:8649`), `.team-author-input:focus` (`:8720`). | WCAG 2.4.7 / 2.4.11. The command palette is the surface keyboard users are *told* to use (README, and the modal I shipped in #86) and it is the one that shows them nothing. | 1 shared rule: the six existing focus patterns reduced to `[class*="search"] input:focus, .cmdk-input-row input:focus { … }`. Then E-11 so it cannot rot back. | `code` |
+| **A-23** | **P0** | **The layer tree is a keyboard widget that assistive technology cannot see.** The container is `role="tree"` with `tabIndex={0}`, an accessible name and a working arrow-key map — and *nothing inside it is a `treeitem`*. No `role`, no `aria-level`, no `aria-selected`, no `aria-expanded`, no `aria-activedescendant`. | `web/src/components/LeftSidebar.tsx:505-508` (`role="tree"`, `tabIndex={0}`, `aria-label="Layer hierarchy"`, `onKeyDown={handleTreeKeyDown}`); rows at `:313-322` are `<div className="tree-row …">` with `onClick` only and depth expressed as `style={{paddingLeft: 8 + depth*14}}`. `grep -c activedescendant web/src` → **0**. `grep -c "role=\"treeitem\"" web/src` → **0**. | A screen reader announces "Layer hierarchy, tree" with no items, and arrow keys move a selection the user cannot hear change. Depth — the entire content of this widget — is carried in a `paddingLeft` number, which is not exposed in any form. This is the same class of defect pass 1's A-01 was, one layer deeper: #86 made Tab reach the interface; this part of the interface still says nothing. | `role="treeitem"` + `aria-selected` + `aria-level={depth+1}` + `aria-expanded` on the row, `aria-activedescendant` on the container (or `tabIndex={-1}` rows and real focus). ~8 lines, and the arrow handler already knows the index. | `code` |
+| **A-24** | **P0** | **The file-import path is mouse-only.** The only way to choose a `.devready.json` is a `<div onClick={() => fileRef.current?.click()}>`, and the `<input type="file">` it opens is `hidden` — so neither is focusable and neither has a key handler. | `web/src/components/TransferModal.tsx:779-791` (dropzone div, `onClick`, drag handlers), `:802` (its own label: *"or click to browse from computer"*), `:804-813` (`<input ref={fileRef} type="file" … hidden>`). No `tabIndex`, no `onKeyDown` on the dropzone. | Import-by-file is one of the two ways into the product without Figma. A keyboard-only or screen-reader user can open the modal and cannot complete the action the modal is for. | Make the dropzone a `<button type="button">` (it is one in every respect but markup) and let the hidden input stay hidden. 3 lines. | `code` |
+| **A-25** | **P1** | **The same action is keyboard-operable in one layout and not the other.** The workspace grid card has `tabIndex={0}` and an `onKeyDown`; the list row for the same screen has neither. | `web/src/components/WorkspaceHome.tsx:324-330` (`.ws-card`, `tabIndex={0}`, `onKeyDown`) vs `:517` (`.ws-list-row`, `onClick` only). | Switching to the list arrangement silently costs a keyboard user the front door. Two rendering paths, one accessibility contract. | Give `.ws-list-row` the same `tabIndex`/`onKeyDown` pair, or render it as a `<button>`. | `code` |
+| **S-14** | **P1** | **Burn-after-N is a check-then-act race, so a share link can outlive its own limit.** The GET handler reads the record, compares the view count, increments in memory and writes it back with a blind `SET`. | `web/api/handoff.js:135-156` — `const { value: record } = await kvGetJson(keyFor(id))` → `if (currentViews >= maxViews) 404` → `record.viewCount = currentViews + 1` → `await kvSetJson(...)`. `kvSetJson` is `/set/` with no precondition (`web/api/_lib/runtime.js:580-590`). **The atomic primitive exists and this repo uses it elsewhere**: `kvCas` is imported and called at `web/api/project.js:36`, `:297`, `:333`. | N parallel GETs all read `viewCount = N-1`, all pass the gate, all receive the ciphertext. The counter also under-counts under contention, so the audit trail the owner reads afterwards reports fewer views than happened. The Share modal sells this as a control (`browser_e2e.py` §4 asserts the *words* "View limit"). | Use the `kvCas` path for the increment, or an atomic counter (`SUPABASE_CAS_RPC` / Upstash `INCR`, which the runtime already has at `supabaseIncr`, `runtime.js:515`), and return 404 when the swap loses. Then E-13. | `code` |
+| **S-15** | **P1** | **`/api/health` publishes capability flags that are constants, not measurements.** `features.durableCloudStorage` and `features.figmaOAuth` are computed from the store ping and the env; `features.liveMcpServer` and `features.teamSync` are the literal `true`. | `web/api/health.js:76-78`. The route is anonymous-readable by design (`allowDetails` gates only the metrics/runtime block (`:22-32`, `:84-93`)), so it also discloses `storage.backend` and store latency to any caller (`:68-73`). | A health endpoint is the thing an operator trusts during an incident. Two of its four feature claims cannot go false, so they cannot tell you anything — and the ones that *can* go false are the two nobody doubts. | Measure both (a `?limit=0` self-request, or a module-level liveness flag set by the routes), or drop the two keys and let the absence say it. | `code` |
+| **U-16** | **P1** | **Presence names are attacker-supplied text presented as collaborators.** The heading is literally "Who is in it". | Client side of record: `web/api/project.js:212-218` — `POST action=ping` takes `body.viewerId` / `body.viewerName` from the request body (`cleanText(..., 48)`), appends to the presence list and stores it under the project id; no capability is required beyond knowing the id. Rendered: `web/src/components/TeamWorkspacePanel.tsx:249-253` — `<div className="fig-modal-sec-label">Who is in it</div>` … `state.viewers.map(v => v.name).join(' · ')`. | Not XSS — React escapes, and the length is bounded. It is a trust/phishing shape: anyone with the project id can put **"Figma Support"** or **"ankush (owner)"** in the owner's dialog. The no-account model means a name is a claim, so the UI has to say so. | Label the section "Who is in it *(names are self-declared)*", or mark each entry `viewerName || 'Teammate'` with an "unverified" affordance. Cost: copy + one `title` attribute. The server needs nothing new. | `code` |
+| **U-17** | **P2** | **Two docs promise key behaviour the code does not implement.** (a) README says layer rows activate with Enter/Space; the tree's key map is four arrows and no Enter/Space exists in the file. (b) The shortcuts grid lists "Cycle sibling layers — Tab / Shift+Tab" with no scope, which #86 made conditional on canvas focus. | (a) `README.md:133` ("use <kbd>Tab</kbd> to reach a control, <kbd>Enter</kbd> or <kbd>Space</kbd> to activate it"); `grep -c "e.key === 'Enter'" web/src/components/LeftSidebar.tsx` → **0**; the only key branches in `handleTreeKeyDown` (`:273-303`) are ArrowDown/Up/Right/Left. (b) `web/src/components/ShortcutsModal.tsx:21-22` vs the accurate hint at `:114` ("while the canvas has focus"). | A keyboard user does the documented thing, nothing happens, and the conclusion available to them is that the feature is broken. (b) is my own from #86 — the switch hint is right, the table above it is not. | Either implement Enter/Space in the tree (it is 4 lines given the existing index) and scope the shortcut rows, or narrow the sentences. Pick one per row and make the doc and the code agree. | `code` |
+| **G-12** | **P1** | **`blendMode` is extracted, stored, and printed to the designer — and never reaches a single output.** The plugin reads it per fill *and* per node; the plugin's own inspector renders it; the web app has no consumer, and no emitter writes `mix-blend-mode`. | Writers: `devready-plugin/code.js:271` (`if (p.blendMode && p.blendMode !== 'NORMAL') o.blendMode = p.blendMode`), `:321` (node-level, excluding `PASS_THROUGH`). Designer-facing read: `devready-plugin/ui.html:928` (`rows += prow('Blend', pretty(sp.blendMode))`). Web reads of the field: **0** across `web/src/**` (`grep -r`). Emitted CSS/JSX: `mix-blend-mode` appears only in `InspectCanvas.tsx:1500` (the pixel-diff overlay's own blend) and `svgTidy.ts:19-24` (which *strips* it as markup noise). | A multiply/overlay/soft-light layer — how every real design does shadows, tints and texture — exports as flat stacked DOM. The developer sees a different page than the designer did, and DevReady's inspector *told them both* the blend mode. Exactly the class of bug pass 1's row 32 fixed for `dash`. | Emit `mix-blend-mode` in the CSS/HTML/Tailwind emitters (Tailwind has `mix-blend-*`), add it to `HANDOFF.md`'s per-layer table and the MCP layer JSON. Then a parity assertion (E-14). | `code` |
+| **G-13** | **P1** | **Fixed / hug / fill is known by the plugin and thrown away.** `layoutSizingHorizontal` / `layoutSizingVertical` are read at import, stored on the layer, used by the plugin — and have zero consumers in the web app. | Writers: `devready-plugin/code.js:339` (`if ('layoutSizingHorizontal' in node) s.sizing = { h: … }`), `:921` (used inside the plugin). Web reads of `layoutSizing*`: **0**. The parity doc already concedes the field is Figma-only (`docs/plugin-vs-web-codegen.md:11`: *"the plugin needs a Figma-only fact the demo data cannot carry … it is derived from the layer boxes or stubbed"*) — but no output ever asks for it, so the concession is not load-bearing. | This is the difference between `width: 320px` and `width: fit-content` / `flex: 1`. The tool emits pixel literals for things the design said should stretch — the single most common complaint about design-to-code, and (§3c of `docs/PRODUCT.md`) the thing a competitor charges enterprise money to meter. | Carry `sizing` through the transfer/bundle types, then one rule in the layout emitters: `fill → flex: 1 / width: 100%`, `hug → width: fit-content`, `fixed → px`. | `code` |
+| **G-14** | **P2** | **`constraints` (pin to edge / scale) is written six times and read once — and that read is a prose label.** | `devready-plugin/code.js:348` (`if (Object.keys(mm).length) s.constraints = mm`); the only web match for the word is `web/src/lib/preflight.ts:137`, a label string (`'Positions, not constraints'`), not a read of the field. | "This card is pinned to the right edge" is a handoff fact a developer cannot get from the artefact and cannot infer from a screenshot. | Emit per-layer `constraints` into the MCP layer object and `HANDOFF.md`; or drop the write and stop collecting it. | `code` |
+| **G-15** | **P2** | **Four declared Figma properties are collected by nobody: `dashCap`, `strokeJoin`, `itemReverseZOrders`, `counterSpacing`.** 0 writers, 0 readers — so dashed rules get browser default butt-caps and miter joins, and reversed auto-layout order is invisible. | `grep -c` across `devready-plugin/code.js`, `devready-plugin/ui.html`, `web/src/lib/figmaApi.ts`, `web/src/data/demoScreens.ts` → **0** for each of the four. `docs/PRODUCT.md` §3 already lists `dashCap`/`strokeJoin` under "**Still open:**" in row 32 — the finding here is that the tail was never scheduled, only noted. | Small per-layer fidelity loss, but it is the same failure mode as G-12: the artefact is quietly approximate about exactly the properties a reviewer can see. | `figma.getDashCap`/`strokeJoin` are single reads; map to `stroke-linecap` / `stroke-linejoin`. | `code` |
+| **G-16** | **P2** | **README's documented bound on the a11y audit is not in the code.** "…checks on up to 400 non-hidden layers" — `runA11yAudit` has no cap, and no caller passes one. The same walk is then run 3–4× per artefact build. | `README.md:74`; `web/src/lib/a11y.ts:85` (`export function runA11yAudit(root, artboardBg = '#FFFFFF')` — no limit parameter, no counter, no `400` in the file). Callers: `RightInspector.tsx:653` (memoised on `[bundle.root, bundle.backgroundColor]` ✓), `aiContext.ts:66`, `aiContext.ts:293`, `review.ts:184` — the last three unshared, so one HANDOFF build walks the tree three times. | Either the code is wrong or the doc is, and the doc is the thing a buyer reads. On a 5,000-layer deck the unbounded walk also produces thousands of finding objects per pass, three passes deep in an export path. | Implement the cap (it is 3 lines plus a truncation finding, which the panel can render), *or* delete "up to 400" from README. Do not leave the claim floating. | `code` |
+| **P-09** | **P1** | **Production is running the weak branch of pass 1's S-08 fix.** The audit found that "SHA-256 of an IPv4 address is a lookup table"; the fix was an HMAC keyed on `DEVREADY_IP_SALT`. The salt is **not set on the production deployment**, so the code falls back to `sha256('devready-ip:' + ip)` — a constant prefix, public in the repo, i.e. exactly the lookup table S-08 was about. | Vercel `list_env_vars` for `prj_QJGorirZ6rVHe9dj4muUA4fw69SL` returns **three** keys: `CRON_SECRET`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_URL`. Branch: `web/api/_lib/runtime.js:118-123` (`const pepper = process.env.DEVREADY_IP_SALT; return pepper ? createHmac(…) : createHash('sha256').update(\`devready-ip:${raw}\`)`), whose own comment concedes the fallback keeps "PRIVACY.md's wording" honest — `PRIVACY.md:84` says "a digest of the IP address, not the address", which is true and which is not the same promise as unguessable. | The viewer key in the store, the rate-limit scope keys and the per-link audit entries all become reversible with an afternoon and a wordlist of the addresses that hit the service. | Set `DEVREADY_IP_SALT` (any 32+ random chars) on production. Then make it a *checked* precondition: `/api/health` should report the fallback rather than a feature flag. | `you` (1 env var) |
+| **P-10** | **P2** | **The Figma OAuth path is inert in production.** `FIGMA_CLIENT_ID`, `FIGMA_CLIENT_SECRET`, `FIGMA_REDIRECT_URI` are unset, so `oauthConfigured` is false and the documented S256/PKCE flow (pass 1, S-13) has never run against Figma. | Vercel env list (3 keys, above). Consumer: `web/api/health.js:58` (`oauthConfigured = Boolean(FIGMA_CLIENT_ID && FIGMA_CLIENT_SECRET)`), `web/api/figma-auth.js` (503s with `oauthConfigured: false`), asserted as such by `web/tests/browser_e2e.py:234-241`, which stubs exactly that response. | Users are on the personal-access-token paste path, which is the path the docs treat as the fallback. Not a bug — an unmade decision that the UI already renders as a choice. | Register the OAuth app and set the three vars, **or** remove the OAuth affordance from the UI until it can be configured. | `you` (decide) |
+| **P-11** | **P2** | **`?metrics=1` is protected only by an implicit platform check.** With no `HEALTH_SECRET`, `isAuthorizedForDetails()` returns `!process.env.VERCEL && NODE_ENV !== 'production'` — correct on Vercel today, and a silent disclosure on any other host. | `web/api/health.js:22-32`; `HEALTH_SECRET` absent from the production env list above. Contrast with `/api/keepalive`, which *refuses to run* in production without its secret (`web/api/keepalive.js:38-46`) — the stricter pattern already exists in the same codebase, applied to one route and not the other. | Self-hosting is documented (`docs/LAUNCH.md`, `web/README.md`), and on that path per-route counters, error counts and store internals go public. | Set `HEALTH_SECRET`, and copy the keepalive precedent: 503 for `?metrics=1` in production when no secret is configured. | `you` + 3 lines |
+
+---
+
+## 2. Re-verified from pass 1 — these stayed closed
+
+Checked against the current tree, not against the CHANGELOG:
+
+- **A-01 / A-02** (keyboard hijack, stale closure) — `web/src/lib/keys.ts` exists and is the only path;
+  `showTeamWorkspace` and `keyboardNav` are in the keydown deps (`App.tsx:606-607`); `data-canvas-focus-root` on the
+  viewport (`InspectCanvas.tsx:844-845`). 5 real-Chromium checks in `browser_e2e.py` §5b, including the
+  positive-control pair.
+- **G-06 / G-07** (contrast `NaN`, WCAG thresholds) — `parseCssColor` delegation, `null` for non-finite ratios,
+  alpha composited, `Contrast not measurable` finding, 24px/18.66px large-text, 24-vs-44 touch bands, and
+  `stats.contrastUnmeasured` carried into the handoff artefact (`review.ts:73`, `:191`, rendered at `:286`).
+- **S-06 / U-01** (privacy page vs code) — `PRIVACY.md:5-10` is a two-column plugin/studio table; the
+  server-side counters, `ipHash` and audit entries are disclosed at `:76`, `:84`, `:86`. The "no server" claim
+  is scoped to the plugin column, where it is true. (The *reversibility* wording is P-09's problem, not the
+  document's.)
+- **S-10 / S-12 / S-13** — session-only OAuth record, sanitiser/notice envelope on the MCP path, PKCE + 30 s
+  code handling; all three have groups in `web/tests/regression.mjs` and mutation coverage.
+- **Revoke path** — token required, hash-compared with the length-safe `safeEqual`
+  (`handoff.js:194-196`), and a store that refuses the delete returns **502** rather than printing "revoked"
+  (`handoff.js:196-205`).
+- **Audit trail growth** — `appendAudit` caps at `MAX_AUDIT_EVENTS` (`handoff.js:28` `MAX_AUDIT_EVENTS = 25`, applied at `:51`); a 200-view link does
+  not inflate its own record.
+- **Headers** — `web/vercel.json` ships HSTS/preload, `nosniff`, `X-Frame-Options: DENY`,
+  `Referrer-Policy: no-refer`, COOP, Permissions-Policy, and a CSP with `frame-ancestors 'none'`,
+  `base-uri 'self'`, `form-action 'self'`, `object-src 'none'` and a bounded `connect-src`/`img-src`.
+- **Service worker precache** — generated at build (`web/public/sw.js:10`, `/*__PRECACHE_MANIFEST__*/`), so the
+  list cannot drift from `dist/assets`.
+- **Production is current** — the promoted deployment is `dpl_8ec7ALjkJnjdWPbUP8WRkpyBA2qU` @ `071ace77` =
+  `origin/main`; pass 1's stale-deployment note is closed.
+- **Dependencies / engines** — no new dependency surface since #83; the pinned Node matrix still matches every
+  transitive `engines` field.
+
+---
+
+## 3. Cleared — suspected, measured, not true
+
+Listed because a sweep that reports only hits is not a sweep.
+
+| Suspicion | What the measurement said |
+|---|---|
+| The workspace front door is mouse-only (would be a P0 after #86) | **False.** `.ws-card` has `tabIndex={0}` *and* an `onKeyDown` — `WorkspaceHome.tsx:326-330`. Only its list-view twin is missing them (A-25). |
+| 50 `onClick` elements on non-interactive tags = 50 missing keyboard paths | **False, and the grep was the problem.** AST-classified: 12 are backdrop scrims (Esc is the documented dismissal), 14 are containment handlers whose body is `e => e.stopPropagation()` (`InspectCanvas.tsx:868`, `:2202`, `TransferModal.tsx:370`). 24 remain, of which A-24/A-25 are the ones that actually cost an action. |
+| `.screen-row` (screen switching) is click-only | **False.** ⌘K lists screens — `CommandPalette.tsx:171` builds `screenItems`. |
+| `--text-2` (the other secondary token) fails AA | **False.** 6.35:1 dark / 5.32:1 light on panel — passes AA, below AAA. Not a finding. |
+| `.pg-editor-textarea` and `.quiet-search input` lose their focus ring | **False.** `.pg-editor-textarea:focus` (`styles.css:9292`) and `.quiet-search:focus-within` with `box-shadow: 0 0 0 1px var(--blue)` (`:351`) exist; my first pass at this scan missed them because the ring is on the *wrapper*. |
+| 20 of the 30 env vars the API reads are undocumented | **False.** `web/README.md` documents all of them (`CRON_SECRET`, `FIGMA_*`, `SUPABASE_*`, `UPSTASH_*`, `KV_REST_API_*`, `DEVREADY_*`, `HEALTH_SECRET`). The *production values* are the gap (P-09 … P-11), not the docs. |
+| `/api/health?metrics=1` is publicly readable on production | **False today** — `VERCEL` is set, so `allowDetails` is false and the payload says `metricsProtected: true` (`health.js:95`). The fragility of that guard is P-11. |
+| Any `web/src/lib` module is dead code | **False** — every file in `web/src/lib` is imported by at least one source module. |
+| `console.log` in shipped source | **0** occurrences in `web/src/**/*.ts(x)`. |
+| The MCP/CORS wildcard is a live write hole | **Not a finding** — `isTrustedOrigin(origin, req, { patternHosts: false })` is the state-changing path (`runtime.js:126-139`), `isTrustedOrigin` at `runtime.js:139`, whose doc comment `:126-138` explains the split — leaving same-origin, the exact production host, or `DEVREADY_ALLOWED_ORIGINS` on writes. Documented in-code and tested (`tests/api-security.js` group 3). |
+| `localStorage` keys are used without being registered | **False** — every literal key read/written in `web/src` appears in `localData.ts`'s inventory, including the `devready-studio-keyboard-nav-v1` I added in #86. |
+| Docs counts drifted after #86 | **Checked and fixed in #86** — `docs/PRODUCT.md:27` reads 197 checks / 31 web suites, `docs/test-report.md` is regenerated by `npm test -- --report`, and the `--check` gate (pass 1, P-08) fails CI on drift. |
+
+---
+
+## 4. What this pass says about the audit process itself
+
+Three structural observations, which matter more than any single row:
+
+1. **The gate was pointed at the wrong half of the product.** `tests/browser.py` runs axe-core with
+   `runOnly: { type: 'rule', values: ['color-contrast'] }` (line 43) against **the plugin panel**, and CI runs
+   it as-is (`.github/workflows/ci.yml:159`). So the hosted studio — the half with accounts-less share links,
+   the ⌘K palette and the layer tree — has never been scanned by a rule engine, and the one rule that *is*
+   enabled was enabled for the other surface. A-20 … A-25 are not six oversights; they are E-12.
+2. **Pass 1's strongest technique was never made permanent.** The `types.ts` who-writes/who-reads sweep found
+   `wrap` (row 31), then four more fields (row 32), and `docs/PRODUCT.md` says *"Run it again after any change
+   to `types.ts`"* — in prose. I ran it by hand and it produced G-12 … G-15 immediately. A procedure that lives
+   in a paragraph is a procedure that dies (E-14).
+3. **A shipped fix is not an applied fix.** S-08's HMAC branch, the Figma PKCE flow, and the metrics gate all
+   exist in code and are all inert or fragile in the one environment that matters, because the deployment has
+   three env vars and the code reads twenty-two (P-09 … P-11). Pass 1 audited the repository. The product is
+   the repository *plus* `vercel env ls`.
+
+---
+
+## 5. Ranked by impact ÷ effort
+
+| Order | Rows | Why here |
+|---|---|---|
+| 1 | **E-12 + E-11** | Widen axe to the `wcag2a`/`wcag2aa` tags and point it at the *studio* (the harness and the dependency already exist in CI), and add one CSS gate that fails on `outline: none` without a focus affordance. This is the step that turns A-20 … A-25 from "found again next year" into "cannot come back". Expect it to go red the first run — that is the point. |
+| 2 | **A-20, A-21, A-22** | ~10 lines total, measured minimums above (α 0.49 / α 0.54, `--blue-text` `#096EB2`, one focus rule). Every screen, both themes, and it is the product's own credibility about contrast. |
+| 3 | **A-23** | Five ARIA attributes on a row that already knows its depth and index. Without it the layer tree — the spine of the tool — is silent in a screen reader. |
+| 4 | **P-09** | One environment variable closes a finding pass 1 already "fixed". |
+| 5 | **S-14 + E-13** | The primitive (`kvCas`) is imported in a sibling route; the test that would have caught this is a concurrent burst against a 1-view link. |
+| 6 | **A-24, A-25** | Two markup changes; both are "the action exists but you cannot press it". |
+| 7 | **G-12, G-13** | The two fields that change what a developer *builds* from the artefact: blend maths and stretch behaviour. Medium diff, and the parity assertion (E-14) makes the rest of the family self-reporting. |
+| 8 | **U-16, S-15, G-16** | One honest label, two honest measurements, one honest bound. Each is a sentence or a constant, and each is a claim currently unbacked. |
+| 9 | **U-17, P-10, P-11, G-14, G-15, E-14** | Accuracy and hygiene: pick a side (implement it or stop promising it), schedule the noted tail, and make the sweep a check. |
+
+Two of these (**P-10**, and the *decision* half of **U-17**) are `you` rather than `code`: one needs a Figma
+OAuth app registration, the other needs someone to decide whether the tree should activate on Enter or whether
+README should stop saying it does. The other 19 are code, with the diff sketched above and a measurement
+attached to each claim.

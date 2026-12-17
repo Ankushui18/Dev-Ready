@@ -39,6 +39,20 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   is the same mistake as a gate that skips and passes. The reviewed file is one command away once CodeQL is enabled:
   `git show 9cc95c5:.github/workflows/codeql.yml > .github/workflows/codeql.yml`.
 
+- **`docs/AUDIT-PASS2.md` — a second full audit, in the same format as the first** (family, claim, file:line,
+  impact, cost, who). 21 open findings across six families, 12 pass-1 rows re-verified against the current tree,
+  and 12 suspicions measured and cleared rather than quietly dropped. The accessibility findings were reached by
+  *measuring* — WCAG maths over the shipped tokens (the studio's own `--text-3` is 3.35:1 dark / 2.68:1 light, and
+  97 of the 140 rules that paint text with it sit below the large-text bar) and a TypeScript-AST scan of every JSX
+  element carrying `onClick` (50 hits → 12 backdrop scrims → 24 real click-only actions, of which two actually
+  cost a keyboard user an operation: the file-import dropzone and the workspace list row). The generated-artefact
+  findings came from re-running the repo's own `types.ts` who-writes/who-reads sweep, which produced four more
+  discarded Figma properties on its first run — `blendMode` being the worst, since the plugin extracts it, the
+  plugin's inspector prints it to the designer, and no emitter in the web app has ever read it. The
+  production-configuration findings came from reading the deployment rather than the docs: `DEVREADY_IP_SALT`
+  unset means the first pass's IP-hash fix is running its weak branch in production. §5 of the document ranks all
+  of it by impact ÷ effort, and §4 says what the audit process itself is missing (axe is pinned, installed,
+  limited to one rule, and pointed at the other half of the product).
 ### Changed
 
 - **`web/` moved from ESLint 9 to ESLint 10, and the studio's own lint gate had to be fixed to afford it.** The

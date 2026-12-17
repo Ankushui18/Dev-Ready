@@ -30,6 +30,7 @@ DevReady is a **Figma plugin**, not a website. Pick the path that matches you:
 | **Understand or change the code** | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — map of `code.js` and `ui.html` |
 | **Run the tests / contribute** | [CONTRIBUTING.md](CONTRIBUTING.md) · [Quality](#quality) |
 | **See what's missing** (honest list) | [Known limits](#known-limits) |
+| **Read the audits** (found, fixed, cleared) | [docs/AUDIT-PASS2.md](docs/AUDIT-PASS2.md) — second pass · [docs/PRODUCT.md](docs/PRODUCT.md) §4 — first pass |
 | **Check whether you may use it at work** | [License](#license) · [docs/LICENSING.md](docs/LICENSING.md) |
 | **Publish it to Figma Community** | [docs/LAUNCH.md](docs/LAUNCH.md) |
 | **Fix the repo if files were uploaded to the wrong place** | [docs/GITHUB_SETUP.md](docs/GITHUB_SETUP.md) |
