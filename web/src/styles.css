@@ -28,6 +28,7 @@
   --res-storybook: #ff4785;
   --res-linear: #818cf8;
   --on-accent: #06131d;
+  --on-comp-purple: #06131d; // 4.84:1 on --comp-purple #a259ff
   --blue-hover: #0b8ce9;
   --blue-soft: rgba(13, 153, 255, 0.16);
   --amber-soft: rgba(245, 158, 11, 0.16);
@@ -87,6 +88,7 @@
   --res-storybook: #e84179;
   --res-linear: #707ad8;
   --on-accent: #06131d;
+  --on-comp-purple: #ffffff; // 5.66:1 on --comp-purple #8638e5; the dark label only reaches 3.32:1 there
   --blue-soft: rgba(13, 153, 255, 0.12);
   --amber-soft: rgba(180, 83, 9, 0.12);
   --danger-soft: rgba(242, 72, 34, 0.12);
@@ -2094,6 +2096,10 @@ button {
 }
 .selected-size-pill.is-comp {
   background: var(--comp-purple);
+  /* The purple fill needs its own label: --on-accent (#06131d) is 4.84:1 on the dark purple but only 3.32:1 on
+     the light one, where white reaches 5.66:1. Both values clear AA; neither token can serve both themes, so
+     the label is themed along with the fill. */
+  color: var(--on-comp-purple);
 }
 
 /* Inspect Pinned Canvas Annotations */
@@ -6121,7 +6127,9 @@ button {
   transition: background 0.1s, border-color 0.1s;
 }
 .vars-usage-pill:hover {
-  background: rgba(13, 153, 255, 0.22);
+  /* 0.22 alpha put --blue-text at 4.33:1 (dark) and 4.47:1 (light); --blue-soft is the same wash at an alpha
+     the label survives — 4.75:1 and 4.99:1. */
+  background: var(--blue-soft);
   border-color: var(--accent-blue);
 }
 .vars-usage-zero {
@@ -6435,7 +6443,11 @@ button {
   padding: 0 5px;
   border-radius: 4px;
   border: none;
-  color: #ffffff;
+  /* White on the accent fills this pill takes (.is-blue -> --blue, .is-pink -> #e83e8c) measured 2.99:1 and
+     3.82:1 — the same fill-as-label defect as A-26, arriving through the cascade rather than one rule: the ink
+     is declared here and the background on the modifier, which is exactly how a single-rule scan misses it.
+     --on-accent is 6.27:1 on --blue and 4.92:1 on #e83e8c. */
+  color: var(--on-accent);
   font-size: 9.5px;
   font-weight: 600;
   display: inline-flex;
@@ -9473,7 +9485,8 @@ button:focus-visible,
   transition: background 0.14s ease, border-color 0.14s ease;
 }
 .ws-install-btn:hover {
-  background: rgba(13, 153, 255, 0.22);
+  /* Same fix as .vars-usage-pill:hover: at 0.22 the wash took --blue-text to 4.33:1 / 4.47:1. */
+  background: var(--blue-soft);
   border-color: var(--blue-text);
 }
 .ws-pwa-chip {

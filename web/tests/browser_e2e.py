@@ -576,9 +576,16 @@ def run_suite() -> None:
             page.add_script_tag(content=axe_path.read_text(encoding="utf-8"))
             studio_violations = page.evaluate(
                 """async () => {
+                  // .artboard-vector-root is the vector rendering of the *user's* layers, and it appears inside
+                  // the canvas, the sibling-artboard strip and every thumbnail. axe excludes the whole subtree, so
+                  // the design's own colours stop failing the studio build while the surrounding chrome stays in
+                  // scope — which matters, because the chrome is exactly where this run earned its keep: the
+                  // box-model pill it flagged (white on --blue, 2.99:1) was chrome, not content, and the button
+                  // wrapping a thumbnail is still checked for a name even though its preview is not.
                   const exclude = [
                     ['[data-canvas-focus-root]'], ['iframe'], ['.asset-pro-svg'], ['.asset-pro-prev'],
-                    ['.insp-asset-thumb'], ['.sg-asset-preview'], ['.sg-asset-card'], ['.a-sw']
+                    ['.insp-asset-thumb'], ['.sg-asset-preview'], ['.sg-asset-card'], ['.a-sw'],
+                    ['.artboard-vector-root']
                   ];
                   const root = document.getElementById('root') || document.body;
                   const r = await axe.run(root, {

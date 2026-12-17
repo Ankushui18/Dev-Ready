@@ -879,6 +879,7 @@ module.exports = async function uiSafetyTests(record) {
     if (compared === 0) {
       errs.push('no token/background pair was compared — the parser found nothing to measure, which is not a pass');
     }
+    let ruleLocal = 0;
     // ---- rule-local contrast: a token that is readable on a panel is not readable on everything ----
     //
     // The theme-token sweep above compares text against the surface *vocabulary*. It cannot see the case that
@@ -901,12 +902,72 @@ module.exports = async function uiSafetyTests(record) {
         }
         return parseColor(v);
       };
+      /* The cascade, as far as a stylesheet scan can model it.
+       *
+       * The first version of this check only looked inside a single rule, and Chromium proved that blind: the
+       * box-model spacing pill failed axe at 2.99:1 while this gate stayed green, because the pair is written
+       * the way pills are always written — `.fbm2-outer-pill { color: #ffffff }` on the base rule and
+       * `.fbm2-outer-pill.is-blue { background: var(--blue) }` on the modifier. So the effective text colour for
+       * a rule is resolved along its selector chain: strip trailing compounds (`.a.b:hover` -> `.a.b` -> `.a`),
+       * nearest declaration wins, source order breaks ties. Only class/pseudo chains are followed; a selector
+       * with element names, attribute tests or combinators inside the last compound is skipped, because there
+       * "the same element" stops being decidable from text.
+       *
+       * Literal text colours are now in scope too, because that is what the bug was: the *fill* came from a
+       * theme token and the ink was a hard `#ffffff`, which no theme switch can repair. What stays excluded is
+       * a rule that declares both sides as literals in the same block — theme-independent by construction, the
+       * documented `.font-missing-note` convention, and correct precisely because the card decides its own ink. */
+      const compound = c => /^[.:\[]/.test(c) || /^::?[a-z-]+/.test(c);
+      const chainOf = sel => {
+        const segs = sel.trim().split(/\s+/);
+        const last = segs[segs.length - 1];
+        const parts = last.match(/\.[a-zA-Z0-9_-]+|:{1,2}[a-zA-Z0-9_-]+(\([^)]*\))?|\[[^\]]+\]/g);
+        if (!parts || !parts.every(compound) || parts.join('') !== last) return null;
+        const out = [];
+        for (let n = parts.length - 1; n >= 1; n--) out.push([...segs.slice(0, -1), parts.slice(0, n).join('')].join(' '));
+        return out; // longest prefix first, never the selector itself
+      };
+      const bySelector = new Map();
       for (const rule of rules) {
-        const textDecl = /(?:^|[;\s])color:\s*(var\(--[a-z0-9-]+\))/.exec(rule.body);
+        for (const sel of rule.selectors) {
+          const key = sel.replace(/\s*,\s*/g, ',').replace(/\s*([>+~])\s*/g, '$1').trim();
+          if (!bySelector.has(key)) bySelector.set(key, []);
+          bySelector.get(key).push(rule);
+        }
+      }
+      const declIn = (rule, prop) => {
+        const m = new RegExp('(?:^|[;\\s])' + prop + ':\\s*([^;]+)').exec(rule.body);
+        return m ? m[1].trim() : null;
+      };
+      const resolveText = rule => {
+        const own = declIn(rule, 'color');
+        if (own) return { value: own, sameRule: true };
+        for (const sel of rule.selectors) {
+          const chain = chainOf(sel);
+          if (!chain) continue;
+          for (const ancestorSel of chain) {
+            const cands = bySelector.get(ancestorSel.replace(/\s+/g, ' '));
+            if (!cands) continue;
+            const hit = cands[cands.length - 1]; // equal specificity: last declaration wins
+            const value = declIn(hit, 'color');
+            if (value) return { value, sameRule: false };
+          }
+        }
+        return null;
+      };
+      for (const rule of rules) {
         const bgDecl = /background(?:-color)?:\s*([^;]+)/.exec(rule.body);
-        if (!textDecl || !bgDecl) continue;
+        if (!bgDecl) continue;
+        // A pseudo-element's background is a decoration, not a text container: `.p-tab.active::after` is a 2px
+        // underline that is *supposed* to match the label colour. Only a pseudo-element that actually writes
+        // text (a non-empty `content:`) can hold a contrast pair worth checking.
+        if (rule.selectors.some(sel => /::[a-z-]+/i.test(sel)) && !/content:\s*(attr\(|(['"])[^'"\s)]{2,})/i.test(rule.body)) continue;
+        const textDecl = resolveText(rule);
+        if (!textDecl) continue;
+        const isToken = v => /^var\(\s*--[a-z0-9-]+\s*\)$/.test(String(v).trim());
+        if (!isToken(textDecl.value) && !isToken(bgDecl[1])) continue; // both literals in one rule: the documented convention
         for (const theme of Object.keys(THEMES)) {
-          const fg = resolve(textDecl[1], theme);
+          const fg = resolve(textDecl.value, theme);
           const bgValue = bgDecl[1].trim();
           if (/gradient\(|,\s*(#|rgba?\()/i.test(bgValue)) continue; // layered/gradient fills: axe's job, not this one
           const bg = resolve(bgValue, theme);
@@ -915,14 +976,15 @@ module.exports = async function uiSafetyTests(record) {
           const baseRgb = base ? parseColor(base).rgb : [255, 255, 255];
           const bgRgb = over(bg, baseRgb);
           const r = ratio(over(fg, bgRgb), bgRgb);
-          compared++;
+          compared++; ruleLocal++;
           if (r < AA) {
-            push(`line ${rule.line}: ${rule.selectors.join(', ')} paints ${textDecl[1]} on ${bgValue}, which is ${r.toFixed(2)}:1 in the ${theme} theme — the token clears AA on the panel but not on the background this rule gives it`);
+            push(`line ${rule.line}: ${rule.selectors.join(', ')} paints ${textDecl.value}${textDecl.sameRule ? '' : ' (inherited along its selector chain)'} on ${bgValue}, which is ${r.toFixed(2)}:1 in the ${theme} theme — the token clears AA on the panel but not on the background this rule gives it`);
           }
         }
       }
     }
 
+    if (ruleLocal === 0) { push('the rule-local contrast check measured nothing — either no rule pairs a token fill with token text, or the selector-chain walk stopped resolving, and this is the check that found the fill-as-text family'); }
     if (scoped === 0) { push('no outline-suppressing rule targets a focusable element — either the stylesheet lost them all or the JSX scan stopped finding focusable classes, and this check would be vacuous'); }
     record('styles', `${compared} measured token pairs across ${surfaceSets.dark ? surfaceSets.dark.split(',').length : 0} surfaces per theme keep the studio's own text at AA, and ${scoped} focusable rules that hide the outline put a ${NON_TEXT}:1 ring back (${skipped} non-focusable rules skipped)`, errs);
   }

@@ -5,6 +5,19 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 ## [Unreleased]
 
 ### Added
+- **The contrast gate was blind to the way CSS is actually written, and real Chromium proved it.** The rule-local
+  check compared text and background *within one rule*; the box-model spacing pill failed axe at **2.99:1** while
+  that gate stayed green, because the pair is split the way pills are always split — `.fbm2-outer-pill { color: #ffffff }`
+  on the base rule and `.fbm2-outer-pill.is-blue { background: var(--blue) }` on the modifier. The check now walks
+  a selector's compound chain (`.a.b:hover` → `.a.b` → `.a`, nearest declaration wins, source order breaks ties),
+  which raised coverage from 620 to **704 measured pairs** and surfaced three more real defects: the pill itself,
+  `--on-accent` (chosen for the blue/green/red fills) reaching only **3.32:1** on the light component-purple, so
+  the label is now themed (`--on-comp-purple`: #06131d dark / #ffffff light, 4.84 and 5.66), and two `rgba(…, 0.22)`
+  hover washes that dragged `--blue-text` to 4.33/4.47 — both routed onto `--blue-soft` (4.75/4.99). Two false
+  positives were fixed rather than filtered: an off-by-one that skipped the base rule entirely, and `content: ""`
+  being read as text, which had flagged a 2px `::after` underline whose colour is supposed to match its label.
+  Proven with mutations in both declarations orders (N15, N16).
+
 - **Widening the panel's axe run found a real keyboard defect, and the fix is now tested twice.**
   `tests/browser.py` ran one rule (`color-contrast`) while its name promised accessibility; switching it to the
   `wcag2a` + `wcag2aa` tags made CI red on `scrollable-region-focusable` — the generated-code `<pre>` is
@@ -24,7 +37,7 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   interface that audits other people's designs failing WCAG 1.4.3 on 97 rules of its own stylesheet. The root cause
   was one missing gate (E-12) expressing itself in eight places, so the work went in this order: build the check,
   let it find the failures, then fix them. `tests/ui-safety.js` now compares **8 text tokens × 9 surfaces × 2
-  themes** (620 measured pairs) and adds four rules the audit's model could not represent: a *fill used as text*
+  themes** (704 measured pairs, after the check learned to follow the cascade — see below) and adds four rules the audit's model could not represent: a *fill used as text*
   structural rule, a hard-coded-accent-background rule, a syntax-colour sweep against `--bg-code`, and the one that
   found the most — **a rule that paints its own background must make its text readable on that background**, which
   surfaced white-on-accent labels at 2.99:1 and 32 same-hue washes eating their own badges. `--text-3` is now

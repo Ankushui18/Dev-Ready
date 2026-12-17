@@ -219,10 +219,25 @@ nothing to do with the code:
 **4. The gate's shape, and how it was proven.** `tests/ui-safety.js` now carries: per-theme/per-surface token
 contrast; a *fill-as-text* structural rule (a token used in a `color:` position may not be used as a `background`
 or a border colour — that is the A-21 class of defect, and it is why `--blue` cannot come back as text);
-hard-coded `background` on an accent (A-26); the rule-local contrast check (A-26/A-27); a syntax sweep against
-`--bg-code`; and the focus sweep. Two vacuity guards fail the run if zero pairs are compared or zero rules are
-scoped. **Seventeen** mutations were run against it (N1–N10 here, MA–MG for the ARIA work in `web/tests/regression.mjs`)
-and all seventeen turned a check red; restoring each file returned the suites to green.
+hard-coded `background` on an accent (A-26); a syntax sweep against `--bg-code`; and the focus sweep. Two vacuity
+guards fail the run if zero pairs are compared or zero rules are scoped. Each family is mutation-proven with the
+probe id recorded next to it: N1–N10 for the contrast and focus sweeps, N11–N12 for the living-doc prose gate,
+N13–N14 for `scripts/check_python_names.py`, N15–N16 for the cascade walk below, and MA–MG for the ARIA work in
+`web/tests/regression.mjs`. Restoring each file returned every suite to green.
+
+**4b. The gate had the same blind spot as the audit, and Chromium found it.** The rule-local contrast check read
+`color:` and `background:` *inside one rule*. The box-model spacing pill failed axe at 2.99:1 while that check was
+green, because the pair is written the way pills are always written: the ink on the base selector
+(`.fbm2-outer-pill { color: #ffffff }`) and the fill on the modifier (`.is-blue { background: var(--blue) }`). So
+the check now resolves a rule's effective text colour along its compound chain (`.a.b:hover` → `.a.b` → `.a`,
+nearest declaration wins, source order breaks ties), which took coverage from 620 to **704 measured pairs** and
+produced three more genuine fixes — including `--on-accent`, tuned for the blue/green/red fills, reaching only
+**3.32:1** on the light component-purple, and now themed as `--on-comp-purple`. Two false positives were corrected
+rather than filtered out: an off-by-one that skipped the base rule so the check could not see the case it was
+written for, and `content: ""` being read as text, which flagged a 2px `::after` underline whose colour is
+supposed to match its label. The lesson generalises: **a check that models one rule at a time is a check that
+models CSS badly**, because splitting a component's colour declarations across base and modifier rules is the
+normal way CSS is written, not an edge case.
 
 **5. Where E-12 actually landed — and the round it cost.** The plan was "widen axe and point it at the studio",
 and the local pre-check said the panel was already clean: `devready-plugin/ui.html` under `wcag2a` + `wcag2aa` in
