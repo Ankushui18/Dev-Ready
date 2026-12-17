@@ -9,7 +9,7 @@ Source-available web studio &amp; local plugin for inspecting layout specs, gene
   <a href=".github/workflows/ci.yml"><img src="https://github.com/Ankushui18/Dev-Ready/actions/workflows/ci.yml/badge.svg" alt="Tests"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue" alt="PolyForm Noncommercial 1.0.0"></a>
   <img src="https://img.shields.io/badge/DevReady-Web%20Studio%20%2B%20Plugin-0d99ff" alt="DevReady Web Studio + Plugin">
-  <img src="https://img.shields.io/badge/tests-192%20passing-brightgreen" alt="192 checks passing">
+  <img src="https://img.shields.io/badge/tests-193%20passing-brightgreen" alt="193 checks passing">
 </p>
 
 <p align="center"><a href="https://devready-studio.vercel.app/">Web Studio</a> · <a href="https://ankushui18.github.io/Dev-Ready/">Project website</a> · <a href="docs/LICENSING.md">Licensing, in plain English</a></p>
@@ -196,7 +196,7 @@ Repository tooling requires Node **20.19+ in the 20.x line, 22.13+ in the 22.x l
 ```bash
 npm ci
 npm run verify        # layout + Figma sandbox check + ESLint + tests (what CI runs)
-npm test              # 192 checks: 9 fixtures × 12 targets, privacy, messages, tracking,
+npm test              # 193 checks: 9 fixtures × 12 targets, privacy, messages, tracking,
                       # tsc, golden output, a real bundle of the generated React project,
                       # the serverless API's guards, and the consent gate on deleting local work
 npm --prefix web run lint   # ESLint over web/src — the studio had no linter before this
