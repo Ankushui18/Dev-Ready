@@ -58,7 +58,12 @@ try {
     body: JSON.stringify({ body })
   });
   console.log(`posted failure report: HTTP ${res.status}`);
+  // A report nobody received is not a report. This step only runs under `if: failure()`, so the job is already red
+  // and a non-zero exit here cannot mask the real cause — it makes the *diagnostic's* status readable from the
+  // checks API, which is the one surface this sandbox can reach. (It sat at HTTP 403 for a full round because the
+  // job inherited `permissions: contents: read` and the script exited 0 regardless.)
+  process.exit(res.ok ? 0 : 1);
 } catch (err) {
   console.error('could not post the failure report:', err && err.message);
+  process.exit(1);
 }
-process.exit(0);
