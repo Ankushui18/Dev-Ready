@@ -362,26 +362,36 @@ def run_suite() -> None:
                 )
 
             def install_kbd_probe():
-                # A bubble-phase window listener registered *after* the app's own, so it reports the verdict the
-                # app reached (defaultPrevented) rather than this test's opinion about the key.
+                # A bubble-phase window listener that reports the verdict the app reached. The subtle part is
+                # *when* it reads it: the app's own handler is re-registered on every selection change (it is in
+                # the effect's dependency list), so it can easily end up added AFTER this one, and a synchronous
+                # read of e.defaultPrevented then reports false for a key the app did consume. Three CI failures
+                # came from that, not from the product. Reading the flag after the dispatch has finished is the
+                # only version that tells the truth, because the event object keeps its state.
                 page.evaluate(
                     """() => {
                         window.__kbd = [];
                         window.addEventListener('keydown', (e) => {
                             const a = document.activeElement;
-                            const inCanvas = a ? a.getAttribute('data-canvas-focus-root') !== null : false;
-                            window.__kbd.push({
+                            const snap = {
                                 key: e.key,
                                 tag: e.target.tagName,
-                                prevented: e.defaultPrevented,
-                                active: inCanvas ? 'CANVAS' : (a ? a.tagName : 'none')
-                            });
+                                // focus is sampled at keydown, which is the question "who owned this key"
+                                active: a && a.getAttribute('data-canvas-focus-root') !== null ? 'CANVAS' : (a ? a.tagName : 'none')
+                            };
+                            setTimeout(() => {
+                                snap.prevented = e.defaultPrevented;
+                                window.__kbd.push(snap);
+                            }, 0);
                         });
                     }"""
                 )
 
             def last_kbd():
-                return page.evaluate("() => window.__kbd.at(-1)")
+                # One round-trip, so the setTimeout(0) above has run for the key that was just pressed.
+                return page.evaluate(
+                    "() => new Promise((r) => setTimeout(() => r(window.__kbd.at(-1) || null), 80))"
+                )
 
             install_kbd_probe()
             page.locator(".zoom-menu-btn").wait_for(state="visible", timeout=10000)
