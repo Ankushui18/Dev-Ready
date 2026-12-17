@@ -92,7 +92,12 @@ export interface ClearResult {
  */
 export function clearLocalStudioData(
   scopes: DataScope[],
-  options: { confirmed?: unknown; store?: Storage | null; database?: IDBDatabase | null } = {}
+  options: {
+    confirmed?: unknown;
+    store?: Storage | null;
+    stores?: (Storage | null | undefined)[];
+    database?: IDBDatabase | null;
+  } = {}
 ): ClearResult {
   const list = Array.isArray(scopes) ? scopes.filter((s) => STORAGE_INVENTORY.some((e) => e.scopes.includes(s))) : [];
   if (options.confirmed !== true) {
@@ -100,9 +105,29 @@ export function clearLocalStudioData(
   }
   if (!list.length) return { ok: false, reason: 'empty_scope', clearedKeys: [], databaseDropped: false };
 
-  const store = options.store !== undefined ? options.store : typeof localStorage === 'undefined' ? null : localStorage;
-  const cleared: string[] = [];
-  if (store) {
+  // Both web storages, not just the persistent one. `Keep this token for this session only` moves the Figma
+  // credential from localStorage into sessionStorage — so a wipe that walked only localStorage could report the
+  // credentials gone while the tab stayed signed in, with the refresh token intact. The flag that controls the
+  // preference lives in both stores too, and a deletion that misses it leaves the setting behind for the next
+  // visitor of the same tab. A caller may still inject exactly one store (the tests and any single-storage
+  // embedder), which is why `store` is honoured before the default rather than merged into it.
+  const pick = (name: 'localStorage' | 'sessionStorage'): Storage | null => {
+    try {
+      return typeof globalThis[name] === 'undefined' ? null : globalThis[name];
+    } catch {
+      return null;
+    }
+  };
+  const targets: Storage[] =
+    options.stores !== undefined
+      ? options.stores.filter((x): x is Storage => Boolean(x))
+      : options.store !== undefined
+        ? options.store
+          ? [options.store]
+          : []
+        : [pick('localStorage'), pick('sessionStorage')].filter((x): x is Storage => Boolean(x));
+  const cleared = new Set<string>();
+  for (const store of targets) {
     // Walk the live store rather than the inventory alone, so a prefix scope also catches the per-room keys that
     // were written under names this file cannot know in advance.
     for (let i = store.length - 1; i >= 0; i -= 1) {
@@ -110,7 +135,7 @@ export function clearLocalStudioData(
       if (!key || !keyMatchesScope(key, list)) continue;
       try {
         store.removeItem(key);
-        cleared.push(key);
+        cleared.add(key);
       } catch {
         // A private-mode write failure is not a reason to pretend the data is gone.
       }
@@ -132,7 +157,7 @@ export function clearLocalStudioData(
   return {
     ok: true,
     reason: 'cleared',
-    clearedKeys: cleared,
+    clearedKeys: [...cleared],
     databaseDropped: dropped
   };
 }

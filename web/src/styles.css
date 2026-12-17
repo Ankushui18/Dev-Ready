@@ -8993,7 +8993,14 @@ button:focus-visible,
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    padding: 5px 10px;
+    /* WCAG 2.2 (2.5.8) asks for a 24x24 target. Read the height off this rule rather than inferring it from the
+       base one: form controls do not inherit `font` or `line-height`, so the `line-height: 16px` on html/body
+       never reached these buttons, and Chromium measured 5px + 5px + the UA's own `line-height: normal` at an
+       11.5px font as **23px** — one pixel short, on every phone. Both facts are stated here now: an explicit
+       line-height plus a floor, so the height does not depend on what a given browser's UA sheet says. */
+    padding: 6px 10px;
+    line-height: 16px;
+    min-height: 24px;
     border-radius: 7px;
     font-size: 11.5px;
     font-weight: 500;

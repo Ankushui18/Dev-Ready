@@ -54,7 +54,7 @@ import {
   parseFigmaUrl,
   releaseFigmaQuotaHold
 } from './lib/figmaApi';
-import { consumeFigmaOAuthCallbackFromUrl, getFigmaSession } from './lib/figmaAuth';
+import { consumeFigmaOAuthCallbackFromUrl, ensureFigmaSession } from './lib/figmaAuth';
 import {
   addTeamComment,
   deleteTeamComment,
@@ -605,7 +605,9 @@ export const App: React.FC = () => {
    */
   const pullDeckImages = useCallback(
     async (bundles: DevReadyBundle[], opts: { retry?: boolean } = {}) => {
-      const session = getFigmaSession();
+      // `ensureFigmaSession`, not the synchronous read: a deck pulled the morning after an overnight expiry has a
+      // refresh token in storage and no live token, and the old behaviour was to return 0 photos and say nothing.
+      const session = await ensureFigmaSession();
       if (!session?.token) return 0;
       // "Try again" is the user asking once more after Figma's window; a bucket loop is not. Only the explicit
       // request may lift the pause, so one paste cannot turn a single 429 into thirty more of them.
@@ -1236,7 +1238,7 @@ export const App: React.FC = () => {
 
     // 2. Figma URL with node-id + active Figma session (OAuth or saved PAT) -> 1-step direct import!
     const parsed = parseFigmaUrl(trimmed);
-    const session = getFigmaSession();
+    const session = await ensureFigmaSession();
     if (parsed?.nodeId && session?.token) {
       setQuickImporting(true);
       try {
@@ -1268,7 +1270,9 @@ export const App: React.FC = () => {
       openImportModal('figma-url', activeScreen.figmaUrl);
       return;
     }
-    const session = getFigmaSession();
+    // Sync is the path where an expired-but-refreshable session hurt most: the message told people to paste their
+    // token again while the browser still held a credential that could renew itself. One await first.
+    const session = await ensureFigmaSession();
     if (!session?.token) {
       openImportModal('figma-url', activeScreen.figmaUrl);
       notify('Connect Figma or enter your token once to sync latest changes');
