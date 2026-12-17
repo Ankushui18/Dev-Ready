@@ -574,7 +574,7 @@ def run_suite() -> None:
             axe_path = pathlib.Path(__file__).resolve().parents[2] / "node_modules" / "axe-core" / "axe.min.js"
             assert axe_path.exists(), f"axe-core is missing at {axe_path} — this job must install the root devDependencies"
             page.add_script_tag(content=axe_path.read_text(encoding="utf-8"))
-            studio_violations = page.evaluate(
+            studio_scan = page.evaluate(
                 """async () => {
                   // .artboard-vector-root is the vector rendering of the *user's* layers, and it appears inside
                   // the canvas, the sibling-artboard strip and every thumbnail. axe excludes the whole subtree, so
@@ -588,15 +588,56 @@ def run_suite() -> None:
                     ['.artboard-vector-root']
                   ];
                   const root = document.getElementById('root') || document.body;
-                  const r = await axe.run(root, {
+                  // `exclude` belongs on the *context*, not the options: `axe.run(root, { exclude })` parses,
+                  // runs, and ignores it — which is how the exclusion above appeared to work while the design
+                  // content was still being reported. The panel run has always passed it as a context.
+                  const r = await axe.run({ exclude }, {
                     runOnly: { type: 'tags', values: ['wcag2a', 'wcag2aa'] },
-                    exclude, resultTypes: ['violations']
+                    resultTypes: ['violations']
                   });
-                  return r.violations.flatMap(v => (v.nodes || []).map(n => ({
-                    id: v.id, impact: v.impact, target: (n.target || []).join(' '), why: (n.failureSummary || '').slice(0, 180)
-                  })));
+                  return {
+                    total: r.violations.length,
+                    nodes: r.violations.flatMap(v => (v.nodes || []).map(n => ({
+                      id: v.id, impact: v.impact, target: (n.target || []).join(' '), why: (n.failureSummary || '').slice(0, 180)
+                    }))),
+                    scanned: root.querySelectorAll('*').length
+                  };
                 }"""
             )
+            studio_violations = studio_scan["nodes"]
+            # Positive control, because "0 violations" is exactly as ambiguous as a passing test that never ran:
+            # it cannot distinguish a clean chrome from a scan that lost its configuration — the exclusion list
+            # above had already been silently ignored once, and a green run said nothing about it. Inject one
+            # unreadable node and require axe to name it, so this assertion is only ever green for the right
+            # reason. The node is white on the studio's own accent (2.99:1 by construction), so the result does
+            # not depend on the design being loaded.
+            control = page.evaluate(
+                """async () => {
+                  // A probe the page cannot vary: white ink on the studio's own accent fill is 2.99:1 by
+                  // construction, so a live scan must report exactly this node. Appending it (rather than
+                  // restyling an existing control) keeps the control independent of which panel happens to be
+                  // open at this point in the flow — a control that depends on app state is a flaky control.
+                  const el = document.createElement('button');
+                  el.className = 'e2e-contrast-probe';
+                  el.setAttribute('style', 'background:#0d99ff;color:#ffffff;padding:2px 8px;font-size:11px');
+                  el.textContent = 'contrast probe';
+                  document.body.appendChild(el);
+                  const r = await axe.run({ exclude: [['iframe']] }, { runOnly: { type: 'rule', values: ['color-contrast'] } });
+                  let hit = 0;
+                  for (const v of r.violations) {
+                    for (const n of (v.nodes || [])) {
+                      if ((n.target || []).join(' ').includes('e2e-contrast-probe')) hit++;
+                    }
+                  }
+                  el.remove();
+                  return hit;
+                }"""
+            )
+            assert control, (
+                "the injected 2.99:1 probe was not reported — this axe run is not measuring what its name claims "
+                "(falsy result: " + str(control) + ")"
+            )
+            assert studio_scan["scanned"] > 200, f"axe scanned only {studio_scan['scanned']} nodes; the studio did not mount"
             assert not studio_violations, (
                 f"axe reports {len(studio_violations)} WCAG A/AA violation(s) in the studio chrome: "
                 f"{studio_violations[:4]}"
