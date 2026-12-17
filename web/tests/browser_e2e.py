@@ -605,38 +605,60 @@ def run_suite() -> None:
                 }"""
             )
             studio_violations = studio_scan["nodes"]
-            # Positive control, because "0 violations" is exactly as ambiguous as a passing test that never ran:
-            # it cannot distinguish a clean chrome from a scan that lost its configuration — the exclusion list
-            # above had already been silently ignored once, and a green run said nothing about it. Inject one
-            # unreadable node and require axe to name it, so this assertion is only ever green for the right
-            # reason. The node is white on the studio's own accent (2.99:1 by construction), so the result does
-            # not depend on the design being loaded.
+            # Two liveness probes, both independent of the app's state, because "0 violations" cannot
+            # distinguish a clean chrome from a scan that lost its configuration — which this run had already
+            # done once: the exclusion list above was silently ignored by axe, and a green run said nothing about
+            # it. (1) an unnamed <button>: axe must report `button-name`, which needs no layout maths. (2) an
+            # existing visible chrome element repainted white-on-accent: axe must report it under color-contrast.
+            # Every field axe returned is included in the failure text, so a disagreement explains itself instead
+            # of costing another round of guessing.
             control = page.evaluate(
                 """async () => {
-                  // A probe the page cannot vary: white ink on the studio's own accent fill is 2.99:1 by
-                  // construction, so a live scan must report exactly this node. Appending it (rather than
-                  // restyling an existing control) keeps the control independent of which panel happens to be
-                  // open at this point in the flow — a control that depends on app state is a flaky control.
-                  const el = document.createElement('button');
-                  el.className = 'e2e-contrast-probe';
-                  el.setAttribute('style', 'background:#0d99ff;color:#ffffff;padding:2px 8px;font-size:11px');
-                  el.textContent = 'contrast probe';
-                  document.body.appendChild(el);
-                  const r = await axe.run({ exclude: [['iframe']] }, { runOnly: { type: 'rule', values: ['color-contrast'] } });
-                  let hit = 0;
-                  for (const v of r.violations) {
-                    for (const n of (v.nodes || [])) {
-                      if ((n.target || []).join(' ').includes('e2e-contrast-probe')) hit++;
-                    }
+                  const out = {};
+                  const probe = document.createElement('button');
+                  probe.className = 'e2e-name-probe';
+                  document.body.appendChild(probe);
+                  const cands = Array.from(document.querySelectorAll('#root *')).filter(e => {
+                    const r = e.getBoundingClientRect();
+                    return r.width > 40 && r.height > 14 && e.textContent.trim().length > 2;
+                  });
+                  const paint = cands[0] || null;
+                  const prevStyle = paint ? paint.getAttribute('style') : null;
+                  if (paint) paint.classList.add('e2e-contrast-probe');
+                  const ctx = { exclude: [['iframe']] };
+                  const r = await axe.run(ctx, { runOnly: { type: 'tags', values: ['wcag2a', 'wcag2aa'] } });
+                  const targets = v => (v.nodes || []).map(n => (n.target || []).join(' '));
+                  out.buttonNameNodes = r.violations.filter(v => v.id === 'button-name').flatMap(targets);
+                  out.contrastViolations = r.violations.filter(v => v.id === 'color-contrast').flatMap(targets);
+                  out.total = r.violations.length;
+                  out.probePaint = paint ? {
+                    tag: paint.tagName.toLowerCase(),
+                    color: getComputedStyle(paint).color,
+                    bg: getComputedStyle(paint).backgroundColor,
+                    rect: paint.getBoundingClientRect().toJSON(),
+                    cssText: paint.getAttribute('style')
+                  } : null;
+                  if (paint) {
+                    paint.style.setProperty('color', '#ffffff', 'important');
+                    paint.style.setProperty('background-color', '#0d99ff', 'important');
+                    const again = await axe.run(ctx, { runOnly: { type: 'rule', values: ['color-contrast'] } });
+                    out.afterRepaint = again.violations.flatMap(targets).filter(t => t.includes('e2e-contrast-probe'));
+                    out.afterRepaintAll = again.violations.flatMap(targets);
                   }
-                  el.remove();
-                  return hit;
+                  probe.remove();
+                  if (paint) {
+                    // Leave no trace: sections 6 and 7 screenshot and assert against this same chrome, and a
+                    // repainted element that survives the probe would make those sections test a page the user
+                    // never sees.
+                    if (prevStyle === null) paint.removeAttribute('style');
+                    else paint.setAttribute('style', prevStyle);
+                    paint.classList.remove('e2e-contrast-probe');
+                  }
+                  return out;
                 }"""
             )
-            assert control, (
-                "the injected 2.99:1 probe was not reported — this axe run is not measuring what its name claims "
-                "(falsy result: " + str(control) + ")"
-            )
+            assert control["buttonNameNodes"], f"axe did not report the injected unnamed button: {control}"
+            assert control["afterRepaint"], f"axe did not report the repainted chrome element: {control}"
             assert studio_scan["scanned"] > 200, f"axe scanned only {studio_scan['scanned']} nodes; the studio did not mount"
             assert not studio_violations, (
                 f"axe reports {len(studio_violations)} WCAG A/AA violation(s) in the studio chrome: "
