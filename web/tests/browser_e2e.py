@@ -418,34 +418,59 @@ def run_suite() -> None:
             done("Tab on the document moves focus, not the canvas selection (A-01)")
 
             # --- A-01, other half: inside the canvas the Figma behaviour has to survive, or the fix is a
-            #     removal. The order matters and is not arbitrary: clicking the canvas selects the artboard
-            #     *root* (InspectCanvas.tsx calls onSelect(bundle.root.id)), and the root has no parent, so Tab
-            #     legitimately does nothing there — the first version of this check demanded preventDefault on
-            #     the one layer where cycling is undefined, and CI said so precisely
-            #     (`{'key': 'Tab', 'tag': 'DIV', 'prevented': False, 'active': 'CANVAS'}`). Enter is what moves
-            #     the selection down into a layer that *has* siblings, so Enter is asserted first and Tab after
-            #     it, against the demo file's known shape (the root has five children).
+            #     removal. Two earlier versions of this check failed in CI, and both failures were the test's
+            #     fault rather than the product's: it demanded preventDefault on the artboard *root* (clicking
+            #     the canvas calls onSelect(bundle.root.id), and a root has no siblings to cycle), then on a
+            #     layer that happened to have no children. So nothing below is assumed. The tree is measured
+            #     first and the check only runs against a container the file actually provides — a container
+            #     row that is expanded and has at least two rendered children, which is precisely the shape
+            #     where Enter and Tab have defined behaviour.
             canvas_root = page.locator("[data-canvas-focus-root]").first
             canvas_root.click(position={"x": 6, "y": 6})
             assert page.evaluate(
                 "() => document.activeElement?.getAttribute('data-canvas-focus-root') !== null"
-            ), "the canvas viewport is not focusable, so canvas navigation has no scope to live in"
-            root_selection = page.evaluate(
-                "() => document.querySelector('.tree-row.selected .tree-name')?.textContent || null"
+            ), "the canvas viewport is not focusable by click, so canvas navigation has no scope to live in"
+
+            plan = page.evaluate(
+                """() => {
+                    const rows = [...document.querySelectorAll('.tree-row')];
+                    const depth = (r) => parseInt(r.style.paddingLeft, 10) || 0;
+                    const name = (r) => r.querySelector('.tree-name')?.textContent || '';
+                    for (let i = 0; i < rows.length; i++) {
+                        const d = depth(rows[i]);
+                        const kids = [];
+                        for (let j = i + 1; j < rows.length && depth(rows[j]) > d; j++) {
+                            if (depth(rows[j]) === d + 14) kids.push(name(rows[j]));
+                        }
+                        if (kids.length >= 2) return { index: i, container: name(rows[i]), kids: kids.slice(0, 2) };
+                    }
+                    return null;
+                }"""
             )
+            assert plan, "the layer tree shows no expanded container with two children, so sibling cycling cannot be measured"
+            # Clicked on the name, not the row's centre: a row also carries a caret button and, once selected,
+            # trailing action buttons, and Playwright clicks the middle of whatever box it is handed.
+            page.locator(".tree-row").nth(plan["index"]).locator(".tree-name").click()
+            assert page.evaluate(
+                "() => document.querySelector('.tree-row.selected .tree-name')?.textContent || null"
+            ) == plan["container"], f"selecting the tree row named {plan['container']!r} did not make it the selection"
+
+            canvas_root.evaluate("el => el.focus()")
             page.keyboard.press("Enter")
             step = last_kbd()
-            assert step["prevented"] is True, f"Enter inside the canvas no longer steps into a child: {step}"
-            child_selection = page.evaluate(
+            assert step["prevented"] is True, (
+                f"Enter inside the canvas no longer steps into the children of {plan['container']!r}: {step}"
+            )
+            entered = page.evaluate(
                 "() => document.querySelector('.tree-row.selected .tree-name')?.textContent || null"
             )
-            assert child_selection and child_selection != root_selection, (
-                f"Enter was consumed but the selection did not step in ({root_selection!r} -> {child_selection!r})"
+            assert entered == plan["kids"][0], (
+                f"Enter stepped to {entered!r} instead of the container's first child {plan['kids'][0]!r}"
             )
             page.keyboard.press("Tab")
             step = last_kbd()
             assert step["prevented"] is True, (
-                f"Tab on a layer that has siblings did not cycle them: {step}"
+                f"Tab did not cycle the children of {plan['container']!r} even though it has {plan['kids']}: {step}"
             )
             assert page.evaluate(
                 "() => document.activeElement?.getAttribute('data-canvas-focus-root') !== null"
@@ -453,9 +478,7 @@ def run_suite() -> None:
             cycled = page.evaluate(
                 "() => document.querySelector('.tree-row.selected .tree-name')?.textContent || null"
             )
-            assert cycled and cycled != child_selection, (
-                f"Tab was consumed but the selection stayed on {child_selection!r}"
-            )
+            assert cycled == plan["kids"][1], f"Tab cycled to {cycled!r} instead of the next sibling {plan['kids'][1]!r}"
             done("Enter steps into a child and Tab cycles siblings, both only inside the canvas")
 
             # --- A-01: a <select> is a typing domain. The shipped guard named two tags with `instanceof`, so a
