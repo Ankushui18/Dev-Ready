@@ -667,6 +667,10 @@ async function generatedProjectBuild() {
 /* The README badge and docs/test-report.md both quote a check count. Nothing used to
    keep them in step with the suite, which is exactly how a stale "110" survived a
    release. This check is itself counted, so the suite total is results.length + 1. */
+function readWeb(rel) {
+  return fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
+}
+
 function docConsistency() {
   const expected = results.length + 1;
   const errs = [];
@@ -684,7 +688,25 @@ function docConsistency() {
   else if (+bm[1] !== expected) errs.push('README.md badge says ' + bm[1] + ', suite runs ' + expected);
   const nm = /npm test\s+#\s*(\d+) checks/.exec(readme);
   if (nm && +nm[1] !== expected) errs.push('README.md test comment says ' + nm[1] + ', suite runs ' + expected);
-  record('docs', 'README badge and docs/test-report.md agree with the suite', errs, expected + ' checks');
+
+  /* Prose counts drift the same way badges do, and docs/PRODUCT.md is the proof: it had settled on the
+     previous suite total and nobody noticed. Sweep the *living* docs — files that describe the repo as it is —
+     for any stated test count. Dated documents (docs/AUDIT-PASS*.md, CHANGELOG.md) are deliberately NOT swept:
+     they record what was true on a date, and rewriting a snapshot to match today's number would falsify it. */
+  const LIVING_DOCS = ['README.md', 'CONTRIBUTING.md', 'docs/PRODUCT.md', 'docs/TESTING.md', 'docs/DX-POLISH.md', 'docs/ENGINEERING.md', 'docs/ARCHITECTURE.md'];
+  const webSuites = (readWeb('web/tests/regression.mjs').match(/await runTest\(/g) || []).length;
+  for (const rel of LIVING_DOCS) {
+    let text;
+    try { text = read(rel); } catch { continue; } // an optional guide may be absent
+    for (const m of text.matchAll(/(\d+) repository checks/g)) {
+      if (+m[1] !== expected) errs.push(rel + ' says ' + m[1] + ' repository checks, suite runs ' + expected);
+    }
+    for (const m of text.matchAll(/(\d+) web regression suites/g)) {
+      if (+m[1] !== webSuites) errs.push(rel + ' says ' + m[1] + ' web regression suites, web/tests/regression.mjs registers ' + webSuites);
+    }
+  }
+  record('docs', 'README badge, docs/test-report.md and the living-doc prose counts agree with the suite',
+    errs, expected + ' checks · ' + webSuites + ' web suites');
 }
 
 function repoLayout() {

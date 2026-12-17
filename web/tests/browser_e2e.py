@@ -559,6 +559,141 @@ def run_suite() -> None:
             page.wait_for_function("() => document.querySelector('.zoom-menu-btn span')?.textContent === '100%'", timeout=5000)
             done("Shortcuts modal exposes a persisted canvas-navigation opt-out (A-01)")
 
+            # 5c. The studio under axe, and the focus rings that the CSS gate can only predict (E-12, A-22 … A-25).
+            #
+            # `tests/browser.py` runs axe against the plugin panel and, until now, exactly one rule: color-contrast.
+            # That is how a product that audits other people's contrast shipped `role="tree"` with no treeitems and
+            # four inputs with no focus indicator — the gate existed and was pointed at the other half of the
+            # product. Here the same axe build (a root devDependency, installed by this job's `npm ci`) runs over
+            # the real studio with the full A/AA tag set.
+            #
+            # Design content is excluded, for the same reason the panel run excludes its `.a-sw` chips: the canvas
+            # and the asset thumbnails render the *user's* colours. Auditing those is a feature of this product
+            # (`runA11yAudit` in lib/a11y.ts reports them in the panel); failing CI on somebody else's contrast is
+            # not a regression check. Everything left over is the studio's own chrome.
+            axe_path = Path(__file__).resolve().parents[2] / "node_modules" / "axe-core" / "axe.min.js"
+            assert axe_path.exists(), f"axe-core is missing at {axe_path} — this job must install the root devDependencies"
+            page.add_script_tag(content=axe_path.read_text(encoding="utf-8"))
+            studio_violations = page.evaluate(
+                """async () => {
+                  const exclude = [
+                    ['[data-canvas-focus-root]'], ['iframe'], ['.asset-pro-svg'], ['.asset-pro-prev'],
+                    ['.insp-asset-thumb'], ['.sg-asset-preview'], ['.sg-asset-card'], ['.a-sw']
+                  ];
+                  const root = document.getElementById('root') || document.body;
+                  const r = await axe.run(root, {
+                    runOnly: { type: 'tags', values: ['wcag2a', 'wcag2aa'] },
+                    exclude, resultTypes: ['violations']
+                  });
+                  return r.violations.flatMap(v => (v.nodes || []).map(n => ({
+                    id: v.id, impact: v.impact, target: (n.target || []).join(' '), why: (n.failureSummary || '').slice(0, 180)
+                  })));
+                }"""
+            )
+            assert not studio_violations, (
+                f"axe reports {len(studio_violations)} WCAG A/AA violation(s) in the studio chrome: "
+                f"{studio_violations[:4]}"
+            )
+            done("axe (wcag2a + wcag2aa) runs over the studio chrome, not only the plugin panel (E-12)")
+
+            tree_state = page.evaluate(
+                """() => {
+                  const t = document.querySelector("[role='tree'][aria-label='Layer hierarchy']");
+                  if (!t) return { error: 'no role=tree container' };
+                  const rows = Array.from(t.querySelectorAll('[role=treeitem]'));
+                  const ad = t.getAttribute('aria-activedescendant');
+                  return {
+                    rows: rows.length,
+                    // The point of A-23: depth used to live only in paddingLeft. In the live engine, with the
+                    // real stylesheet, aria-level has to agree with the indent that is actually painted.
+                    mismatched: rows.filter(r => {
+                      const pad = parseFloat(getComputedStyle(r).paddingLeft);
+                      return Math.abs((pad - 8) / 14 + 1 - Number(r.getAttribute('aria-level'))) > 0.001;
+                    }).map(r => `${r.textContent?.trim().slice(0, 18)}: pad ${getComputedStyle(r).paddingLeft}, level ${r.getAttribute('aria-level')}`),
+                    leavesWithExpanded: rows.filter(r => r.querySelector('.tree-caret.empty') && r.hasAttribute('aria-expanded')).length,
+                    selected: rows.filter(r => r.getAttribute('aria-selected') === 'true').length,
+                    ad, adResolves: ad ? Boolean(document.getElementById(ad)) : null
+                  };
+                }"""
+            )
+            assert "error" not in tree_state, tree_state["error"]
+            assert tree_state["rows"] >= 3, f"the live tree rendered {tree_state['rows']} treeitems"
+            assert not tree_state["mismatched"], f"aria-level disagrees with the painted indent: {tree_state['mismatched'][:3]}"
+            assert tree_state["leavesWithExpanded"] == 0, "a leaf row announces aria-expanded"
+            assert tree_state["selected"] <= 1, f"{tree_state['selected']} rows claim aria-selected=true"
+            assert tree_state["adResolves"] in (True, None), f"aria-activedescendant names {tree_state['ad']!r}, which is not in the DOM"
+            done("the live tree owns treeitems whose aria-level matches the painted indent (A-23)")
+
+            # Focus visibility, measured in the engine. tests/ui-safety.js computes the ring's contrast from the
+            # tokens; this proves the declaration survives the cascade, which is the half a stylesheet reader
+            # cannot know. Surfaces that need a modal open are probed with the markup the modal itself renders.
+            rings = page.evaluate(
+                """() => {
+                  const targets = [
+                    ['.chk-add-form', 'input'], ['.cmdk-input-row', 'input'], ['.vars-search-box', 'input'],
+                    ['.rfd-search', 'input'], [null, '.ws-rename-input']
+                  ];
+                  const out = [];
+                  for (const [wrapper, inner] of targets) {
+                    let el = wrapper ? document.querySelector(`${wrapper} ${inner}`) : document.querySelector(inner);
+                    let synthetic = false;
+                    if (!el) {
+                      synthetic = true;
+                      const host = wrapper ? document.createElement('div') : document.createElement('div');
+                      if (wrapper) { host.className = wrapper.slice(1); el = document.createElement(inner); }
+                      else { host.className = inner.slice(1); el = host; }
+                      if (wrapper) host.appendChild(el);
+                      document.body.appendChild(host);
+                      host.dataset.synthetic = '1';
+                    }
+                    el.focus();
+                    const cs = getComputedStyle(el);
+                    out.push({
+                      selector: `${wrapper || ''} ${inner}`.trim(), synthetic,
+                      outlineStyle: cs.outlineStyle, outlineWidth: cs.outlineWidth, outlineColor: cs.outlineColor,
+                      boxShadow: cs.boxShadow, borderColor: cs.borderTopColor, tagName: el.tagName
+                    });
+                    el.blur();
+                    if (synthetic) document.querySelector('[data-synthetic="1"]')?.remove();
+                  }
+                  return out;
+                }"""
+            )
+            for ring in rings:
+                visible = ring["outlineStyle"] != "none" and float(ring["outlineWidth"].replace("px", "") or 0) > 0
+                if not visible:
+                    visible = "inset 0 0 0" in ring["boxShadow"] or (ring["boxShadow"] not in ("none", ""))
+                assert visible, f"{ring['selector']} shows no focus indicator in Chromium: {ring}"
+            done(f"{len(rings)} borderless inputs show a computed focus ring in Chromium (A-22)")
+
+            # A-25: the dashboard list layout used to be the mouse-only twin of the keyboard-operable grid card.
+            # The dashboard opens in grid layout unless the preference was saved, so the list layout is seeded the
+            # way a user seeds it — by writing the store the component reads. The key name comes out of
+            # src/lib/storage.ts rather than being retyped here: a fixture that guesses a key writes somewhere the
+            # app never looks, and then the check passes while proving nothing.
+            prefs_key = re.search(
+                r"const DASHBOARD_VIEW_KEY = '([^']+)'",
+                (pathlib.Path(__file__).resolve().parents[1] / "src" / "lib" / "storage.ts").read_text(encoding="utf-8"),
+            ).group(1)
+            page.evaluate(
+                "key => localStorage.setItem(key, JSON.stringify({ layout: 'list', sort: 'recent', grouping: 'file' }))",
+                prefs_key,
+            )
+            page.goto(base_url, wait_until="networkidle")
+            list_rows = page.evaluate(
+                """() => Array.from(document.querySelectorAll('.ws-list-row')).map(r => ({
+                     role: r.getAttribute('role'), tab: r.getAttribute('tabindex'), label: r.getAttribute('aria-label') }))"""
+            )
+            assert list_rows, "the list layout rendered no rows in Chromium — the dashboard changed shape"
+            for row in list_rows:
+                assert row["role"] == "button" and row["tab"] == "0", f"list row is not keyboard reachable: {row}"
+            # Hand the preference back: every section below assumes the grid layout this file has always used.
+            page.evaluate("key => localStorage.removeItem(key)", prefs_key)
+            page.goto(base_url, wait_until="networkidle")
+            page.locator(".ws-card, .ws-list-row").first.click()
+            page.locator("[role='tree'][aria-label='Layer hierarchy']").wait_for(state="visible", timeout=10000)
+            done(f"{len(list_rows)} dashboard list rows are tabbable with a role and a label (A-25)")
+
             # Leave the page in the state section 6 expects. This section pressed 1/= and left the desktop
             # artboard at 100%, and the mobile checks below measure sideways scroll — a zoom the previous
             # section happened to leave behind is exactly the kind of coupling that turns a green suite into a

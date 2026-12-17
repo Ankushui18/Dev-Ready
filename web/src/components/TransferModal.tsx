@@ -799,17 +799,24 @@ export const TransferModal: React.FC<TransferModalProps> = ({
                 <Upload size={15} />
               </div>
               <div className="fig-drop-title">Drop .devready.json file</div>
-              <div className="fig-drop-sub">or click to browse from computer</div>
-              <input
-                ref={fileRef}
-                type="file"
-                accept=".json,.devready,application/json"
-                hidden
-                onChange={e => {
-                  const f = e.target.files?.[0];
-                  if (f) handleFile(f);
-                }}
-              />
+              <div className="fig-drop-sub">or choose a file from your computer</div>
+              {/* The dropzone stays a div: a button element may not contain block content, and the whole area
+                  must still answer to a click. What was missing was a focusable control — the hidden attribute
+                  removes the input from the tab order entirely, so a keyboard user could not reach the picker at
+                  all (audit A-24). Clipping the input to 1px keeps it focusable, and the label is its chrome. */}
+              <label className="fig-file-btn">
+                Choose file
+                <input
+                  ref={fileRef}
+                  type="file"
+                  className="fig-file-input"
+                  accept=".json,.devready,application/json"
+                  onChange={e => {
+                    const f = e.target.files?.[0];
+                    if (f) handleFile(f);
+                  }}
+                />
+              </label>
             </div>
           )}
 

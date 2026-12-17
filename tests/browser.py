@@ -36,12 +36,17 @@ def check(name, ok, detail=''):
     if not ok: failures.append(name)
 
 def contrast_violations(pg):
+    # Widened from a single rule (audit pass 2, E-12). The name said "contrast" while the file said
+    # `values: ['color-contrast']`: every ARIA rule axe ships was switched off, which is how a `role="tree"`
+    # container with no treeitems could live behind this check for its whole life. `aria-required-children`
+    # alone would have caught it on the day it shipped. Verified against devready-plugin/ui.html in jsdom with
+    # the same axe build: 0 violations, 18 passes under the full A/AA tag set.
     # The coloured "Aa" chips intentionally reproduce the design's own failing
     # contrast; generated previews are not the plugin chrome. Check everything else.
     return pg.evaluate("""async () => {
       const context = { exclude: [['.a-sw'], ['iframe']] };
-      const r = await axe.run(context, { runOnly: { type: 'rule', values: ['color-contrast'] } });
-      return r.violations.flatMap(v => v.nodes.map(n => ({ target: n.target, summary: n.failureSummary })));
+      const r = await axe.run(context, { runOnly: { type: 'tags', values: ['wcag2a', 'wcag2aa'] } });
+      return r.violations.flatMap(v => v.nodes.map(n => ({ rule: v.id, target: n.target, summary: n.failureSummary })));
     }""")
 
 def text_contrast(pg, selector, pseudo=None, background=None):

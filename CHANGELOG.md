@@ -5,6 +5,36 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 ## [Unreleased]
 
 ### Added
+- **The studio's own accessibility was fixed at the token level, and is now gated.** Pass 2 of the audit found the
+  interface that audits other people's designs failing WCAG 1.4.3 on 97 rules of its own stylesheet. The root cause
+  was one missing gate (E-12) expressing itself in eight places, so the work went in this order: build the check,
+  let it find the failures, then fix them. `tests/ui-safety.js` now compares **8 text tokens × 9 surfaces × 2
+  themes** (620 measured pairs) and adds four rules the audit's model could not represent: a *fill used as text*
+  structural rule, a hard-coded-accent-background rule, a syntax-colour sweep against `--bg-code`, and the one that
+  found the most — **a rule that paints its own background must make its text readable on that background**, which
+  surfaced white-on-accent labels at 2.99:1 and 32 same-hue washes eating their own badges. `--text-3` is now
+  α 0.55/0.56, six semantic text siblings exist (`--blue-text`, `--dev-green-text`, `--amber-text`,
+  `--comp-purple-text`, `--res-storybook`, `--res-linear`), `--on-accent` #06131d replaced white on 33 buttons, and
+  15 hard-coded accent fills were routed onto tokens so `[data-theme]` can finally reach them.
+- **Focus, and three keyboard gaps.** E-11: every rule that sets `outline: none` on a class the shipped markup
+  actually makes focusable must put a ≥3:1 ring back — the focusable set is derived from the JSX, not guessed,
+  because a first attempt that skipped `.pg-editor-textarea` (focusable only through a `{...spread}`) reported a
+  clean sheet while leaving a real 2.72:1 ring unfixed. A-22 gave the ⌘K palette, the checklist input, the variable
+  search, the token search and the rename field their first-ever focus indicator; A-23 made the layer tree a real
+  `role="tree"` (18 `treeitem` rows with `aria-level` derived from the same indent formula the CSS uses, Enter/Space
+  collapse, and an `aria-activedescendant` that can only name a rendered row); A-24 turned the hidden
+  `<input type="file">` into a focusable control with a visible label; A-25 gave the dashboard's list row the same
+  semantics the grid card already had. `web/tests/regression.mjs` asserts all of it on rendered HTML, and
+  `web/tests/browser_e2e.py` §5c adds the half a string match cannot prove — live `:focus` rings, live announced
+  rows, and axe over the built studio under the `wcag2a` + `wcag2aa` tag sets.
+- **Two bugs in my own gates, found by probing the gates.** Renaming `--bg-surface` shrank the contrast sweep from
+  9 surfaces to 8 and the check stayed green (coverage is now asserted, and the two theme blocks are diffed against
+  each other); and an `aria-selected` probe passed against a deliberately broken component because a literal
+  `aria-level={1}` made the inconsistency unreachable (replaced by the `aria-level`-vs-indent assertion). Seventeen
+  mutations (N1–N12, MA–MG) now turn a check red; the repository suite is at **198 checks**, `cd web && npm test` at
+  **32 suites**, and the doc-sync gate got wider: prose counts in the living docs are swept as well, since
+  `docs/PRODUCT.md` had quietly kept the previous total while the badges were correct.
+
 - **ESLint now covers `web/src`.** The audit was right (P-03) that the root `npm run lint` covered the plugin, the
   tests and the scripts and never once looked at the studio — 100+ files, the entire product, guarded only by `tsc`
   and a build. The new config is deliberately narrow (unreachable code, swallowed catches, dead expressions,

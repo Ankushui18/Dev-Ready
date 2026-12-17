@@ -105,6 +105,7 @@ try {
       path.join(WEB_DIR, 'src/lib/sharedProject.ts'),
       path.join(WEB_DIR, 'src/lib/handoff.ts'),
       path.join(WEB_DIR, 'src/components/ComponentPlaygroundModal.tsx'),
+      path.join(WEB_DIR, 'src/components/LeftSidebar.tsx'),
       path.join(WEB_DIR, 'src/components/TrustSecurityModal.tsx'),
       path.join(WEB_DIR, 'src/components/WorkspaceHome.tsx'),
       path.join(WEB_DIR, 'src/components/ArtboardVectorView.tsx'),
@@ -183,6 +184,7 @@ try {
   const { ShareModal } = await loadBuilt('components/ShareModal.js');
   const { TeamWorkspacePanel } = await loadBuilt('components/TeamWorkspacePanel.js');
   const { TransferModal } = await loadBuilt('components/TransferModal.js');
+  const { LeftSidebar } = await loadBuilt('components/LeftSidebar.js');
 
   const keysMod = await loadBuilt('lib/keys.js');
 
@@ -7389,6 +7391,105 @@ try {
       console.log(`      asset export: ${collectScreenAssets(deck).length} assets, tidy saved ${demoSavings} B on the demo fixture set`);
     }
   );
+
+  // -------------------- 7b. ARIA in rendered output (audit pass 2: A-23, A-24, A-25) --------------------
+  //
+  // These are rendered-DOM assertions, not source greps, because the defect was in the output. A-23 was a
+  // container announcing `role="tree"` while nothing it owned announced `treeitem` — a keyboard widget that a
+  // screen reader sees as an empty box. Grepping JSX for `role="treeitem"` would have caught that once, but the
+  // contract that actually matters is the one only the render can show: that `aria-level` agrees with the pixel
+  // indent that used to be the only place depth lived, that exactly one row is `aria-selected`, that a leaf
+  // carries no `aria-expanded`, and that `aria-activedescendant` never names a row the virtualized list dropped.
+  await runTest('the layer tree, the dashboard rows and the file picker are operable without a mouse', async () => {
+    const noop = () => {};
+    const attrs = tag => Object.fromEntries([...tag.matchAll(/([A-Za-z-]+)="([^"]*)"/g)].map(m => [m[1], m[2]]));
+    const kids = new Map();
+    (function walk(node, depth) {
+      kids.set(node.id, { hasChildren: Boolean(node.children && node.children.length), depth });
+      for (const c of node.children || []) walk(c, depth + 1);
+    })(screen.root, 0);
+
+    const sidebar = id => renderToStaticMarkup(
+      React.createElement(LeftSidebar, {
+        width: 260, screens: [screen], activeScreen: screen, selectedId: id, hoveredId: null, unit: 'px',
+        theme: 'dark', showReadyFeed: false, onToggleReadyFeed: noop, onGoHome: noop, onResizeWidth: noop,
+        onUnitChange: noop, onToggleTheme: noop, onCollapse: noop, onOpenCmdK: noop, onOpenShortcuts: noop,
+        onSelectLayer: noop, onHoverLayer: noop, onSelectScreen: noop, onStatusChange: noop,
+        onDeleteScreen: noop, onOpenImport: noop
+      })
+    );
+
+    const selectedId = [...kids.entries()].find(([, v]) => v.hasChildren && v.depth > 0)?.[0];
+    assert.ok(selectedId, 'the demo deck needs a nested container with children to test the tree against');
+    const html = sidebar(selectedId);
+    const rows = [...html.matchAll(/<div class="tree-row[^>]*>/g)].map(m => attrs(m[0]));
+    assert.ok(rows.length >= 3, `expected the demo tree to render several rows, got ${rows.length}`);
+    assert.ok(rows.every(r => r.role === 'treeitem'), 'every row inside role="tree" must own role="treeitem"');
+
+    for (const row of rows) {
+      const level = Number(row['aria-level']);
+      const pad = Number(/padding-left:\s*(\d+(?:\.\d+)?)px/.exec(row.style)?.[1]);
+      // The whole point of A-23: depth was carried *only* by padding. 8 + depth * 14 is the shipped indent, so
+      // aria-level must agree with it row by row or the announcement describes a different tree than the eye.
+      assert.equal(level, (pad - 8) / 14 + 1, `aria-level ${level} does not match the ${pad}px indent for "${row.id}"`);
+      const node = kids.get(row.id.replace(/^tree-item-/, ''));
+      if (node.hasChildren) {
+        assert.ok(row['aria-expanded'] === 'true' || row['aria-expanded'] === 'false', 'a container row must expose its expanded state');
+      } else {
+        assert.ok(row['aria-expanded'] === undefined, `leaf "${row.id}" carries aria-expanded, which tells a screen reader it opens`);
+      }
+    }
+    assert.equal(rows.filter(r => r['aria-selected'] === 'true').length, 1, 'exactly one row is selected');
+
+    const treeTag = attrs(/<div class="tree-scroll"[^>]*>/.exec(html)?.[0] || '');
+    assert.equal(treeTag.role, 'tree');
+    assert.ok(treeTag.tabindex === '0', 'the tree container must be reachable by Tab');
+    const active = treeTag['aria-activedescendant'];
+    assert.ok(active, 'the tree must point at the selected row');
+    assert.ok(rows.some(r => r.id === active), `aria-activedescendant names ${active}, which is not in the rendered rows`);
+    // Rows are virtualized. A selection outside the rendered slice must drop the attribute, not point at nothing.
+    const ghost = sidebar('node-that-does-not-exist');
+    assert.ok(!/aria-activedescendant=/.test(ghost), 'aria-activedescendant named a row that was never rendered');
+    // README:134 promises Enter or Space activates a layer row. The behaviour needs a live keydown (the browser
+    // suite covers it against Chromium); this keeps the handler from losing the branch silently.
+    const src = fs.readFileSync(path.join(WEB_DIR, 'src/components/LeftSidebar.tsx'), 'utf8');
+    assert.ok(/if \(e\.key === 'Enter' \|\| e\.key === ' '\)/.test(src), 'handleTreeKeyDown no longer activates a row on Enter/Space, and README:134 still promises it');
+
+    const listHtml = (() => {
+      const keySrc = fs.readFileSync(path.join(WEB_DIR, 'src/lib/storage.ts'), 'utf8');
+      const key = /const DASHBOARD_VIEW_KEY = '([^']+)'/.exec(keySrc)?.[1];
+      assert.ok(key, 'the dashboard prefs key literal moved; this fixture reads it from the source on purpose');
+      const saved = globalThis.localStorage;
+      const store = new Map([[key, JSON.stringify({ layout: 'list', sort: 'recent', grouping: 'file' })]]);
+      globalThis.localStorage = { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
+      try {
+        return renderToStaticMarkup(React.createElement(WorkspaceHome, {
+          screens: [screen], recentsMap: {}, pinnedIds: [], lastActiveScreen: screen, hasVisitedEditor: true,
+          theme: 'dark', onOpenScreen: noop, onShareScreen: noop, onTogglePin: noop, onDuplicateScreen: noop,
+          onRenameScreen: noop, onStatusChange: noop, onDeleteScreen: noop, onOpenImport: noop,
+          onQuickImportUrl: noop, onNotify: noop, onToggleTheme: noop, onOpenCmdK: noop, onOpenShortcuts: noop
+        }));
+      } finally {
+        if (saved === undefined) delete globalThis.localStorage;
+        else globalThis.localStorage = saved;
+      }
+    })();
+    const listRows = [...listHtml.matchAll(/<div class="ws-list-row"[^>]*>/g)].map(m => attrs(m[0]));
+    assert.ok(listRows.length > 0, 'the list layout rendered no rows — the fixture or the component changed');
+    for (const row of listRows) {
+      assert.equal(row.role, 'button', 'a dashboard list row is an action, so it needs a role');
+      assert.equal(row.tabindex, '0', 'A-25: the list row was mouse-only while its grid twin was already Tab-reachable');
+      assert.ok(row['aria-label'], 'a row with no text of its own would announce as nothing');
+    }
+
+    const fileHtml = renderToStaticMarkup(
+      React.createElement(TransferModal, { initialTab: 'file', onClose: noop, onImport: noop })
+    );
+    const fileInput = /<input[^>]*type="file"[^>]*>/g.exec(fileHtml);
+    assert.ok(fileInput, 'the file tab renders no file input at all');
+    assert.ok(!/\bhidden\b/.test(fileInput[0]), 'A-24: a hidden file input is not in the tab order, so the picker cannot be reached without a mouse');
+    assert.ok(/<label class="fig-file-btn"/.test(fileHtml), 'the file input needs a label that is visibly a button');
+  });
 
   // Computed AFTER every suite has run: hoisting this above a runTest call hides that suite's failures
   // from the summary and from the exit code, which is how a green CI once shipped a red assertion.

@@ -514,7 +514,20 @@ export const WorkspaceHome: React.FC<WorkspaceHomeProps> = ({
         const miniScale = Math.min(44 / Math.max(sc.width, 1), 28 / Math.max(sc.height, 1));
 
         return (
-          <div key={sc.id} className="ws-list-row" onClick={() => onOpenScreen(sc.id)}>
+          <div
+            key={sc.id}
+            className="ws-list-row"
+            role="button"
+            tabIndex={0}
+            aria-label={`Open ${sc.name}`}
+            onClick={() => onOpenScreen(sc.id)}
+            onKeyDown={e => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onOpenScreen(sc.id);
+              }
+            }}
+          >
             <div className="ws-list-main">
               <div className="ws-list-thumb">
                 {sc.screenshotDataUrl ? (
