@@ -83,6 +83,7 @@ try {
       path.join(WEB_DIR, 'src/lib/figmaAuth.ts'),
       path.join(WEB_DIR, 'src/lib/mcpClient.ts'),
       path.join(WEB_DIR, 'src/lib/imageFill.ts'),
+      path.join(WEB_DIR, 'src/lib/keys.ts'),
       path.join(WEB_DIR, 'src/lib/projects.ts'),
       path.join(WEB_DIR, 'src/lib/figmaApi.ts'),
       path.join(WEB_DIR, 'src/lib/strokes.ts'),
@@ -182,6 +183,8 @@ try {
   const { ShareModal } = await loadBuilt('components/ShareModal.js');
   const { TeamWorkspacePanel } = await loadBuilt('components/TeamWorkspacePanel.js');
   const { TransferModal } = await loadBuilt('components/TransferModal.js');
+
+  const keysMod = await loadBuilt('lib/keys.js');
 
   const screen = demoMod.DEMO_SCREENS[0];
 
@@ -636,6 +639,166 @@ try {
 
     delete process.env.FIGMA_CLIENT_ID;
     delete process.env.FIGMA_CLIENT_SECRET;
+  });
+
+
+  // -------------------- 6b. Keyboard focus scoping (A-01, A-02) --------------------
+  await runTest('Keys: canvas shortcuts yield to selects, contenteditable and any real focus target', async () => {
+    const { JSDOM } = await import(pathToFileURL(path.join(WEB_DIR, 'node_modules/jsdom/lib/api.js')).href);
+    const dom = new JSDOM('<!doctype html><html><body><div id="app"></div></body></html>');
+    const d = dom.window.document;
+    const el = (html) => {
+      const holder = d.createElement('div');
+      holder.innerHTML = html;
+      return holder.firstElementChild;
+    };
+
+    // --- 1. the elements the old `instanceof` list forgot. These are built from a *different realm* than the
+    //         node global, which is exactly the condition `instanceof HTMLInputElement` degrades under — the
+    //         studio's own handlers run against the real window, but a check that can only answer "no" when the
+    //         element comes from elsewhere is a check no test can exercise.
+    const select = el('<select><option>a</option></select>');
+    assert.equal(keysMod.isTextEntryTarget(select), true, 'a <select> is a typing domain: letters jump between options');
+    assert.equal(keysMod.isControlTarget(select), true, 'and it is a control, so no shortcut may fire while it has focus');
+    const editable = el('<div contenteditable="true"></div>');
+    assert.equal(keysMod.isTextEntryTarget(editable), true, 'contenteditable is typing');
+    assert.equal(keysMod.isTextEntryTarget(el('<div contenteditable="false"></div>')), false, 'contenteditable="false" is not');
+    assert.equal(keysMod.isTextEntryTarget(el('<input>')), true);
+    assert.equal(keysMod.isTextEntryTarget(el('<textarea></textarea>')), true);
+
+    // --- 2. controls that are not form elements
+    for (const html of ['<button>ok</button>', '<a href="#x">link</a>', '<div role="combobox"></div>', '<div role="option"></div>', '<span role="switch"></span>']) {
+      assert.equal(keysMod.isControlTarget(el(html)), true, `${html} owns its keys`);
+    }
+    assert.equal(keysMod.isControlTarget(el('<a>no href</a>')), false, 'an anchor without href is not a control');
+    assert.equal(keysMod.isControlTarget(el('<div>plain</div>')), false, 'a plain div is not a control');
+    // A control nested in a container: the guard must look at ancestors, not just the event target, because
+    // keydown fires on the focused element but children of a widget are what the pointer is over.
+    const nested = el('<div class="outer"><div class="inner">x</div></div>');
+    assert.equal(keysMod.isControlTarget(nested.firstElementChild), false);
+    const inButton = el('<button><span class="lbl">go</span></button>');
+    assert.equal(keysMod.isTextEntryTarget(inButton.querySelector('.lbl')), false, 'a label inside a button is not typing');
+    assert.equal(keysMod.isControlTarget(inButton.querySelector('.lbl')), true, 'but it is inside a control');
+
+    // --- 3. the canvas is the only place that may take Tab / Enter
+    const canvas = el('<div data-canvas-focus-root tabindex="0"><svg></svg></div>');
+    assert.equal(keysMod.isCanvasFocused(canvas), true, 'the focus root itself');
+    assert.equal(keysMod.isCanvasFocused(canvas.querySelector('svg')), true, 'and anything inside it');
+    assert.equal(keysMod.isCanvasFocused(d.body), false, 'the document body is not the canvas — Tab must move focus there');
+    assert.equal(keysMod.isCanvasFocused(el('<div class="panel"></div>')), false);
+    assert.equal(keysMod.isCanvasFocused(null), false, 'a null target must not throw');
+    assert.equal(keysMod.isControlTarget(null), false);
+    assert.equal(keysMod.isTextEntryTarget({ notAnElement: true }), false, 'a non-element target must not throw either');
+
+    // --- 4. the off switch persists, defaults to on, and survives a storage that refuses to answer
+    const prevLS = globalThis.localStorage;
+    try {
+      const mem = new Map();
+      globalThis.localStorage = {
+        getItem: k => (mem.has(k) ? mem.get(k) : null),
+        setItem: (k, v) => mem.set(k, String(v)),
+        removeItem: k => mem.delete(k)
+      };
+      assert.equal(keysMod.readKeyboardNav(), true, 'canvas navigation is on by default — it is the documented behaviour');
+      keysMod.writeKeyboardNav(false);
+      assert.equal(keysMod.readKeyboardNav(), false, 'off must survive a reload');
+      keysMod.writeKeyboardNav(true);
+      assert.equal(keysMod.readKeyboardNav(), true);
+      globalThis.localStorage = {
+        getItem: () => { throw new Error('SecurityError'); },
+        setItem: () => { throw new Error('QuotaExceeded'); },
+        removeItem: () => {}
+      };
+      assert.equal(keysMod.readKeyboardNav(), true, 'a storage that throws must not disable the studio');
+      keysMod.writeKeyboardNav(false); // must not throw
+    } finally {
+      if (prevLS === undefined) delete globalThis.localStorage;
+      else globalThis.localStorage = prevLS;
+    }
+
+    // --- 5. the handlers actually consult the helpers, and the A-02 dependency is present
+    const app = fs.readFileSync(path.join(WEB_DIR, 'src', 'App.tsx'), 'utf8');
+    const rawHandler = app.slice(app.indexOf('const onKeyDown = (e: KeyboardEvent)'), app.indexOf("window.addEventListener('keydown', onKeyDown)"));
+    // Comments stripped, for the reason the CSS scanner needed the same treatment: the explanation of why the
+    // two-tag test was wrong *quotes* it, and a source check that reads prose fails on documentation instead of on
+    // code. The assertion is about statements.
+    const handler = rawHandler.split('\n').filter(l => !l.trim().startsWith('//')).join('\n');
+    assert.ok(handler.includes('isTextEntryTarget(e.target)'), 'the keydown path must use the role-aware guard');
+    assert.ok(!/instanceof HTMLInputElement/.test(handler), 'and not the two-tag test that missed <select>');
+    assert.ok(handler.includes('isCanvasFocused(e.target)'), 'Tab/Enter must be scoped to the canvas');
+    assert.ok(handler.includes('if (!keyboardNav) return;'), 'the off switch must be honoured');
+    const deps = app.slice(app.indexOf("window.addEventListener('keydown', onKeyDown)"));
+    const depBlock = deps.slice(0, deps.indexOf(']);'));
+    assert.ok(/showTeamWorkspace,/.test(depBlock), 'A-02: showTeamWorkspace must be a dependency of the keydown effect');
+    assert.ok(/keyboardNav,/.test(depBlock), 'the toggle must rebind the handler when it changes');
+    assert.ok(/data-canvas-focus-root/.test(fs.readFileSync(path.join(WEB_DIR, 'src', 'components', 'InspectCanvas.tsx'), 'utf8')), 'the canvas must expose the focus root');
+  });
+
+  // -------------------- 6c. Contrast honesty (G-06, G-07) --------------------
+  await runTest('A11y: unmeasurable contrast is reported as unmeasurable, never as AAA Pass', async () => {
+    const text = (over) => ({
+      id: 't1', name: 'Label', type: 'TEXT', x: 0, y: 0, width: 120, height: 20,
+      typography: { fontSize: 16, fontWeight: 400, lineHeight: 20, fontFamily: 'Inter' },
+      fills: [{ type: 'SOLID', color: '#111111' }],
+      ...over
+    });
+    const auditOf = (layer) => a11yMod.runA11yAudit(
+      { id: 'r', name: 'R', type: 'FRAME', x: 0, y: 0, width: 390, height: 800, children: [layer] }, '#FFFFFF'
+    ).filter(f => f.category === 'contrast');
+
+    // --- 1. ratios: the arithmetic that NaN used to fake
+    assert.ok(Number.isFinite(a11yMod.contrastRatio('#000000', '#FFFFFF')), 'black on white still measures');
+    assert.equal(a11yMod.contrastRatio('#000000', '#FFFFFF'), 21);
+    assert.equal(a11yMod.contrastRatio('not-a-colour', '#FFFFFF'), null, 'an unreadable colour is null, not a verdict');
+    assert.equal(a11yMod.contrastRatio(null, '#FFFFFF'), null);
+    assert.equal(a11yMod.contrastRatio('#FFFFFF', null), null);
+    const rgba = a11yMod.contrastRatio('rgba(0, 0, 0, 0.5)', '#FFFFFF');
+    assert.ok(Number.isFinite(rgba), `rgba() must measure as a real number (got ${rgba})`);
+    // #000 at 50% over #fff is #808080, which measures 3.95:1 — the point is not the exact figure but that it is a
+    // real number in the range the maths predicts, rather than the 21:1 of opaque black or the NaN of the old parser.
+    assert.ok(rgba > 3.5 && rgba < 4.5, `50% black on white should land near 4:1, got ${rgba}`);
+    assert.notEqual(rgba, a11yMod.contrastRatio('#000000', '#FFFFFF'), 'alpha must actually change the measurement');
+    // Alpha is composited, not ignored: 15% white on white is invisible, and must not read as 21:1.
+    const ghost = a11yMod.contrastRatio('rgba(255, 255, 255, 0.15)', '#FFFFFF');
+    assert.ok(ghost < 1.4, `white at 15% on white is nearly invisible, measured ${ghost}:1`);
+    assert.ok(a11yMod.contrastRatio('red', '#FFFFFF') !== null, 'named colours parse');
+    assert.ok(a11yMod.contrastRatio('#ffffffff', '#FFFFFF') !== null, '8-digit hex parses');
+
+    // --- 2. the shipped failure: a TEXT layer in rgba() used to be graded AAA
+    const rgbaFinding = auditOf(text({ fills: [{ type: 'SOLID', color: 'rgba(17, 17, 17, 1)' }] }));
+    assert.equal(rgbaFinding.length, 1, 'one contrast finding');
+    assert.ok(!/NaN/.test(rgbaFinding[0].title), `no NaN may appear in a verdict (got "${rgbaFinding[0].title}")`);
+    assert.ok(rgbaFinding[0].severity === 'pass' && /AA/.test(rgbaFinding[0].title), '#111 in rgba() form is genuinely high contrast');
+    const unreadable = auditOf(text({ fills: [{ type: 'SOLID', color: 'brand-blue-400' }] }));
+    assert.equal(unreadable.length, 1, 'an unparseable colour still produces exactly one finding');
+    assert.equal(unreadable[0].severity, 'warning', 'and it is a warning, not a pass');
+    assert.match(unreadable[0].title, /not measurable/i); // (assert.match takes value-then-pattern, not the reverse)
+    assert.ok(!/AAA|Pass/.test(unreadable[0].title), 'the word "Pass" must not appear for an unmeasured colour');
+    // Semi-transparent fills were blended through the same broken parser, producing `#NaNNaNNaN`.
+    const blended = auditOf(text({ opacity: 0.4, fills: [{ type: 'SOLID', color: 'rgba(0,0,0,0.9)' }] }));
+    assert.ok(blended.length === 1 && !/NaN/.test(blended[0].title), `opacity blending cannot produce NaN (${blended[0]?.title})`);
+
+    // --- 3. "large text" means WCAG's sizes, not 18px (G-07)
+    // 3.5:1 fails AA for normal text and passes the large-text bar; the boundary is where the two differ.
+    const mid = auditOf(text({ typography: { fontSize: 20, fontWeight: 400, lineHeight: 24, fontFamily: 'Inter' }, fills: [{ type: 'SOLID', color: '#808080' }] }));
+    assert.equal(mid[0].severity, 'error', '20px regular at 3.95:1 fails the normal-text bar the old rule treated as large');
+    const big = auditOf(text({ typography: { fontSize: 24, fontWeight: 400, lineHeight: 30, fontFamily: 'Inter' }, fills: [{ type: 'SOLID', color: '#959595' }] }));
+    assert.ok(big[0].severity !== 'error', `24px text at ~3:1 meets the large-text AA bar (${big[0].title})`);
+    const bold = auditOf(text({ typography: { fontSize: 19, fontWeight: 700, lineHeight: 24, fontFamily: 'Inter' }, fills: [{ type: 'SOLID', color: '#959595' }] }));
+    assert.ok(bold[0].severity !== 'error', '18.66px bold is large text by definition (14pt)');
+    assert.ok(auditOf(text({ typography: { fontSize: 18, fontWeight: 700, lineHeight: 24, fontFamily: 'Inter' }, fills: [{ type: 'SOLID', color: '#959595' }] }))[0].severity === 'error', '18px bold is not — the old rule said it was');
+
+    // --- 4. touch targets: AA at 24, the 44 figure labelled for what it is
+    const touch = (w, h) => a11yMod.runA11yAudit(
+      { id: 'r', name: 'R', type: 'FRAME', x: 0, y: 0, width: 390, height: 800, children: [
+        { id: 'b', name: 'Icon', type: 'FRAME', componentName: 'Button/Icon', x: 0, y: 0, width: w, height: h, children: [] }
+      ] }, '#FFFFFF'
+    ).filter(f => f.category === 'touch-target');
+    assert.equal(touch(20, 20)[0].severity, 'error', 'below 24×24 fails WCAG 2.2 AA (2.5.8)');
+    assert.match(touch(20, 20)[0].detail, /2\.5\.8/, 'and says which criterion');
+    assert.equal(touch(30, 30)[0].severity, 'warning', '30px meets AA; the 44px recommendation is AAA/HIG');
+    assert.match(touch(30, 30)[0].detail, /Meets WCAG 2\.2 AA/, 'the report must not call an AA pass a WCAG miss');
+    assert.equal(touch(48, 48).length, 0, '48×48 clears every bar');
   });
 
   // -------------------- 1b. MCP output as an attack surface (S-12) --------------------

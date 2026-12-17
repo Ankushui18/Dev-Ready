@@ -42,6 +42,11 @@ export const STORAGE_INVENTORY: StorageEntry[] = [
   { key: 'devready-studio-dashboard-view-v1', scopes: ['prefs'], label: 'dashboard view' },
   { key: 'devready-studio-codegen-sizing-v1', scopes: ['prefs'], label: 'code export sizing' },
   { key: 'devready-studio-inspected-layer-v1', scopes: ['prefs'], label: 'last inspected layer' },
+  {
+    key: 'devready-studio-keyboard-nav-v1',
+    scopes: ['prefs'],
+    label: 'whether the canvas may take Tab, Enter and the single-key shortcuts'
+  },
   { key: 'devready-studio-boot-hint-v1', scopes: ['prefs'], label: 'reload hint' },
   { key: 'devready-shared-project-settings-v1', scopes: ['prefs'], label: 'team workspace settings' },
   { key: 'devready-shared-project-viewer-v1', scopes: ['prefs'], label: 'team workspace viewer id' },

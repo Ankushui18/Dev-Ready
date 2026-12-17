@@ -55,6 +55,7 @@ import {
   releaseFigmaQuotaHold
 } from './lib/figmaApi';
 import { consumeFigmaOAuthCallbackFromUrl, ensureFigmaSession } from './lib/figmaAuth';
+import { isCanvasFocused, isControlTarget, isTextEntryTarget, readKeyboardNav, writeKeyboardNav } from './lib/keys';
 import {
   addTeamComment,
   deleteTeamComment,
@@ -217,6 +218,16 @@ export const App: React.FC = () => {
   const [showReadyFeed, setShowReadyFeed] = useState(false);
   const [showCmdK, setShowCmdK] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
+  /**
+   * A-01's off switch. Canvas keys are the studio's Figma muscle memory and most people want them, but a shortcut
+   * set that cannot be declined is what turns "press Tab" into "cannot leave the canvas" for anyone whose
+   * navigation depends on Tab doing what the browser says. Persisted, and honoured by the handler below.
+   */
+  const [keyboardNav, setKeyboardNav] = useState(() => readKeyboardNav());
+  const toggleKeyboardNav = useCallback((next: boolean) => {
+    setKeyboardNav(next);
+    writeKeyboardNav(next);
+  }, []);
   const [showSamplePill, setShowSamplePill] = useState(true);
   // Whether a handoff is still waiting for its transfer. Derived instead of pushed, because the boot
   // effect is async: it used to run `setFigmaBanner(true)` *after* a quick ⌘V had already imported the
@@ -474,7 +485,10 @@ export const App: React.FC = () => {
   // Full Figma Keyboard Muscle Memory
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      // Realm-safe and role-aware: the old `instanceof HTMLInputElement || HTMLTextAreaElement` test named two
+      // elements, so a focused <select> fell through and every letter typed to jump between options also zoomed
+      // the canvas or toggled rulers (`0`, `1`, `+`, `-`, `A`, `Shift+R`).
+      if (isTextEntryTarget(e.target)) return;
       if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) {
         e.preventDefault();
         setShowCmdK(v => !v);
@@ -522,24 +536,32 @@ export const App: React.FC = () => {
         return;
       }
 
-      const isInteractiveFocus =
-        e.target instanceof HTMLButtonElement ||
-        e.target instanceof HTMLAnchorElement ||
-        (e.target instanceof HTMLElement && e.target.isContentEditable);
+      // Canvas navigation, declined or out of scope: pass the key back to the browser.
+      if (!keyboardNav) return;
+
+      const isInteractiveFocus = isControlTarget(e.target);
+
+      // Tab and Enter are the two keys a keyboard-only visitor needs in order to move around the *page*, so they
+      // are now bound to the canvas rather than to "anywhere that isn't a button". Before, focus on the document —
+      // where everyone starts — meant Tab was swallowed and the selection moved instead of the focus: the studio
+      // was unreachable by keyboard past the canvas. `data-canvas-focus-root` is the canvas viewport, which takes
+      // focus on click because it is tabbable, so pointer users keep the muscle memory and keyboard users keep
+      // their Tab.
+      const inCanvas = isCanvasFocused(e.target);
 
       if (e.key === 'Enter' && e.shiftKey) {
-        if (isInteractiveFocus) return;
+        if (isInteractiveFocus || !inCanvas) return;
         // Step UP to parent layer just like Figma!
         e.preventDefault();
         const parent = parentMap.get(selectedLayer.id);
         if (parent) setSelectedLayerId(parent.id);
       } else if (e.key === 'Enter' && selectedLayer.children?.length) {
-        if (isInteractiveFocus) return;
+        if (isInteractiveFocus || !inCanvas) return;
         // Step DOWN into first child layer just like Figma!
         e.preventDefault();
         setSelectedLayerId(selectedLayer.children[0].id);
       } else if (e.key === 'Tab') {
-        if (isInteractiveFocus) return;
+        if (isInteractiveFocus || !inCanvas) return;
         // Cycle sibling layers just like Figma!
         const parent = parentMap.get(selectedLayer.id);
         if (parent?.children && parent.children.length > 1) {
@@ -578,6 +600,11 @@ export const App: React.FC = () => {
     showShortcuts,
     showImport,
     showShare,
+    // A-02. The guard below returns early while the team workspace is open, so the value has to be a dependency:
+    // without it the bound closure still holds the previous render's `false`, and keys keep driving the canvas
+    // behind a panel that covers it. A stale closure is exactly why the guard looked correct when read.
+    showTeamWorkspace,
+    keyboardNav,
     showCompareChanges,
     showVarsTable,
     showReadyFeed,
@@ -1070,7 +1097,9 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const onPaste = async (e: ClipboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      // Same helper as the keydown path, for the same reason: pasting into a contenteditable (the annotation
+      // draft) used to fall through the two-tag test and import a design the user was pasting into a field.
+      if (isTextEntryTarget(e.target)) return;
       const text = e.clipboardData?.getData('text/plain');
       if (!isPasteable(text)) return;
       // A Figma design link is a request to import, not a bundle. Before this it fell through the
@@ -2056,7 +2085,13 @@ export const App: React.FC = () => {
             onNotify={notify}
           />
         )}
-        {showShortcuts && <ShortcutsModal onClose={() => setShowShortcuts(false)} />}
+        {showShortcuts && (
+          <ShortcutsModal
+            onClose={() => setShowShortcuts(false)}
+            keyboardNav={keyboardNav}
+            onToggleKeyboardNav={toggleKeyboardNav}
+          />
+        )}
       </Suspense>
 
       {!pwa.isOnline && !offlineBannerDismissed && (

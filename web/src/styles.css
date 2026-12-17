@@ -1709,6 +1709,69 @@ button {
   grid-template-columns: repeat(2, 1fr);
   gap: 18px 20px;
 }
+/* Shortcuts modal: the canvas-keyword off switch (A-01). */
+.shortcut-switch {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.shortcut-switch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  /* 24px is the WCAG 2.2 AA target floor; the switch is one of the few controls in here a keyboard user
+     may need to reach *because* their keys are being intercepted, so it cannot be a small one. */
+  min-height: 28px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-hover);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  align-self: flex-start;
+}
+
+.shortcut-switch-btn.is-on {
+  color: var(--text-1);
+  border-color: var(--blue);
+}
+
+.shortcut-switch-track {
+  width: 26px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  display: inline-flex;
+  align-items: center;
+  padding: 1px;
+}
+
+.shortcut-switch-thumb {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--text-3);
+  transition: transform 0.12s ease, background 0.12s ease;
+}
+
+.shortcut-switch-btn.is-on .shortcut-switch-thumb {
+  transform: translateX(12px);
+  background: var(--blue);
+}
+
+.shortcut-switch-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--text-2);
+}
+
 .shortcut-col {
   display: flex;
   flex-direction: column;

@@ -114,6 +114,41 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 
 ### Fixed
 
+- **Keyboard users could not leave the canvas, and a `<select>` was not a field (A-01, A-02).** Two global
+  keydown guards in `web/src/App.tsx` asked *what type of object* the event target was —
+  `instanceof HTMLInputElement || HTMLTextAreaElement` — rather than *what the element does*. A `<select>` is
+  neither, so typing the first letter of an option also zoomed the canvas (`0`, `1`, `+`, `-`), toggled rulers
+  (`Shift+R`) or annotations (`A`). Worse, Tab cycles sibling layers whenever focus was not a button, an anchor
+  or a contenteditable — and focus on the document, where every keyboard-only visitor starts, satisfies that
+  condition, so Tab called `preventDefault()`, moved the *selection*, and the studio's controls were unreachable
+  without a mouse. The fix is a new `web/src/lib/keys.ts`: `isTextEntryTarget`, `isControlTarget` and
+  `isCanvasFocused` walk the DOM with `closest()` over tags, roles and attributes, so they hold across realms
+  (`instanceof` is false for an element from another window, which is also why no test could exercise the
+  failure), layer navigation is bound to the canvas viewport via `data-canvas-focus-root` (now `tabIndex={0}`,
+  so a click focuses it and pointer users keep the muscle memory), and the shortcuts modal carries the
+  documented off switch — `role="switch"`, persisted as `devready-studio-keyboard-nav-v1` and added to the local
+  data inventory — because a shortcut set that cannot be declined is what makes a trap a trap. A-02 was the
+  companion: `showTeamWorkspace` was in the handler's early-return list but missing from the effect's
+  dependency array, so the bound closure kept the previous render's `false` and keys drove the canvas behind an
+  open team panel. The paste handler used the same two-tag test and now shares the helper — pasting into a
+  contenteditable used to import a design.
+- **The accessibility panel graded colours it could not read as `WCAG AAA Pass (NaN:1)` (G-06, G-07).**
+  `parseHex` in `web/src/lib/a11y.ts` stripped a `#` and then trusted `length >= 6` to mean hex, so
+  `rgba(0, 0, 0, 0.5)` was sliced into `parseInt('rg', 16)` — NaN. NaN is a number, so `contrastRatio`'s own
+  `if (!fg || !bg) return null` never fired, and the audit's `if (ratio !== null)` branch fell through
+  `ratio < 4.5` (false) and `ratio < 7` (false) into its **else**: the highest grade the panel prints, awarded
+  to every text layer whose colour DevReady could not parse. Same path for `hsl(...)`, for any colour string of
+  six characters or more, and for semi-transparent fills, which were blended through the same parser into
+  `#NaNNaNNaN`. The README's accessibility row claims "unmeasurable contrast … is flagged" — the code had been
+  doing the opposite. Now parsing defers to `color.ts` (`parseCssColor`: hex 3/4/6/8, named, rgb/rgba/hsl/hsla),
+  `contrastRatio` returns null for anything non-finite, alpha is **composited over the background** rather than
+  dropped (15% white on white is invisible, and was previously measured at 21:1), and an unreadable colour
+  produces a `Contrast not measurable` warning instead of a verdict. G-07 in the same function: "large text" was
+  `>= 18px`, reading WCAG's 18pt/14pt as pixels, so 18–23.99px body copy was graded against the looser 3:1 bar —
+  now 24px, or 18.66px bold. The touch-target rule cited WCAG 2.2 for a 44px threshold; 44 is WCAG AAA (2.5.5)
+  and the Apple HIG figure, AA (2.5.8) is 24 — so a 30px button was reported as a WCAG miss and a 20px one got
+  the same soft warning. Two bands now, each naming the criterion it applies, with sub-24 raised to an error.
+
 - **OAuth tokens no longer ignore the session-only setting, and an expired session can renew itself (S-10).** The
   audit's row was correct on both counts and reading the call graph found a third, which was the actual reason the
   first two survived: in `web/src/lib/figmaAuth.ts`, `saveFigmaOAuthSession` wrote the record to `localStorage`

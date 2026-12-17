@@ -831,6 +831,15 @@ export const InspectCanvas: React.FC<InspectCanvasProps> = ({
   return (
     <div
       ref={viewportRef}
+      /*
+       * The focus root for canvas key handling (A-01). `App.tsx` binds Tab / Enter / zoom to keys only while
+       * focus is inside this element, so a keyboard user pressing Tab on page load moves focus through the real
+       * interface instead of cycling layers they cannot see. `tabIndex` is what lets a click put focus here, so
+       * pointer users get the documented Figma behaviour without asking for it.
+       */
+      data-canvas-focus-root=""
+      tabIndex={0}
+      aria-label="Design canvas — click to focus, then Tab cycles sibling layers and Enter steps into a child"
       className={`canvas-viewport ${viewportBackdropClass} ${panModeActive ? 'is-panning' : ''} ${tool === 'measure' ? 'is-measure-tool' : ''} ${tool === 'annotate' ? 'is-annotate-tool' : ''}`}
       onMouseDown={handleMouseDown}
       onMouseMove={handleMouseMove}
