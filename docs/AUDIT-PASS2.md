@@ -5,7 +5,7 @@ and the rule it imposed on this repo was: **a finding without a line number is a
 run the same way, against `main` at `071ace7` (production `dpl_8ec7ALjkJnjdWPbUP8WRkpyBA2qU`, same commit) with
 PR #86 pending at `fa4ef0e`. Nothing below is inferred from a filename or remembered from a previous round:
 every row names the file, the line, and the measurement that made it a finding. Where a suspicion died under
-measurement, it is in §4 rather than deleted — a list of cleared items is what tells you the sweep was real.
+measurement, it is in §3 rather than deleted — a list of cleared items is what tells you the sweep was real.
 
 Method, in the order it was run:
 
@@ -28,7 +28,7 @@ Baseline at the time of writing, all green: root `npm test` **197/197**, `npm ru
 
 **The headline, stated once:** this product audits other people's designs for contrast, and its own interface
 fails WCAG 1.4.3 on 97 rules — while `axe-core` sits in `package.json`, is installed by CI, and is configured to
-run exactly one rule against the *plugin* panel. That is not 21 independent oversights; it is one missing gate
+run exactly one rule against the *plugin* panel. That is not 22 independent oversights; it is one missing gate
 (E-12) expressing itself in six places (A-20 … A-25).
 
 ---
@@ -38,6 +38,16 @@ run exactly one rule against the *plugin* panel. That is not 21 independent over
 Severity uses the same scale as pass 1: **P0** = a user-visible promise the code does not keep, or a control
 that a keyboard/screen-reader user cannot operate; **P1** = wrong output or wrong enforcement, contained;
 **P2** = accuracy and hygiene.
+
+| Family | Findings | Rows |
+|---|---|---|
+| **Accessibility** | 6 | A-20 … A-25 (P0/P0/P0/P0/P0/P1) |
+| **Server-side enforcement** | 2 | S-14, S-15 (P1/P1) |
+| **Trust and accuracy** | 2 | U-16, U-17 (P1/P2) |
+| **Generated artefact** | 5 | G-12 … G-16 (P1/P1/P2/P2/P2) |
+| **Production configuration** | 3 | P-09 … P-11 (P1/P2/P2) |
+| **Test gate** | 4 | E-11 … E-14 (P1/P0/P1/P1) |
+| **Total** | **22** | **6 P0 · 10 P1 · 6 P2** |
 
 | # | Sev | Finding | Evidence (verified) | Impact | Cost | Who |
 |---|---|---|---|---|---|---|
@@ -59,6 +69,10 @@ that a keyboard/screen-reader user cannot operate; **P1** = wrong output or wron
 | **P-09** | **P1** | **Production is running the weak branch of pass 1's S-08 fix.** The audit found that "SHA-256 of an IPv4 address is a lookup table"; the fix was an HMAC keyed on `DEVREADY_IP_SALT`. The salt is **not set on the production deployment**, so the code falls back to `sha256('devready-ip:' + ip)` — a constant prefix, public in the repo, i.e. exactly the lookup table S-08 was about. | Vercel `list_env_vars` for `prj_QJGorirZ6rVHe9dj4muUA4fw69SL` returns **three** keys: `CRON_SECRET`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_URL`. Branch: `web/api/_lib/runtime.js:118-123` (`const pepper = process.env.DEVREADY_IP_SALT; return pepper ? createHmac(…) : createHash('sha256').update(\`devready-ip:${raw}\`)`), whose own comment concedes the fallback keeps "PRIVACY.md's wording" honest — `PRIVACY.md:84` says "a digest of the IP address, not the address", which is true and which is not the same promise as unguessable. | The viewer key in the store, the rate-limit scope keys and the per-link audit entries all become reversible with an afternoon and a wordlist of the addresses that hit the service. | Set `DEVREADY_IP_SALT` (any 32+ random chars) on production. Then make it a *checked* precondition: `/api/health` should report the fallback rather than a feature flag. | `you` (1 env var) |
 | **P-10** | **P2** | **The Figma OAuth path is inert in production.** `FIGMA_CLIENT_ID`, `FIGMA_CLIENT_SECRET`, `FIGMA_REDIRECT_URI` are unset, so `oauthConfigured` is false and the documented S256/PKCE flow (pass 1, S-13) has never run against Figma. | Vercel env list (3 keys, above). Consumer: `web/api/health.js:58` (`oauthConfigured = Boolean(FIGMA_CLIENT_ID && FIGMA_CLIENT_SECRET)`), `web/api/figma-auth.js` (503s with `oauthConfigured: false`), asserted as such by `web/tests/browser_e2e.py:234-241`, which stubs exactly that response. | Users are on the personal-access-token paste path, which is the path the docs treat as the fallback. Not a bug — an unmade decision that the UI already renders as a choice. | Register the OAuth app and set the three vars, **or** remove the OAuth affordance from the UI until it can be configured. | `you` (decide) |
 | **P-11** | **P2** | **`?metrics=1` is protected only by an implicit platform check.** With no `HEALTH_SECRET`, `isAuthorizedForDetails()` returns `!process.env.VERCEL && NODE_ENV !== 'production'` — correct on Vercel today, and a silent disclosure on any other host. | `web/api/health.js:22-32`; `HEALTH_SECRET` absent from the production env list above. Contrast with `/api/keepalive`, which *refuses to run* in production without its secret (`web/api/keepalive.js:38-46`) — the stricter pattern already exists in the same codebase, applied to one route and not the other. | Self-hosting is documented (`docs/LAUNCH.md`, `web/README.md`), and on that path per-route counters, error counts and store internals go public. | Set `HEALTH_SECRET`, and copy the keepalive precedent: 503 for `?metrics=1` in production when no secret is configured. | `you` + 3 lines |
+| **E-11** | **P1** | **No test anywhere asserts that a focus indicator exists.** The suites check declared CSS custom properties, target sizes, z-index, motion and contrast — never visibility of focus. | `grep -ci focus web/tests/regression.mjs tests/ui-safety.js` → the only hits are focus-*trap*/focus-management assertions in mount tests; **0** rules assert `:focus`/`:focus-visible` produces an affordance, and **0** assert `outline` is not removed bare. `tests/ui-safety.js` has a CSS-token guard (undefined variables fail), which is why A-22 shipped while the same file was being read: the guard checks that `var(--blue)` is declared, not that a focused input shows it. | This is the reason A-22 is four inputs rather than zero — six sibling inputs got rings because someone looked at each one individually. | One gate: strip comments, then every rule declaring `outline: none`/`outline: 0` must be matched by a `:focus`/`:focus-within`/`:focus-visible` rule for that selector or its container. | `code` |
+| **E-12** | **P0** | **axe-core is a pinned dependency, installed by CI, and configured to run exactly one rule — against the wrong surface.** | `package.json:27` (`"axe-core": "^4.14.1"`); `tests/browser.py:3` ("Browser checks for the **plugin UI**"), `:43` → `axe.run(context, { runOnly: { type: 'rule', values: ['color-contrast'] } })`; CI runs it verbatim (`.github/workflows/ci.yml:159`), and `README.md:227` describes it as "Panel contrast regression checks". | Every rule except one is disabled — `aria-required-children` would have flagged A-23 (`role="tree"` with no `treeitem`) on the day it shipped — and the surface scanned is the plugin panel, not the hosted studio that A-20/A-21/A-22/A-24 live in. Six findings, one cause. | Replace `runOnly` with `tags: ['wcag2a','wcag2aa']` and add a second run against `web/dist` in the existing `browser_e2e.py` context. Expect red on the first run; that is the deliverable. | `code` |
+| **E-13** | **P1** | **No test covers view-limit enforcement — only the sentence that advertises it.** | `grep -n maxViews tests/api-security.js` → **1** hit, a fixture with `maxViews: null` at `:444`. `web/tests/regression.mjs` has none. The browser suite asserts the modal *text*: `browser_e2e.py` §4 `assert "24h" in share_text and "30d" in share_text and "View limit" in share_text`. | S-14 is a security control whose only coverage is marketing copy: a test could not fail if burn-after-N stopped working, and did not fail when it was never atomic. | A concurrency test: create a 1-view link, fire N parallel GETs, assert exactly one payload. Same file, ~15 lines, no new dependency. | `code` |
+| **E-14** | **P1** | **The sweep that produces the G-family is a paragraph, not a check.** `docs/PRODUCT.md` §1 instructs: *"Run it again after any change to `types.ts`"* — and the sentence has been carrying rows 31, 32 and now G-12 … G-15 by hand for three passes. | `docs/PRODUCT.md` §1 (prose) vs `grep -n "layoutSizing\|blendMode\|constraints" web/tests/regression.mjs tests/api-security.js tests/*.js` → **0** assertions relating declared fields to consumers. The parity doc names `layoutSizingHorizontal/Vertical` as a known gap (`docs/plugin-vs-web-codegen.md:11`) but nothing compares field coverage between the plugin's output and the web emitters. | The next field added to `types.ts` can be silently unreadable forever, which is the exact failure mode this repo has now paid for five times. | Turn the sweep into a test: parse `web/src/types.ts`, for each field assert (writers > 0 ⇒ readers > 0) or membership in an explicit exception list with a reason string. ~40 lines, and it re-audits itself on every CI run. | `code` |
 
 ---
 
@@ -151,7 +165,7 @@ Three structural observations, which matter more than any single row:
 | 8 | **U-16, S-15, G-16** | One honest label, two honest measurements, one honest bound. Each is a sentence or a constant, and each is a claim currently unbacked. |
 | 9 | **U-17, P-10, P-11, G-14, G-15, E-14** | Accuracy and hygiene: pick a side (implement it or stop promising it), schedule the noted tail, and make the sweep a check. |
 
-Two of these (**P-10**, and the *decision* half of **U-17**) are `you` rather than `code`: one needs a Figma
+Three of these (**P-09**, **P-10**, **P-11**, and the *decision* half of **U-17**) are `you` rather than `code`: one needs a Figma
 OAuth app registration, the other needs someone to decide whether the tree should activate on Enter or whether
-README should stop saying it does. The other 19 are code, with the diff sketched above and a measurement
+README should stop saying it does. The rest are code, with the diff sketched above and a measurement
 attached to each claim.
