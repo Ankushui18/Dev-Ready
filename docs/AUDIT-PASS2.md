@@ -224,14 +224,33 @@ hard-coded `background` on an accent (A-26); the rule-local contrast check (A-26
 scoped. **Seventeen** mutations were run against it (N1–N10 here, MA–MG for the ARIA work in `web/tests/regression.mjs`)
 and all seventeen turned a check red; restoring each file returned the suites to green.
 
-**5. Where E-12 actually landed.** The plan was "widen axe and point it at the studio". Measured first:
-`devready-plugin/ui.html` under the full `wcag2a` + `wcag2aa` tag set reports **0 violations / 0 incomplete / 18
-passes** in jsdom with the repo's own axe 4.14.1 — so widening `tests/browser.py`'s rule list adds no coverage
-(it does make the run honest about ARIA, which is why it was still done, and it is the file whose header said
-"accessibility" while running one rule). The coverage that was missing lives in **`web/tests/browser_e2e.py`
-§5c**, which is the only place with a real Chromium, a built `dist/` and a live `base_url`. It asserts the
-consequences of this cluster — a focused text field shows a ring, the tree announces 18 rows with depth-derived
-levels, the file input is focusable, axe over the studio returns nothing under the AA tags — and it skips with an
-explicit error when `axe-core` is not installed (CI's Browser job runs the root `npm ci`, so it is; a web-only
-job is not). The `.a-sw` chips and the generated preview `iframe` are excluded for the same reason the plugin run
-excludes them: they are the specimen, not the chrome.
+**5. Where E-12 actually landed — and the round it cost.** The plan was "widen axe and point it at the studio",
+and the local pre-check said the panel was already clean: `devready-plugin/ui.html` under `wcag2a` + `wcag2aa` in
+jsdom reported **0 violations / 0 incomplete / 24 passes**. That number was worthless, and CI disproved it in the
+next run — red on `tests/browser.py`, a job that had been green for months. jsdom performs no layout, so axe finds
+nothing *visible*: it listed `color-contrast` as a **pass**, which is only possible for a rule that never saw a
+pixel. Every layout-dependent rule the widening enables (`label-content-name-mismatch`, `nested-interactive`,
+`aria-hidden-focus`, `duplicate-id-active`) is silently skipped locally and fully evaluated in Chromium. "0
+violations" from an engine that cannot see the page is not a measurement; it is the absence of one, and I reasoned
+from it anyway.
+
+Two permanent consequences, both in `.github/workflows/ci.yml`:
+
+- **`tests/browser.py` is now tee'd and reported.** It was the only browser step whose output is unreadable from
+  this sandbox (log bucket unreachable, annotations 404), so the sole evidence for a red pipeline was the step's
+  *name* — from which I first inferred, wrongly, that the new §5c assertions had failed. They had not run: the
+  panel step failed first, and GitHub skips everything after a failed step, so the suite I had just written stayed
+  completely unknown. The reporter step now posts whichever logs exist, so one round in which both suites fail
+  reports both.
+- **The studio steps run under `if: ${{ !cancelled() && steps.playwright.outcome == 'success' }}`.** Both keep the
+  default `continue-on-error: false`, so any failure still reddens the job and nothing is asserted less strongly
+  than before — only the *reporting* order changed. The `steps.playwright.outcome` guard stops a missing browser
+  from producing an error that looks like a studio defect.
+
+The rule list in `tests/browser.py` was still widened, because that is the finding rather than the nuisance: a
+scan whose header says "accessibility" while running one rule misdescribes its own coverage, and widening it
+immediately exposed a defect class it could never have seen. The studio run itself lives in
+**`web/tests/browser_e2e.py` §5c** — the only place with a real Chromium, a built `dist/` and a live `base_url` —
+asserting a focused field shows a ring, the tree announces rows with depth-derived levels, the file input is
+focusable, and axe returns nothing under the AA tags. `.a-sw` chips and the generated preview `iframe` are excluded
+for the same reason the panel run excludes them: they are the specimen, not the chrome.
