@@ -247,10 +247,22 @@ Two permanent consequences, both in `.github/workflows/ci.yml`:
   than before — only the *reporting* order changed. The `steps.playwright.outcome` guard stops a missing browser
   from producing an error that looks like a studio defect.
 
-The rule list in `tests/browser.py` was still widened, because that is the finding rather than the nuisance: a
-scan whose header says "accessibility" while running one rule misdescribes its own coverage, and widening it
-immediately exposed a defect class it could never have seen. The studio run itself lives in
-**`web/tests/browser_e2e.py` §5c** — the only place with a real Chromium, a built `dist/` and a live `base_url` —
-asserting a focused field shows a ring, the tree announces rows with depth-derived levels, the file input is
-focusable, and axe returns nothing under the AA tags. `.a-sw` chips and the generated preview `iframe` are excluded
-for the same reason the panel run excludes them: they are the specimen, not the chrome.
+The rule list in `tests/browser.py` was still widened, because the widening **immediately found a defect the
+single-rule config could not see** — that is the finding, not the nuisance. It went red on
+`scrollable-region-focusable` (WCAG 2.1.1, tagged `wcag2a`) against the generated-code `<pre>`: a region with
+`max-height: 520px; overflow: auto` whose entire content is text, so everything below the fold was reachable only
+by dragging a scrollbar. Fixed by making the region a named, focusable one
+(`<pre tabindex="0" role="region" aria-label="Generated css code">`), which inherits the panel's global
+`:focus-visible` ring so the new tab stop is visible; `tests/browser.py` now also asserts the half axe cannot —
+that real arrow keys move the region, since a `tabindex` on something that swallows keys would satisfy the rule
+and still hide the code. A scan whose header says "accessibility" while running one rule misdescribes its own
+coverage: 24 axe rules are in those two tags and the file was running one.
+
+And because the round also produced a self-inflicted `NameError` in the new §5c (`Path(__file__)` in a file that
+imports `pathlib`), which no local check could see — `py_compile` validates syntax, and the sandbox has no
+Chromium — CI now runs `scripts/check_python_names.py` first: a stdlib AST pass that fails when a Python test
+file loads a name nothing in that file binds. Proven on the original bug (line 574) and on a renamed helper
+(line 219). The studio run itself lives in **`web/tests/browser_e2e.py` §5c** — live `:focus` rings, the tree's
+announced rows, the focusable file input, and axe over the built studio under the AA tags, with the `.a-sw`
+chips and the generated preview `iframe` excluded for the same reason the panel run excludes them: they are the
+specimen, not the chrome.

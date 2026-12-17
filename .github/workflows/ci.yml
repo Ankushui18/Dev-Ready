@@ -156,6 +156,14 @@ jobs:
           python -m pip install -r tests/requirements-browser.txt
           python -m playwright install --with-deps chromium
 
+      - name: Static name check on the Python suites
+        # Both Python suites execute only here. This sandbox has no Chromium (the browser download host is not
+        # reachable), so the strongest local check for them is `python3 -m py_compile` — which validates syntax
+        # and nothing else. A name bound nowhere in its own file (a bare `Path` in a file that imports `pathlib`)
+        # compiles clean, passes review and dies at runtime; it cost one red round to find out. Python is
+        # guaranteed in this job by setup-python, and not claimed anywhere the suites do not run.
+        run: python3 scripts/check_python_names.py tests/browser.py web/tests/browser_e2e.py
+
       - name: Panel render and preview isolation
         run: |
           # tee'd for the reporter step below. Before this the panel step was the only browser step whose output

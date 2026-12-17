@@ -5,6 +5,21 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 ## [Unreleased]
 
 ### Added
+- **Widening the panel's axe run found a real keyboard defect, and the fix is now tested twice.**
+  `tests/browser.py` ran one rule (`color-contrast`) while its name promised accessibility; switching it to the
+  `wcag2a` + `wcag2aa` tags made CI red on `scrollable-region-focusable` — the generated-code `<pre>` is
+  `overflow: auto` at `max-height: 520px` with no focusable content, so the code below the fold had no keyboard
+  path at all. It is now `<pre tabindex="0" role="region" aria-label="Generated … code">`, which picks up the
+  panel's existing global `:focus-visible` ring rather than creating an invisible tab stop. The suite asserts both
+  halves: that the region takes focus, and that real arrow keys actually scroll it — because a `tabindex` on
+  something that swallows keys satisfies axe and still hides the content.
+- **Python test suites get a static name check.** Both browser suites run only in CI (this sandbox cannot fetch a
+  Chromium), so the strongest local check for them was `py_compile` — syntax only. A bare `Path(__file__)` in a
+  file that imports `pathlib` compiles, ships and dies at runtime; it cost a red round to learn that.
+  `scripts/check_python_names.py` (stdlib AST, no dependencies, wired into the Browser job before the suites)
+  fails when a loaded name is bound nowhere in its own file, and was proven on both the original bug and a
+  renamed helper.
+
 - **The studio's own accessibility was fixed at the token level, and is now gated.** Pass 2 of the audit found the
   interface that audits other people's designs failing WCAG 1.4.3 on 97 rules of its own stylesheet. The root cause
   was one missing gate (E-12) expressing itself in eight places, so the work went in this order: build the check,

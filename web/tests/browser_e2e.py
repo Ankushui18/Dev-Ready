@@ -571,7 +571,7 @@ def run_suite() -> None:
             # and the asset thumbnails render the *user's* colours. Auditing those is a feature of this product
             # (`runA11yAudit` in lib/a11y.ts reports them in the panel); failing CI on somebody else's contrast is
             # not a regression check. Everything left over is the studio's own chrome.
-            axe_path = Path(__file__).resolve().parents[2] / "node_modules" / "axe-core" / "axe.min.js"
+            axe_path = pathlib.Path(__file__).resolve().parents[2] / "node_modules" / "axe-core" / "axe.min.js"
             assert axe_path.exists(), f"axe-core is missing at {axe_path} — this job must install the root devDependencies"
             page.add_script_tag(content=axe_path.read_text(encoding="utf-8"))
             studio_violations = page.evaluate(
@@ -639,9 +639,13 @@ def run_suite() -> None:
                     let synthetic = false;
                     if (!el) {
                       synthetic = true;
-                      const host = wrapper ? document.createElement('div') : document.createElement('div');
+                      const host = document.createElement('div');
                       if (wrapper) { host.className = wrapper.slice(1); el = document.createElement(inner); }
-                      else { host.className = inner.slice(1); el = host; }
+                      else {
+                        // .ws-rename-input is an <input> in the app. A synthetic div is not focusable, so it
+                        // needs a tabindex or :focus never matches and the probe reports a missing ring.
+                        host.className = inner.slice(1); host.tabIndex = -1; el = host;
+                      }
                       if (wrapper) host.appendChild(el);
                       document.body.appendChild(host);
                       host.dataset.synthetic = '1';
