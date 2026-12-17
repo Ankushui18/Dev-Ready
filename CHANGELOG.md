@@ -66,6 +66,17 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   and the studio with 5.7.x, which is a version-support question, not a gate-integrity one — recorded here so the
   exception is visible rather than implied.
 
+- **The Playwright job can now say what failed, and says so on the pull request.** The Actions log bucket is not
+  reachable from this development sandbox (`*.blob.core.windows.net` is off the egress allowlist) and the job
+  annotations endpoint returns 404, so a red browser job left four candidate assertions and no evidence — the
+  conditions under which the fastest route to green is deleting the test. `scripts/ci-report-boot-failure.mjs`
+  became `scripts/ci-report-step-failure.mjs` (log path plus label), the E2E step tees to a file under
+  `set -o pipefail` so python's status rather than `tee`'s decides the step, and the job needed the
+  `pull-requests: write` permission its reporter posts with. That permission is its own lesson: the reporter ran,
+  POSTed, received **403** under the workflow's default `permissions: contents: read`, logged the status and
+  exited 0 — a diagnostic failing quietly for two rounds while the missing comment was blamed on the log filter.
+  It now exits non-zero when the comment is refused; under `if: failure()` the job is already red, so the
+  reporter's status cannot mask the cause, and the checks API is the one surface reachable from here.
 - **The plugin-vs-web codegen comparison became a gate (P-08).** `scripts/compare-engines.mjs` existed, `npm run
   compare` existed, and nothing in CI ran either — so the audit's "the two engines can drift" was true on its face.
   Reading it further explained why nobody refreshed the comparison: the script rewrites
@@ -78,18 +89,28 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   step call it, and `tests/ui-safety.js` group 9 runs it inside `npm test` so the gate exists in every job and
   locally too. Proven by hand-editing the document two ways (a stale number and an orphan sentence): three
   differing lines reported, red; restored, green.
-- **The phone layout at 390×844 is measured, not assumed (U-03).** The audit said the studio "needs a real device
+- **The phone layout at 390×844 was measured, and it failed.** The audit said the studio "needs a real device
   check" and counted breakpoints as the symptom; the count was beside the point — the shell collapses to one column
   at 720px and stays there, and both fixed widths above 390px already carry `max-width: calc(100vw - 24px)`. So the
   browser check now asserts what a thumb actually experiences: that the page cannot be scrolled sideways with a
-  drawer closed *and* open (`scrollLeft` read back after an attempted jump to 9999px, rather than `scrollWidth`,
-  because `html/body` set `overflow: hidden` and `position: fixed` descendants escape an ancestor's clip — the
-  translated-out drawers would inflate a `scrollWidth` figure no user can reach), and that the mobile dock's
-  buttons clear WCAG 2.2's 24px target minimum. `tests/ui-safety.js` group 10 pins the same two properties
-  statically — the clamp rule over all nine 3-digit fixed widths, and the dock's arithmetic (padding 5px + the
-  inherited `line-height: 16px` = 26px) — so the rule is enforced in jobs that have no browser. Mutation-proven: an
-  unclamped `width: 480px` panel and a density tweak to `padding: 3px` both go red and name themselves; a control
-  mutation that keeps the clamp stays green.
+  drawer closed *and* open (`scrollLeft` read back after an attempted jump to 9999px rather than `scrollWidth`,
+  because `html/body` set `overflow: hidden` and `position: fixed` descendants escape an ancestor's clip, so the
+  translated-out drawers inflate a `scrollWidth` figure no user can reach), and that the mobile dock's buttons
+  clear WCAG 2.2's 24px target minimum. **The first assertion passed and the second failed on real Chromium**:
+  `mobile dock buttons are below the 24x24 target minimum: ['Layers 73x23', 'Inspect 75x23']` — a 23px primary
+  control on every phone, one pixel under the AA minimum, shipped because nobody had measured a phone. The reason
+  my static reasoning had already declared it fine is worth keeping: the rule reads as `padding 5px + 5px +
+  inherited line-height 16px` = 26px, but **form controls do not inherit `line-height`**, so that base 16px was
+  never in play and the UA sheet's `normal` at an 11.5px font gave 23px. `styles.css` now states what the
+  measurement said instead of what the arithmetic implied: `min-height: 24px`, the button's own `line-height:
+  16px`, 6px vertical padding. `tests/ui-safety.js` group 10 pins both properties statically (the clamp rule across
+  the nine 3-digit fixed widths, and the dock's height) so jobs without a browser enforce them too. Getting that
+  check honest took two more corrections, both the same species as mistakes earlier in this audit: it was **reading
+  its own CSS comment as a declaration** — the prose inside the rule quotes `line-height: 16px`, so a mutation to
+  4px padding still scored 24px — and it inferred the base rule's line-height when the button declared none, which
+  is exactly the assumption Chromium had just disproved. Comments are stripped before scanning now, and a missing
+  declaration is an error rather than an inference. Mutations: 4px padding with nothing else RED, floor-and-line-
+  height dropped RED, a rule declaring `min-height: 26px` GREEN, and an unclamped `width: 480px` panel RED.
 
 ### Fixed
 

@@ -504,7 +504,11 @@ module.exports = async function uiSafetyTests(record) {
     // two of those properties are arithmetic in the stylesheet rather than behaviour, and they are the two a
     // future density tweak breaks without noticing. Pinned here so the rule fails in `npm test`, in every job,
     // not only where a browser is installed.
-    const css = fs.readFileSync(path.join(WEB, 'src', 'styles.css'), 'utf8');
+    // Comments stripped first. The first draft scanned the raw file, and a comment inside the very rule it
+    // measured said "line-height: 16px" — so the scanner read prose as a declaration, and a mutation that cut the
+    // padding to 4px (real height ≈22px, a WCAG miss) still passed. Same trap as matching shell commands against
+    // raw YAML: a rule that reads documentation is documenting, not checking.
+    const css = fs.readFileSync(path.join(WEB, 'src', 'styles.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
     const blockOf = selector => {
       const i = css.indexOf(selector);
       if (i === -1) return null;
@@ -535,21 +539,29 @@ module.exports = async function uiSafetyTests(record) {
     }
     if (scanned === 0) errs.push('no fixed width above 390px was found to scan, so the clamp rule has nothing to check — the stylesheet or this parser changed');
 
-    // 2. Dock buttons stay ≥24px tall. The height is padding-top + padding-bottom + the inherited line-height
-    //    (html/body set an absolute `line-height: 16px`, so it does not scale with the button's own 11.5px font).
+    // 2. Dock buttons stay ≥24px tall — and what this rule may *assume* is the lesson. The first version computed
+    //    padding + the base rule's `line-height: 16px` and reported 26px; Chromium measured **23px** and failed the
+    //    browser assertion, because form controls do not inherit `line-height`, so that 16px was never in play and
+    //    the UA sheet's `normal` was. A mutation test then showed the scanner reading the rule's own comment text
+    //    as a declaration, so comments are stripped before any of this. Two wrong assumptions, one pixel apart.
     const dock = blockOf('.mobile-inspect-dock button');
-    const base = blockOf('html,\nbody,\n#root');
-    if (!dock) errs.push('.mobile-inspect-dock button is gone — the mobile drawer control has no rule to measure');
-    if (!base) errs.push('the html/body/#root base rule is gone — the inherited line-height the dock height depends on is unknown');
-    if (dock && base) {
+    if (!dock) {
+      errs.push('.mobile-inspect-dock button is gone — the mobile drawer control has no rule to measure');
+    } else {
+      const MIN_TARGET = 24; // WCAG 2.2 SC 2.5.8, Target Size (Minimum)
+      const floor = /min-height:\s*(\d+(?:\.\d+)?)px/.exec(dock);
+      const ownLh = /line-height:\s*(\d+(?:\.\d+)?)px/.exec(dock);
       const pad = /padding:\s*(\d+(?:\.\d+)?)px/.exec(dock) || /padding-top:\s*(\d+(?:\.\d+)?)px/.exec(dock);
-      const lh = /line-height:\s*(\d+(?:\.\d+)?)px/.exec(base);
-      if (!pad) errs.push('the mobile dock buttons declare no vertical padding, so their height is text-only');
-      if (!lh) errs.push('the base rule has no px line-height, so the dock height cannot be computed here');
-      if (pad && lh) {
-        const height = Number(pad[1]) * 2 + Number(lh[1]);
-        if (height < 24) {
-          errs.push(`mobile dock buttons compute to ${height}px tall (padding ${pad[1]}px + line-height ${lh[1]}px), below the WCAG 2.2 24px target minimum`);
+      if (floor && Number(floor[1]) >= MIN_TARGET) {
+        // Stated as a floor: nothing to infer, and no dependence on a UA stylesheet.
+      } else if (!ownLh) {
+        errs.push('the mobile dock buttons set neither min-height nor their own line-height — their height is whatever the UA sheet says, which is how a 23px target shipped (form controls do not inherit line-height)');
+      } else if (!pad) {
+        errs.push('the mobile dock buttons set no vertical padding and no min-height, so their height is text-only');
+      } else {
+        const height = Number(pad[1]) * 2 + Number(ownLh[1]);
+        if (height < MIN_TARGET) {
+          errs.push(`mobile dock buttons compute to ${height}px tall (padding ${pad[1]}px + their own line-height ${ownLh[1]}px), below the WCAG 2.2 ${MIN_TARGET}px target minimum`);
         }
       }
     }
