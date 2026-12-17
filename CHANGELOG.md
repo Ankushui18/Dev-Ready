@@ -82,6 +82,21 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   pull request itself (`if: failure() && github.event_name == 'pull_request'`, scoped to `pull-requests: write`,
   60 lines, fenced code neutralised). Chasing a CI-only failure by guessing at it from a sandbox is not debugging;
   a gate that cannot say why it failed is the same blind spot as one that skips and passes.
+- **The engine bug was not confined to the job that failed, and the check that found it had its own bugs.** The
+  first version policed two hand-picked packages (`jsdom`, `esbuild`) in one job. Widening it to *every* package
+  that declares `engines.node`, in *every* lockfile, for *every* Node each job pins, showed the browser job still
+  installs the web tree on 22.13.0 — below what jsdom, `whatwg-url`, `tr46`, `undici`, `data-urls` and
+  `w3c-xmlserializer` all require. Nothing breaks there today purely because that job never calls
+  `require('jsdom')`; the moment someone adds a mount check to it, it inherits the exact failure that cost this
+  branch a round. So: the browser pin moves to 22.22.3, both web installs pass `--engine-strict` (npm treats
+  engines as advisory otherwise — that is why an unloadable tree installed cleanly in the first place), and the
+  rule is now structural rather than a list of names someone remembered. Three bugs surfaced while writing it, each
+  caught by a mutation: an evaluator that read the bare major in `"18 || 20 || >=22"` as an exact version and
+  invented violations against a matrix pin that passes daily; a capture-group index off by one that made the matrix
+  job look pin-less; and install-line matching done against raw YAML, which counted the *comment* explaining the
+  web install as an install command missing a flag. Decided against adding `engines.node` to `web/package.json`:
+  the constraint belongs to the toolchain that runs mount checks, not to what the deployment has to serve, and
+  declaring it there would assert something untrue about production.
 - **The CI Node pin was below what the tool it runs demands — and now that is a check.** The whole investigation
   ended with `engines.node: "^22.22.2 || ^24.15.0 || >=26.0.0"` in the locked jsdom and `node-version: '22.13.0'` in
   the workflow. `require('jsdom')` does not report an engine mismatch; it throws

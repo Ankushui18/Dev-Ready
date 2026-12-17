@@ -65,7 +65,7 @@ jobs:
           cache-dependency-path: web/package-lock.json
 
       - name: Install Web Studio dependencies
-        run: npm --prefix web ci
+        run: npm --prefix web ci --engine-strict
 
       - name: ESLint over web/src
         # Added because the audit was right that `npm run lint` never looked at the studio: the root config
@@ -122,7 +122,11 @@ jobs:
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
-          node-version: '22.13.0'
+          # This job also runs `npm --prefix web ci` to build the studio for end-to-end runs, and the web tree
+          # requires Node >= 22.14 (jsdom, whatwg-url, tr46, undici…). On 22.13.0 npm installed that tree anyway —
+          # engines are advisory unless --engine-strict is passed — and nothing failed only because this job never
+          # requires jsdom. Same trap as the boot check, one job over.
+          node-version: '22.22.3'
           cache: npm
 
       - name: Install browser test dependencies
@@ -142,7 +146,7 @@ jobs:
         run: python3 tests/browser.py
 
       - name: Build Web Studio for browser E2E
-        run: npm --prefix web ci && npm --prefix web run build
+        run: npm --prefix web ci --engine-strict && npm --prefix web run build
 
       - name: Web Studio real-browser E2E (Playwright Chromium)
         run: python3 web/tests/browser_e2e.py

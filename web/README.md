@@ -220,6 +220,12 @@ These two need **Node ≥ 22.22.2**, because jsdom 31.3.0 declares `engines.node
 install for a round. `tests/api-security.js` checks every Node version pinned in `.github/workflows/ci.yml` against
 the locked engines of the packages these scripts load, so the workflow cannot drift under them again.
 
+The same contract is enforced where it is cheapest to see: every CI job installs with `--engine-strict`, so an
+incompatible runtime fails the install step with npm's own message instead of surfacing later as a `TypeError`
+inside `require()`. The check that keeps it that way walks `.github/workflows/ci.yml` job by job, maps each one
+to the lockfile(s) it installs, and requires every `engines.node` declaration in that tree to be satisfied by
+the Node version the job pins — the general form of the bug, not a list of packages someone remembered.
+
 ---
 
 ## Run Locally
