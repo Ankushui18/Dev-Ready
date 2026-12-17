@@ -611,7 +611,9 @@ export function useTeamWorkspace({ screens, setScreens, notify, workspaceName, o
     async (link: string) => {
       // Accept the whole pasted URL rather than demanding the id: people copy from a browser bar or a chat
       // message, and the edit token sits in the fragment — the one part a link renderer likes to strip.
-      let id = '';
+      // `token` keeps its empty initializer because the catch path leaves it unset; `id` does not,
+      // so an empty string here was a value no code path could ever read.
+      let id: string;
       let token = '';
       try {
         const url = new URL(link.trim(), window.location.origin);

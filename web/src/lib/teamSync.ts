@@ -47,7 +47,7 @@ const ROOM_SALT_KEY = 'devready-sync-room-salt-v1';
  * code is already 12–16 random characters.
  */
 function roomSalt(screenId: string): string {
-  let map: Record<string, string> = {};
+  let map: Record<string, string>;
   try {
     map = JSON.parse(localStorage.getItem(ROOM_SALT_KEY) || '{}') as Record<string, string>;
   } catch {

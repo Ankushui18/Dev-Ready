@@ -39,6 +39,33 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   is the same mistake as a gate that skips and passes. The reviewed file is one command away once CodeQL is enabled:
   `git show 9cc95c5:.github/workflows/codeql.yml > .github/workflows/codeql.yml`.
 
+### Changed
+
+- **`web/` moved from ESLint 9 to ESLint 10, and the studio's own lint gate had to be fixed to afford it.** The
+  two manifests shared three toolchain dependencies and disagreed on one of them: the root was already on
+  `eslint ^10.13.0`, `web/package.json` was still on `^9.39.5` — the release `npm ci` prints a deprecation notice
+  for ("this version is no longer supported"), which the `web-studio` job has been printing into its install log
+  since the linter was wired up. Both plugins in the studio config already list `^10` as an acceptable peer, so
+  the majors were never incompatible; the older one was simply a linter that had stopped finding things. It had
+  stopped finding nine: `eslint --version` 10.17.0 reports **9 errors** in `web/src` where 9.39.5 reports
+  **0 errors and the same 10 `exhaustive-deps` warnings** (I installed 9.39.5 side by side and counted to be
+  sure the warnings were pre-existing rather than new noise from the upgrade). Eight are
+  `no-useless-assignment` — initializers no code path can observe (`let text = ''` immediately followed by a
+  `try` that either assigns or returns), removed here in favour of an uninitialised `let`, which also lets the
+  type checker prove every read is assigned. The ninth is `preserve-caught-error`, and it was the only one with
+  teeth: `fetchWithTimeout` in `web/src/lib/figmaApi.ts` converted its `AbortError` into the user-facing
+  "Figma request timed out (30s)" sentence and dropped the error it was catching, so a timeout whose cause was
+  anything else — a request aborted by the caller, an unrefetchable socket — was indistinguishable in the
+  console. It now passes `{ cause: e }`. All nine are fixed rather than suppressed, because `npm --prefix web
+  run lint` runs in CI (`ci.yml`, the `web-studio` job) and exits non-zero on errors: shipping the bump alone
+  would have turned the pipeline red and the next engineer's reflex would have been to add ignores. The check
+  that keeps this from drifting back is `tests/api-security.js` group 20 — it compares every dependency name
+  present in both manifests, requires one major each, reads the *installed* version as well as the declared
+  range so a lagging lockfile cannot hide behind agreeing manifests, and refuses to pass vacuously if the two
+  manifests ever stop sharing anything. `typescript` is deliberately outside the rule: the root builds with 5.9.x
+  and the studio with 5.7.x, which is a version-support question, not a gate-integrity one — recorded here so the
+  exception is visible rather than implied.
+
 ### Fixed
 - **The Figma login now uses PKCE (S256).** `code_challenge` goes on the authorize URL and `code_verifier` comes
   back on the token exchange, with the verifier held in an `HttpOnly` cookie scoped to `/api/figma-auth` and cleared

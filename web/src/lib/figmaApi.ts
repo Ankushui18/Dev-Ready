@@ -754,7 +754,9 @@ async function fetchWithTimeout(url: string, init?: RequestInit, timeoutMs = FIG
     return await fetch(url, { ...init, signal: controller.signal });
   } catch (e) {
     if (e instanceof Error && e.name === 'AbortError') {
-      throw new Error('Figma request timed out (30s). For very large files, select a specific frame URL.');
+      // Keep the abort as the cause: "it timed out" is the user-facing sentence, and the
+      // underlying error is what a developer needs when the timeout is not the whole story.
+      throw new Error('Figma request timed out (30s). For very large files, select a specific frame URL.', { cause: e });
     }
     throw e;
   } finally {
@@ -1193,7 +1195,7 @@ export async function hydrateImageFills(
     );
   }
   for (const bucket of bucketImageNodes(budget, MAX_FILL_IMAGE_NODES)) {
-    let urls: Record<string, string> = {};
+    let urls: Record<string, string>;
     try {
       const res = await figmaFetch(
         `/images/${encodeURIComponent(opts.fileKey)}?ids=${encodeURIComponent(bucket.ids.join(','))}&format=${bucket.format}&scale=${bucket.scale}`,

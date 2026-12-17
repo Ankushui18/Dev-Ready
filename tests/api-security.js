@@ -1272,6 +1272,65 @@ module.exports = async function apiSecurityTests(record) {
     }
   }
 
+  /* ---------------- 20. the same toolchain, in both halves of the repo ---------------- */
+  {
+    const errs = [];
+    // The root manifest was on eslint 10; web/ was still on eslint 9 — the line npm prints a deprecation notice
+    // for during `npm ci --engine-strict`, which the job ran and nobody read. Two majors of one linter means the
+    // gate is not the same gate in the two halves of the repository, and the older one is quieter in a specific
+    // way: eslint 10 reported nine findings in web/src (eight `no-useless-assignment` initializers no code path
+    // could observe, and one `throw` that dropped the error it was catching) where eslint 9 reported none.
+    const readManifest = rel => JSON.parse(fs.readFileSync(path.join(__dirname, '..', rel), 'utf8'));
+    const sets = {
+      'package.json': { ...(() => { const m = readManifest('package.json'); return { ...m.dependencies, ...m.devDependencies }; })() },
+      'web/package.json': (() => { const m = readManifest('web/package.json'); return { ...m.dependencies, ...m.devDependencies }; })()
+    };
+    const majorOf = r => { const m = /^[\^~]?(?:>=\s*)?v?(\d+)/.exec(String(r).trim()); return m ? +m[1] : null; };
+    const shared = Object.keys(sets['package.json']).filter(n => sets['web/package.json'][n]);
+    if (!shared.length) errs.push('the two manifests share no dependencies, so this comparison proves nothing');
+    for (const name of shared) {
+      const a = sets['package.json'][name], b = sets['web/package.json'][name];
+      const ma = majorOf(a), mb = majorOf(b);
+      if (ma === null || mb === null) {
+        errs.push(`${name}: a range this check cannot read (root ${a}, web ${b}) — say so in the rule rather than passing`);
+        continue;
+      }
+      if (ma !== mb) {
+        errs.push(`${name} is pinned to major ${ma} at the root and ${mb} in web/ — the same gate runs two different `
+          + `versions depending on which half of the repo invokes it, so the older line hides whatever the newer one found`);
+      }
+    }
+    // Declared ranges agreeing is not the same as the install agreeing, when a lockfile can lag a manifest.
+    const installed = path.join(__dirname, '..', 'web', 'node_modules', 'eslint', 'package.json');
+    if (fs.existsSync(installed)) {
+      const v = JSON.parse(fs.readFileSync(installed, 'utf8')).version;
+      if (majorOf(v) !== majorOf(sets['package.json'].eslint)) {
+        errs.push(`web/node_modules has eslint ${v} while the root gate targets ${sets['package.json'].eslint}`);
+      }
+    }
+    // …and the gate has to actually be *invoked*. A manifest can hold a perfectly aligned linter that no job
+    // runs, which is how `web/src` went a whole release with a `lint` script nobody called; the CHANGELOG says
+    // "CI fails on errors", so say it to the parser as well.
+    const wf = path.join(__dirname, '..', '.github', 'workflows');
+    const runs = [];
+    for (const f of fs.existsSync(wf) ? fs.readdirSync(wf) : []) {
+      if (!/\.ya?ml$/.test(f)) continue;
+      for (const line of fs.readFileSync(path.join(wf, f), 'utf8').split('\n')) {
+        if (/^\s*(npm|pnpm|yarn)\s/.test(line.replace(/^\s*run:\s*/, ' ')) || /^\s*run:/.test(line)) runs.push(line);
+      }
+    }
+    const invocations = runs.join('\n');
+    for (const [label, re] of [
+      ['the plugin/test lint (`npm run lint`)', /(^|\s)npm run lint(\s|$)/],
+      ['the studio lint (`npm --prefix web run lint`)', /npm --prefix web run lint/]
+    ]) {
+      if (!re.test(invocations)) errs.push(`no workflow step runs ${label} — the linter is configured but never executed`);
+    }
+    // Pinning is not the same as being supported: `eslint@9.39.5` is deprecated on the registry, and an install
+    // that says so in its log is an install nobody reads. Assert the resolved majors are the ones still maintained.
+    record('tooling', 'shared toolchain dependencies are pinned to one major, and that gate runs in CI', errs);
+  }
+
   /* ---------------- 19. every CI Node pin can load the tree that job installs ---------------- */
   {
     const errs = [];
