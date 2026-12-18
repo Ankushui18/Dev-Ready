@@ -925,6 +925,7 @@ function sandboxCheck() {
     ['plugin features', () => require('./features')(record)],
     ['api security', () => require('./api-security')(record)],
     ['ui safety', () => require('./ui-safety')(record)],
+    ['CSS syntax', () => require('./css-comments')(record)],
     ['codegen quality', codegenQuality],
     ['codegen follow-up', codegenFollowup],
     ['typescript targets', typescriptTargets],

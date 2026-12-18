@@ -28,7 +28,7 @@
   --res-storybook: #ff4785;
   --res-linear: #818cf8;
   --on-accent: #06131d;
-  --on-comp-purple: #06131d; // 4.84:1 on --comp-purple #a259ff
+  --on-comp-purple: #06131d; /* 4.84:1 on --comp-purple #a259ff */
   --blue-hover: #0b8ce9;
   --blue-soft: rgba(13, 153, 255, 0.16);
   --amber-soft: rgba(245, 158, 11, 0.16);
@@ -88,7 +88,7 @@
   --res-storybook: #e84179;
   --res-linear: #707ad8;
   --on-accent: #06131d;
-  --on-comp-purple: #ffffff; // 5.66:1 on --comp-purple #8638e5; the dark label only reaches 3.32:1 there
+  --on-comp-purple: #ffffff; /* 5.66:1 on --comp-purple #8638e5; the dark label only reaches 3.32:1 there */
   --blue-soft: rgba(13, 153, 255, 0.12);
   --amber-soft: rgba(180, 83, 9, 0.12);
   --danger-soft: rgba(242, 72, 34, 0.12);
