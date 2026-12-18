@@ -9,6 +9,8 @@ rendering, interactions, accessibility, security sandboxing, and mobile layout:
   3. Live Interactive Code Preview (Design <-> Sandboxed HTML/CSS, live edit, Reset, XSS proof)
   4. Share Modal (24h/7d/30d TTL & burn-after-N view limits + Escape close)
   5. Compare / Pixel-Diff QA Overlay mode activation
+  5b. Keyboard traversal: Tab moves focus outside the canvas and cycles layers inside it, a focused
+      <select> is never a canvas shortcut, and the shortcuts modal's opt-out persists (A-01/A-02)
   6. Mobile (390x844) slide-over Layers / Inspect drawer toggle & backdrop dismissal
   7. Webfonts: every css2 request the running app sends names a hosted family at a published weight,
      the canvas renders with the design's family, and the handed-over HTML fetches what its CSS names
@@ -207,6 +209,13 @@ def note_font_failure(req) -> None:
 def run_suite() -> None:
     httpd, base_url = start_dist_server()
     page_errors: list[str] = []
+    checks: list[str] = []
+
+    def done(message: str) -> None:
+        # Announce and count in one place. The total in the summary line had already drifted from the
+        # assertions in this file — a check count nobody can verify is a badge, not evidence.
+        checks.append(message)
+        print(f"  \u2713 {message}")
     catalog = load_font_catalog()
     font_requests: list[str] = []
     font_failures = FONT_FAILURES  # the request listener above appends to this same list
@@ -276,7 +285,7 @@ def run_suite() -> None:
             assert "end-to-end encrypted" not in trust_text.lower(), "the server is an endpoint that stores ciphertext"
             page.keyboard.press("Escape")
             trust_dialog.wait_for(state="hidden", timeout=5000)
-            print("  ✓ Workspace Home, compact + Import popover, Import & Security/Privacy modals")
+            done("Workspace Home, compact + Import popover, Import & Security/Privacy modals")
 
             # 2. Enter Inspect Editor + Layer Tree + Tokens / Variables Table / Assets / Code
             page.locator(".ws-card").first.click()
@@ -300,7 +309,7 @@ def run_suite() -> None:
             # Code tab
             page.locator(".p-tab").filter(has_text="Code").click()
             page.locator(".code-well.full").wait_for(state="visible", timeout=5000)
-            print("  ✓ Inspect Editor, Layer Tree, Tokens/Variables Table, Assets & Code tabs")
+            done("Inspect Editor, Layer Tree, Tokens/Variables Table, Assets & Code tabs")
 
             # 3. Live Interactive Code Preview (Design <-> Sandboxed HTML/CSS + XSS isolation)
             page.locator(".p-tab").filter(has_text="Inspect").click()
@@ -323,7 +332,7 @@ def run_suite() -> None:
             pg_dialog.locator("button").filter(has_text="Reset").click()
             page.keyboard.press("Escape")
             pg_dialog.wait_for(state="hidden", timeout=5000)
-            print("  ✓ Live Interactive Code Preview (Split view, sandbox='', live edit, Reset & XSS proof)")
+            done("Live Interactive Code Preview (Split view, sandbox='', live edit, Reset & XSS proof)")
 
             # 4. Share Modal + Expiry / Burn-After-N View Limits
             page.locator(".btn-figma-dev-green").filter(has_text="Share").click()
@@ -333,14 +342,448 @@ def run_suite() -> None:
             assert "24h" in share_text and "30d" in share_text and "View limit" in share_text
             page.keyboard.press("Escape")
             share_dialog.wait_for(state="hidden", timeout=5000)
-            print("  ✓ Share Modal (24h/7d/30d expiry & burn-after-N view limits)")
+            done("Share Modal (24h/7d/30d expiry & burn-after-N view limits)")
 
             # 5. Compare / Pixel-Diff QA Overlay Mode
             compare_btn = page.locator("button").filter(has_text="Compare").first
             compare_btn.click()
             page.locator("button").filter(has_text="Diff").first.wait_for(state="visible", timeout=5000)
             page.locator("button").filter(has_text="Inspect").first.click()
-            print("  ✓ Compare / Pixel-Diff QA overlay mode")
+            done("Compare / Pixel-Diff QA overlay mode")
+
+            # 5b. Keyboard traversal and the shortcut hijack (A-01/A-02), measured in the engine.
+            #     Every case below pairs a *negative* assertion (the app must leave this key alone) with a
+            #     *positive control* (the same key still drives the canvas when nothing owns it). Without the
+            #     control, a handler that simply never ran would pass the whole section, which is exactly the
+            #     kind of green that hides a regression.
+            def zoom_label():
+                return page.evaluate(
+                    "() => document.querySelector('.zoom-menu-btn span')?.textContent || null"
+                )
+
+            def install_kbd_probe():
+                # A bubble-phase window listener that reports the verdict the app reached. The subtle part is
+                # *when* it reads it: the app's own handler is re-registered on every selection change (it is in
+                # the effect's dependency list), so it can easily end up added AFTER this one, and a synchronous
+                # read of e.defaultPrevented then reports false for a key the app did consume. Three CI failures
+                # came from that, not from the product. Reading the flag after the dispatch has finished is the
+                # only version that tells the truth, because the event object keeps its state.
+                page.evaluate(
+                    """() => {
+                        window.__kbd = [];
+                        window.addEventListener('keydown', (e) => {
+                            const a = document.activeElement;
+                            const snap = {
+                                key: e.key,
+                                tag: e.target.tagName,
+                                // focus is sampled at keydown, which is the question "who owned this key"
+                                active: a && a.getAttribute('data-canvas-focus-root') !== null ? 'CANVAS' : (a ? a.tagName : 'none')
+                            };
+                            setTimeout(() => {
+                                snap.prevented = e.defaultPrevented;
+                                window.__kbd.push(snap);
+                            }, 0);
+                        });
+                    }"""
+                )
+
+            def last_kbd():
+                # One round-trip, so the setTimeout(0) above has run for the key that was just pressed.
+                return page.evaluate(
+                    "() => new Promise((r) => setTimeout(() => r(window.__kbd.at(-1) || null), 80))"
+                )
+
+            install_kbd_probe()
+            page.locator(".zoom-menu-btn").wait_for(state="visible", timeout=10000)
+
+            # --- positive control: with nothing focused, the canvas shortcuts really do fire.
+            page.evaluate("() => document.activeElement?.blur()")
+            page.keyboard.press("1")
+            page.wait_for_function("() => document.querySelector('.zoom-menu-btn span')?.textContent === '100%'", timeout=5000)
+            page.keyboard.press("=")
+            page.wait_for_function(
+                "() => parseInt(document.querySelector('.zoom-menu-btn span').textContent, 10) > 100", timeout=5000
+            )
+            done("Canvas shortcuts fire when no control owns the keyboard (positive control)")
+
+            # --- A-01: Tab on the document moves FOCUS. Before the fix the handler treated "not a button,
+            #     anchor or contenteditable" as "canvas owns Tab", and the document satisfies that — so Tab was
+            #     preventDefault()-ed, the *selection* moved, and a keyboard-only visitor could never reach the
+            #     studio's controls.
+            selection_before = page.evaluate(
+                "() => document.querySelector('.tree-row.selected .tree-name')?.textContent || null"
+            )
+            page.evaluate("() => document.activeElement?.blur()")
+            page.keyboard.press("Tab")
+            step = last_kbd()
+            assert step["prevented"] is False, (
+                f"Tab with focus on the document was swallowed by the canvas shortcut (A-01): {step}"
+            )
+            assert page.evaluate("() => document.activeElement !== document.body"), (
+                "the first Tab landed nowhere: the UI is still unreachable without a mouse"
+            )
+            assert page.evaluate(
+                "() => document.querySelector('.tree-row.selected .tree-name')?.textContent || null"
+            ) == selection_before, "Tab moved the layer selection instead of focus"
+            done("Tab on the document moves focus, not the canvas selection (A-01)")
+
+            # --- A-01, other half: inside the canvas the Figma behaviour has to survive, or the fix is a
+            #     removal. Two earlier versions of this check failed in CI, and both failures were the test's
+            #     fault rather than the product's: it demanded preventDefault on the artboard *root* (clicking
+            #     the canvas calls onSelect(bundle.root.id), and a root has no siblings to cycle), then on a
+            #     layer that happened to have no children. So nothing below is assumed. The tree is measured
+            #     first and the check only runs against a container the file actually provides — a container
+            #     row that is expanded and has at least two rendered children, which is precisely the shape
+            #     where Enter and Tab have defined behaviour.
+            canvas_root = page.locator("[data-canvas-focus-root]").first
+            canvas_root.click(position={"x": 6, "y": 6})
+            assert page.evaluate(
+                "() => document.activeElement?.getAttribute('data-canvas-focus-root') !== null"
+            ), "the canvas viewport is not focusable by click, so canvas navigation has no scope to live in"
+
+            plan = page.evaluate(
+                """() => {
+                    const rows = [...document.querySelectorAll('.tree-row')];
+                    const depth = (r) => parseInt(r.style.paddingLeft, 10) || 0;
+                    const name = (r) => r.querySelector('.tree-name')?.textContent || '';
+                    for (let i = 0; i < rows.length; i++) {
+                        const d = depth(rows[i]);
+                        const kids = [];
+                        for (let j = i + 1; j < rows.length && depth(rows[j]) > d; j++) {
+                            if (depth(rows[j]) === d + 14) kids.push(name(rows[j]));
+                        }
+                        if (kids.length >= 2) return { index: i, container: name(rows[i]), kids: kids.slice(0, 2) };
+                    }
+                    return null;
+                }"""
+            )
+            assert plan, "the layer tree shows no expanded container with two children, so sibling cycling cannot be measured"
+            # Clicked on the name, not the row's centre: a row also carries a caret button and, once selected,
+            # trailing action buttons, and Playwright clicks the middle of whatever box it is handed.
+            page.locator(".tree-row").nth(plan["index"]).locator(".tree-name").click()
+            assert page.evaluate(
+                "() => document.querySelector('.tree-row.selected .tree-name')?.textContent || null"
+            ) == plan["container"], f"selecting the tree row named {plan['container']!r} did not make it the selection"
+
+            canvas_root.evaluate("el => el.focus()")
+            page.keyboard.press("Enter")
+            step = last_kbd()
+            assert step["prevented"] is True, (
+                f"Enter inside the canvas no longer steps into the children of {plan['container']!r}: {step}"
+            )
+            entered = page.evaluate(
+                "() => document.querySelector('.tree-row.selected .tree-name')?.textContent || null"
+            )
+            assert entered == plan["kids"][0], (
+                f"Enter stepped to {entered!r} instead of the container's first child {plan['kids'][0]!r}"
+            )
+            page.keyboard.press("Tab")
+            step = last_kbd()
+            assert step["prevented"] is True, (
+                f"Tab did not cycle the children of {plan['container']!r} even though it has {plan['kids']}: {step}"
+            )
+            assert page.evaluate(
+                "() => document.activeElement?.getAttribute('data-canvas-focus-root') !== null"
+            ), "Tab was consumed by the canvas but focus escaped it anyway"
+            cycled = page.evaluate(
+                "() => document.querySelector('.tree-row.selected .tree-name')?.textContent || null"
+            )
+            assert cycled == plan["kids"][1], f"Tab cycled to {cycled!r} instead of the next sibling {plan['kids'][1]!r}"
+            done("Enter steps into a child and Tab cycles siblings, both only inside the canvas")
+
+            # --- A-01: a <select> is a typing domain. The shipped guard named two tags with `instanceof`, so a
+            #     focused select fell straight through and the letters that jump between options also zoomed the
+            #     canvas. Injected rather than found: the studio renders PopoverSelect today, and the guard has to
+            #     hold for the native control it will meet next.
+            page.evaluate(
+                """() => {
+                    const sel = document.createElement('select');
+                    sel.id = 'kbd-probe-select';
+                    sel.innerHTML = '<option>alpha</option><option>beta</option><option>gamma</option>';
+                    document.body.append(sel);
+                    sel.focus();
+                }"""
+            )
+            # Wait for the smooth-view animation from the positive control to settle before treating the label
+            # as a baseline, or the test would be racing its own previous keystroke.
+            page.wait_for_timeout(700)
+            zoom_before = zoom_label()
+            for typed in ["1", "=", "-", "0", "A", "R"]:
+                page.keyboard.press(typed)
+                step = last_kbd()
+                assert step["prevented"] is False, (
+                    f"typing {typed!r} into a focused <select> reached a canvas shortcut (A-01): {step}"
+                )
+                assert zoom_label() == zoom_before, (
+                    f"typing {typed!r} into a focused <select> moved the canvas zoom to {zoom_label()!r} (A-01)"
+                )
+            page.evaluate("() => document.getElementById('kbd-probe-select').remove()")
+            done("Typing into a focused <select> never reaches a canvas shortcut (A-01)")
+
+            # --- A-01: the documented off switch is a real control, it persists, and it actually passes the keys
+            #     back. Asserted through zoom rather than Tab, because an open modal returns early for its own
+            #     reason and would hide a dead gate.
+            page.evaluate("() => document.activeElement?.blur()")
+            page.keyboard.press("?")
+            shortcut_dialog = page.locator("[role='dialog']").filter(has_text="Keyboard shortcuts").first
+            shortcut_dialog.wait_for(state="visible", timeout=5000)
+            nav_switch = shortcut_dialog.locator("[role='switch']").first
+            nav_switch.wait_for(state="visible", timeout=5000)
+            assert nav_switch.get_attribute("aria-checked") == "true", (
+                "canvas navigation must default to on; it is the documented behaviour"
+            )
+            nav_switch.click()
+            assert page.evaluate(
+                "() => localStorage.getItem('devready-studio-keyboard-nav-v1')"
+            ) == "0", "the opt-out has to survive a reload, not just the current view"
+            page.keyboard.press("Escape")
+            shortcut_dialog.wait_for(state="hidden", timeout=5000)
+            page.wait_for_timeout(700)
+            zoom_before = zoom_label()
+            page.evaluate("() => document.activeElement?.blur()")
+            page.keyboard.press("1")
+            page.keyboard.press("=")
+            assert zoom_label() == zoom_before, (
+                f"the off switch did not hand the keyboard back: zoom moved to {zoom_label()!r} (A-01)"
+            )
+            page.keyboard.press("?")
+            shortcut_dialog.wait_for(state="visible", timeout=5000)
+            shortcut_dialog.locator("[role='switch']").first.click()
+            page.keyboard.press("Escape")
+            shortcut_dialog.wait_for(state="hidden", timeout=5000)
+            assert page.evaluate(
+                "() => localStorage.getItem('devready-studio-keyboard-nav-v1')"
+            ) == "1", "switching canvas navigation back on must not leave it disabled for the next visit"
+            page.evaluate("() => document.activeElement?.blur()")
+            page.keyboard.press("1")
+            page.wait_for_function("() => document.querySelector('.zoom-menu-btn span')?.textContent === '100%'", timeout=5000)
+            done("Shortcuts modal exposes a persisted canvas-navigation opt-out (A-01)")
+
+            # 5c. The studio under axe, and the focus rings that the CSS gate can only predict (E-12, A-22 … A-25).
+            #
+            # `tests/browser.py` runs axe against the plugin panel and, until now, exactly one rule: color-contrast.
+            # That is how a product that audits other people's contrast shipped `role="tree"` with no treeitems and
+            # four inputs with no focus indicator — the gate existed and was pointed at the other half of the
+            # product. Here the same axe build (a root devDependency, installed by this job's `npm ci`) runs over
+            # the real studio with the full A/AA tag set.
+            #
+            # Design content is excluded, for the same reason the panel run excludes its `.a-sw` chips: the canvas
+            # and the asset thumbnails render the *user's* colours. Auditing those is a feature of this product
+            # (`runA11yAudit` in lib/a11y.ts reports them in the panel); failing CI on somebody else's contrast is
+            # not a regression check. Everything left over is the studio's own chrome.
+            axe_path = pathlib.Path(__file__).resolve().parents[2] / "node_modules" / "axe-core" / "axe.min.js"
+            assert axe_path.exists(), f"axe-core is missing at {axe_path} — this job must install the root devDependencies"
+            page.add_script_tag(content=axe_path.read_text(encoding="utf-8"))
+            studio_scan = page.evaluate(
+                """async () => {
+                  // .artboard-vector-root is the vector rendering of the *user's* layers, and it appears inside
+                  // the canvas, the sibling-artboard strip and every thumbnail. axe excludes the whole subtree, so
+                  // the design's own colours stop failing the studio build while the surrounding chrome stays in
+                  // scope — which matters, because the chrome is exactly where this run earned its keep: the
+                  // box-model pill it flagged (white on --blue, 2.99:1) was chrome, not content, and the button
+                  // wrapping a thumbnail is still checked for a name even though its preview is not.
+                  const exclude = [
+                    ['[data-canvas-focus-root]'], ['iframe'], ['.asset-pro-svg'], ['.asset-pro-prev'],
+                    ['.insp-asset-thumb'], ['.sg-asset-preview'], ['.sg-asset-card'], ['.a-sw'],
+                    ['.artboard-vector-root']
+                  ];
+                  const root = document.getElementById('root') || document.body;
+                  // `exclude` belongs on the *context*, not the options: `axe.run(root, { exclude })` parses,
+                  // runs, and ignores it — which is how the exclusion above appeared to work while the design
+                  // content was still being reported. The panel run has always passed it as a context.
+                  const r = await axe.run({ exclude }, {
+                    runOnly: { type: 'tags', values: ['wcag2a', 'wcag2aa'] },
+                    resultTypes: ['violations']
+                  });
+                  return {
+                    total: r.violations.length,
+                    nodes: r.violations.flatMap(v => (v.nodes || []).map(n => ({
+                      id: v.id, impact: v.impact, target: (n.target || []).join(' '), why: (n.failureSummary || '').slice(0, 180)
+                    }))),
+                    scanned: root.querySelectorAll('*').length
+                  };
+                }"""
+            )
+            studio_violations = studio_scan["nodes"]
+            # Two liveness probes, both independent of the app's state, because "0 violations" cannot
+            # distinguish a clean chrome from a scan that lost its configuration — which this run had already
+            # done once: the exclusion list above was silently ignored by axe, and a green run said nothing about
+            # it. (1) an unnamed <button>: axe must report `button-name`, which needs no layout maths. (2) an
+            # existing visible chrome element repainted white-on-accent: axe must report it under color-contrast.
+            # Every field axe returned is included in the failure text, so a disagreement explains itself instead
+            # of costing another round of guessing.
+            control = page.evaluate(
+                """async () => {
+                  const out = {};
+                  const probe = document.createElement('button');
+                  probe.className = 'e2e-name-probe';
+                  document.body.appendChild(probe);
+                  const cands = Array.from(document.querySelectorAll('#root *')).filter(e => {
+                    const r = e.getBoundingClientRect();
+                    return r.width > 40 && r.height > 14 && e.textContent.trim().length > 2;
+                  });
+                  const paint = cands[0] || null;
+                  const prevStyle = paint ? paint.getAttribute('style') : null;
+                  // axe serialises each node with the *shortest unique* selector it can build, which is not
+                  // necessarily the class I add — so identity is carried by an id and by scope instead: the
+                  // contrast probe runs with `include`, and every node it can report belongs to the probe.
+                  if (paint) paint.id = 'e2e-paint-probe';
+                  const ctx = { exclude: [['iframe']] };
+                  const r = await axe.run(ctx, { runOnly: { type: 'tags', values: ['wcag2a', 'wcag2aa'] } });
+                  const targets = v => (v.nodes || []).map(n => (n.target || []).join(' '));
+                  out.buttonNameNodes = r.violations.filter(v => v.id === 'button-name').flatMap(targets);
+                  out.contrastViolations = r.violations.filter(v => v.id === 'color-contrast').flatMap(targets);
+                  out.total = r.violations.length;
+                  out.probePaint = paint ? {
+                    tag: paint.tagName.toLowerCase(),
+                    color: getComputedStyle(paint).color,
+                    bg: getComputedStyle(paint).backgroundColor,
+                    rect: paint.getBoundingClientRect().toJSON(),
+                    cssText: paint.getAttribute('style')
+                  } : null;
+                  if (paint) {
+                    paint.style.setProperty('color', '#ffffff', 'important');
+                    paint.style.setProperty('background-color', '#0d99ff', 'important');
+                    const again = await axe.run({ include: [['#e2e-paint-probe']] },
+                      { runOnly: { type: 'rule', values: ['color-contrast'] } });
+                    out.afterRepaint = again.violations.flatMap(targets);
+                    // incomplete would mean axe found the node but could not resolve its colours — worth
+                    // distinguishing from "the scan never looked", so it is reported rather than accepted.
+                    out.probeIncomplete = (again.incomplete || []).flatMap(targets);
+                  }
+                  probe.remove();
+                  if (paint) {
+                    // Leave no trace: sections 6 and 7 screenshot and assert against this same chrome, and a
+                    // repainted element that survives the probe would make those sections test a page the user
+                    // never sees.
+                    if (prevStyle === null) paint.removeAttribute('style');
+                    else paint.setAttribute('style', prevStyle);
+                    paint.removeAttribute('id');
+                  }
+                  return out;
+                }"""
+            )
+            assert control["buttonNameNodes"], f"axe did not report the injected unnamed button: {control}"
+            assert control["afterRepaint"], (
+                f"axe did not report the repainted chrome element as a color-contrast violation "
+                f"(incomplete: {control.get('probeIncomplete')}): {control}"
+            )
+            assert studio_scan["scanned"] > 200, f"axe scanned only {studio_scan['scanned']} nodes; the studio did not mount"
+            assert not studio_violations, (
+                f"axe reports {len(studio_violations)} WCAG A/AA violation(s) in the studio chrome: "
+                f"{studio_violations[:4]}"
+            )
+            done("axe (wcag2a + wcag2aa) runs over the studio chrome, not only the plugin panel (E-12)")
+
+            tree_state = page.evaluate(
+                """() => {
+                  const t = document.querySelector("[role='tree'][aria-label='Layer hierarchy']");
+                  if (!t) return { error: 'no role=tree container' };
+                  const rows = Array.from(t.querySelectorAll('[role=treeitem]'));
+                  const ad = t.getAttribute('aria-activedescendant');
+                  return {
+                    rows: rows.length,
+                    // The point of A-23: depth used to live only in paddingLeft. In the live engine, with the
+                    // real stylesheet, aria-level has to agree with the indent that is actually painted.
+                    mismatched: rows.filter(r => {
+                      const pad = parseFloat(getComputedStyle(r).paddingLeft);
+                      return Math.abs((pad - 8) / 14 + 1 - Number(r.getAttribute('aria-level'))) > 0.001;
+                    }).map(r => `${r.textContent?.trim().slice(0, 18)}: pad ${getComputedStyle(r).paddingLeft}, level ${r.getAttribute('aria-level')}`),
+                    leavesWithExpanded: rows.filter(r => r.querySelector('.tree-caret.empty') && r.hasAttribute('aria-expanded')).length,
+                    selected: rows.filter(r => r.getAttribute('aria-selected') === 'true').length,
+                    ad, adResolves: ad ? Boolean(document.getElementById(ad)) : null
+                  };
+                }"""
+            )
+            assert "error" not in tree_state, tree_state["error"]
+            assert tree_state["rows"] >= 3, f"the live tree rendered {tree_state['rows']} treeitems"
+            assert not tree_state["mismatched"], f"aria-level disagrees with the painted indent: {tree_state['mismatched'][:3]}"
+            assert tree_state["leavesWithExpanded"] == 0, "a leaf row announces aria-expanded"
+            assert tree_state["selected"] <= 1, f"{tree_state['selected']} rows claim aria-selected=true"
+            assert tree_state["adResolves"] in (True, None), f"aria-activedescendant names {tree_state['ad']!r}, which is not in the DOM"
+            done("the live tree owns treeitems whose aria-level matches the painted indent (A-23)")
+
+            # Focus visibility, measured in the engine. tests/ui-safety.js computes the ring's contrast from the
+            # tokens; this proves the declaration survives the cascade, which is the half a stylesheet reader
+            # cannot know. Surfaces that need a modal open are probed with the markup the modal itself renders.
+            rings = page.evaluate(
+                """() => {
+                  const targets = [
+                    ['.chk-add-form', 'input'], ['.cmdk-input-row', 'input'], ['.vars-search-box', 'input'],
+                    ['.rfd-search', 'input'], [null, '.ws-rename-input']
+                  ];
+                  const out = [];
+                  for (const [wrapper, inner] of targets) {
+                    let el = wrapper ? document.querySelector(`${wrapper} ${inner}`) : document.querySelector(inner);
+                    let synthetic = false;
+                    if (!el) {
+                      synthetic = true;
+                      const host = document.createElement('div');
+                      if (wrapper) { host.className = wrapper.slice(1); el = document.createElement(inner); }
+                      else {
+                        // .ws-rename-input is an <input> in the app. A synthetic div is not focusable, so it
+                        // needs a tabindex or :focus never matches and the probe reports a missing ring.
+                        host.className = inner.slice(1); host.tabIndex = -1; el = host;
+                      }
+                      if (wrapper) host.appendChild(el);
+                      document.body.appendChild(host);
+                      host.dataset.synthetic = '1';
+                    }
+                    el.focus();
+                    const cs = getComputedStyle(el);
+                    out.push({
+                      selector: `${wrapper || ''} ${inner}`.trim(), synthetic,
+                      outlineStyle: cs.outlineStyle, outlineWidth: cs.outlineWidth, outlineColor: cs.outlineColor,
+                      boxShadow: cs.boxShadow, borderColor: cs.borderTopColor, tagName: el.tagName
+                    });
+                    el.blur();
+                    if (synthetic) document.querySelector('[data-synthetic="1"]')?.remove();
+                  }
+                  return out;
+                }"""
+            )
+            for ring in rings:
+                visible = ring["outlineStyle"] != "none" and float(ring["outlineWidth"].replace("px", "") or 0) > 0
+                if not visible:
+                    visible = "inset 0 0 0" in ring["boxShadow"] or (ring["boxShadow"] not in ("none", ""))
+                assert visible, f"{ring['selector']} shows no focus indicator in Chromium: {ring}"
+            done(f"{len(rings)} borderless inputs show a computed focus ring in Chromium (A-22)")
+
+            # A-25: the dashboard list layout used to be the mouse-only twin of the keyboard-operable grid card.
+            # The dashboard opens in grid layout unless the preference was saved, so the list layout is seeded the
+            # way a user seeds it — by writing the store the component reads. The key name comes out of
+            # src/lib/storage.ts rather than being retyped here: a fixture that guesses a key writes somewhere the
+            # app never looks, and then the check passes while proving nothing.
+            prefs_key = re.search(
+                r"const DASHBOARD_VIEW_KEY = '([^']+)'",
+                (pathlib.Path(__file__).resolve().parents[1] / "src" / "lib" / "storage.ts").read_text(encoding="utf-8"),
+            ).group(1)
+            page.evaluate(
+                "key => localStorage.setItem(key, JSON.stringify({ layout: 'list', sort: 'recent', grouping: 'file' }))",
+                prefs_key,
+            )
+            page.goto(base_url, wait_until="networkidle")
+            list_rows = page.evaluate(
+                """() => Array.from(document.querySelectorAll('.ws-list-row')).map(r => ({
+                     role: r.getAttribute('role'), tab: r.getAttribute('tabindex'), label: r.getAttribute('aria-label') }))"""
+            )
+            assert list_rows, "the list layout rendered no rows in Chromium — the dashboard changed shape"
+            for row in list_rows:
+                assert row["role"] == "button" and row["tab"] == "0", f"list row is not keyboard reachable: {row}"
+            # Hand the preference back: every section below assumes the grid layout this file has always used.
+            page.evaluate("key => localStorage.removeItem(key)", prefs_key)
+            page.goto(base_url, wait_until="networkidle")
+            page.locator(".ws-card, .ws-list-row").first.click()
+            page.locator("[role='tree'][aria-label='Layer hierarchy']").wait_for(state="visible", timeout=10000)
+            done(f"{len(list_rows)} dashboard list rows are tabbable with a role and a label (A-25)")
+
+            # Leave the page in the state section 6 expects. This section pressed 1/= and left the desktop
+            # artboard at 100%, and the mobile checks below measure sideways scroll — a zoom the previous
+            # section happened to leave behind is exactly the kind of coupling that turns a green suite into a
+            # flaky one, so the state is rebuilt rather than inherited (same entry pattern as section 7).
+            page.goto(base_url, wait_until="networkidle")
+            page.locator(".ws-card").first.click()
+            page.locator("[role='tree'][aria-label='Layer hierarchy']").wait_for(state="visible", timeout=10000)
 
             # 6. Mobile / Narrow-Tablet Responsive Slide-Over Drawers (390x844)
             page.set_viewport_size({"width": 390, "height": 844})
@@ -426,8 +869,8 @@ def run_suite() -> None:
                 f"mobile dock buttons are below the 24x24 target minimum: {open_metrics['smallTargets']}"
             )
             page.locator(".mobile-drawer-backdrop").click(position={"x": 16, "y": 420})
-            print(
-                "  ✓ Mobile (390x844) slide-over drawers, backdrop dismissal, no sideways scroll "
+            done(
+                "Mobile (390x844) slide-over drawers, backdrop dismissal, no sideways scroll "
                 f"(scrollWidth {metrics['scrollWidth']}px, range {metrics['maxScrollLeft']}px) and ≥24px dock targets"
             )
 
@@ -494,8 +937,8 @@ def run_suite() -> None:
             assert not font_failures, f"font requests the browser could not load: {font_failures}"
             page.keyboard.press("Escape")
             preview.wait_for(state="hidden", timeout=5000)
-            print(
-                f"  \u2713 Webfonts: {len(font_requests)} css2 request(s) from the running app, every one"
+            done(
+                f"Webfonts: {len(font_requests)} css2 request(s) from the running app, every one"
                 " a family Google hosts at a weight it publishes; canvas stack and preview <link> agree"
             )
 
@@ -531,7 +974,7 @@ def run_suite() -> None:
             page.locator(".pg-modal-live").wait_for(state="visible", timeout=10000)
             page.keyboard.press("Escape")
             context.set_offline(False)
-            print("  ✓ PWA Manifest, Service Worker precache & full Offline Mode reload/inspection")
+            done("PWA Manifest, Service Worker precache & full Offline Mode reload/inspection")
 
             # 9. Figma handoff entry: empty workspace, and the paste prompt retires on arrival.
             #    Fresh context because sections 1-8 touched IndexedDB and offline mode.
@@ -583,7 +1026,7 @@ def run_suite() -> None:
                 code,
             )
             hpage.wait_for_function("() => document.body.innerText.includes('Screens (1)')", timeout=8000)
-            print("  ✓ Figma handoff opens an empty workspace and the paste prompt retires on arrival")
+            done("Figma handoff opens an empty workspace and the paste prompt retires on arrival")
 
             # 9. Reduced motion, measured in the engine rather than read out of the stylesheet. The CSS check in
             # tests/ui-safety.js can tell that the block exists and that `.spin` is named inside it; it cannot
@@ -634,12 +1077,13 @@ def run_suite() -> None:
                 f"the busy spinner stopped meaning busy under reduced motion ({calm['animCount']})"
             )
             assert normal["animCount"] == "infinite", "the spinner loop is the baseline, not the exception"
-            print("  ✓ Reduced motion collapses transitions but keeps the spinner's busy loop")
+            done("Reduced motion collapses transitions but keeps the spinner's busy loop")
 
             browser.close()
 
         assert not page_errors, f"Uncaught JS page errors detected: {page_errors}"
-        print("\nSummary: All 10 real-browser Playwright E2E checks PASSED (0 JS errors).\n")
+        done("Zero uncaught JavaScript page errors across the entire flow")
+        print(f"\nSummary: All {len(checks)} real-browser Playwright E2E checks PASSED (0 JS errors).\n")
     finally:
         httpd.shutdown()
         httpd.server_close()

@@ -83,6 +83,7 @@ try {
       path.join(WEB_DIR, 'src/lib/figmaAuth.ts'),
       path.join(WEB_DIR, 'src/lib/mcpClient.ts'),
       path.join(WEB_DIR, 'src/lib/imageFill.ts'),
+      path.join(WEB_DIR, 'src/lib/keys.ts'),
       path.join(WEB_DIR, 'src/lib/projects.ts'),
       path.join(WEB_DIR, 'src/lib/figmaApi.ts'),
       path.join(WEB_DIR, 'src/lib/strokes.ts'),
@@ -104,6 +105,7 @@ try {
       path.join(WEB_DIR, 'src/lib/sharedProject.ts'),
       path.join(WEB_DIR, 'src/lib/handoff.ts'),
       path.join(WEB_DIR, 'src/components/ComponentPlaygroundModal.tsx'),
+      path.join(WEB_DIR, 'src/components/LeftSidebar.tsx'),
       path.join(WEB_DIR, 'src/components/TrustSecurityModal.tsx'),
       path.join(WEB_DIR, 'src/components/WorkspaceHome.tsx'),
       path.join(WEB_DIR, 'src/components/ArtboardVectorView.tsx'),
@@ -182,6 +184,9 @@ try {
   const { ShareModal } = await loadBuilt('components/ShareModal.js');
   const { TeamWorkspacePanel } = await loadBuilt('components/TeamWorkspacePanel.js');
   const { TransferModal } = await loadBuilt('components/TransferModal.js');
+  const { LeftSidebar } = await loadBuilt('components/LeftSidebar.js');
+
+  const keysMod = await loadBuilt('lib/keys.js');
 
   const screen = demoMod.DEMO_SCREENS[0];
 
@@ -636,6 +641,203 @@ try {
 
     delete process.env.FIGMA_CLIENT_ID;
     delete process.env.FIGMA_CLIENT_SECRET;
+  });
+
+
+  // -------------------- 6b. Keyboard focus scoping (A-01, A-02) --------------------
+  await runTest('Keys: canvas shortcuts yield to selects, contenteditable and any real focus target', async () => {
+    const { JSDOM } = await import(pathToFileURL(path.join(WEB_DIR, 'node_modules/jsdom/lib/api.js')).href);
+    const dom = new JSDOM('<!doctype html><html><body><div id="app"></div></body></html>');
+    const d = dom.window.document;
+    const el = (html) => {
+      const holder = d.createElement('div');
+      holder.innerHTML = html;
+      return holder.firstElementChild;
+    };
+
+    // --- 1. the elements the old `instanceof` list forgot. These are built from a *different realm* than the
+    //         node global, which is exactly the condition `instanceof HTMLInputElement` degrades under — the
+    //         studio's own handlers run against the real window, but a check that can only answer "no" when the
+    //         element comes from elsewhere is a check no test can exercise.
+    const select = el('<select><option>a</option></select>');
+    assert.equal(keysMod.isTextEntryTarget(select), true, 'a <select> is a typing domain: letters jump between options');
+    assert.equal(keysMod.isControlTarget(select), true, 'and it is a control, so no shortcut may fire while it has focus');
+    const editable = el('<div contenteditable="true"></div>');
+    assert.equal(keysMod.isTextEntryTarget(editable), true, 'contenteditable is typing');
+    assert.equal(keysMod.isTextEntryTarget(el('<div contenteditable="false"></div>')), false, 'contenteditable="false" is not');
+    assert.equal(keysMod.isTextEntryTarget(el('<input>')), true);
+    assert.equal(keysMod.isTextEntryTarget(el('<textarea></textarea>')), true);
+
+    // --- 2. controls that are not form elements
+    for (const html of ['<button>ok</button>', '<a href="#x">link</a>', '<div role="combobox"></div>', '<div role="option"></div>', '<span role="switch"></span>']) {
+      assert.equal(keysMod.isControlTarget(el(html)), true, `${html} owns its keys`);
+    }
+    assert.equal(keysMod.isControlTarget(el('<a>no href</a>')), false, 'an anchor without href is not a control');
+    assert.equal(keysMod.isControlTarget(el('<div>plain</div>')), false, 'a plain div is not a control');
+    // A control nested in a container: the guard must look at ancestors, not just the event target, because
+    // keydown fires on the focused element but children of a widget are what the pointer is over.
+    const nested = el('<div class="outer"><div class="inner">x</div></div>');
+    assert.equal(keysMod.isControlTarget(nested.firstElementChild), false);
+    const inButton = el('<button><span class="lbl">go</span></button>');
+    assert.equal(keysMod.isTextEntryTarget(inButton.querySelector('.lbl')), false, 'a label inside a button is not typing');
+    assert.equal(keysMod.isControlTarget(inButton.querySelector('.lbl')), true, 'but it is inside a control');
+
+    // --- 3. the canvas is the only place that may take Tab / Enter
+    const canvas = el('<div data-canvas-focus-root tabindex="0"><svg></svg></div>');
+    assert.equal(keysMod.isCanvasFocused(canvas), true, 'the focus root itself');
+    assert.equal(keysMod.isCanvasFocused(canvas.querySelector('svg')), true, 'and anything inside it');
+    assert.equal(keysMod.isCanvasFocused(d.body), false, 'the document body is not the canvas — Tab must move focus there');
+    assert.equal(keysMod.isCanvasFocused(el('<div class="panel"></div>')), false);
+    assert.equal(keysMod.isCanvasFocused(null), false, 'a null target must not throw');
+    assert.equal(keysMod.isControlTarget(null), false);
+    assert.equal(keysMod.isTextEntryTarget({ notAnElement: true }), false, 'a non-element target must not throw either');
+
+    // --- 4. the off switch persists, defaults to on, and survives a storage that refuses to answer
+    const prevLS = globalThis.localStorage;
+    try {
+      const mem = new Map();
+      globalThis.localStorage = {
+        getItem: k => (mem.has(k) ? mem.get(k) : null),
+        setItem: (k, v) => mem.set(k, String(v)),
+        removeItem: k => mem.delete(k)
+      };
+      assert.equal(keysMod.readKeyboardNav(), true, 'canvas navigation is on by default — it is the documented behaviour');
+      keysMod.writeKeyboardNav(false);
+      assert.equal(keysMod.readKeyboardNav(), false, 'off must survive a reload');
+      keysMod.writeKeyboardNav(true);
+      assert.equal(keysMod.readKeyboardNav(), true);
+      globalThis.localStorage = {
+        getItem: () => { throw new Error('SecurityError'); },
+        setItem: () => { throw new Error('QuotaExceeded'); },
+        removeItem: () => {}
+      };
+      assert.equal(keysMod.readKeyboardNav(), true, 'a storage that throws must not disable the studio');
+      keysMod.writeKeyboardNav(false); // must not throw
+    } finally {
+      if (prevLS === undefined) delete globalThis.localStorage;
+      else globalThis.localStorage = prevLS;
+    }
+
+    // --- 5. the handlers actually consult the helpers, and the A-02 dependency is present
+    const app = fs.readFileSync(path.join(WEB_DIR, 'src', 'App.tsx'), 'utf8');
+    const rawHandler = app.slice(app.indexOf('const onKeyDown = (e: KeyboardEvent)'), app.indexOf("window.addEventListener('keydown', onKeyDown)"));
+    // Comments stripped, for the reason the CSS scanner needed the same treatment: the explanation of why the
+    // two-tag test was wrong *quotes* it, and a source check that reads prose fails on documentation instead of on
+    // code. The assertion is about statements.
+    const handler = rawHandler.split('\n').filter(l => !l.trim().startsWith('//')).join('\n');
+    assert.ok(handler.includes('isTextEntryTarget(e.target)'), 'the keydown path must use the role-aware guard');
+    assert.ok(!/instanceof HTMLInputElement/.test(handler), 'and not the two-tag test that missed <select>');
+    assert.ok(handler.includes('isCanvasFocused(e.target)'), 'Tab/Enter must be scoped to the canvas');
+    assert.ok(handler.includes('if (!keyboardNav) return;'), 'the off switch must be honoured');
+    const deps = app.slice(app.indexOf("window.addEventListener('keydown', onKeyDown)"));
+    const depBlock = deps.slice(0, deps.indexOf(']);'));
+    assert.ok(/showTeamWorkspace,/.test(depBlock), 'A-02: showTeamWorkspace must be a dependency of the keydown effect');
+    assert.ok(/keyboardNav,/.test(depBlock), 'the toggle must rebind the handler when it changes');
+    const canvasSrc = fs.readFileSync(path.join(WEB_DIR, 'src', 'components', 'InspectCanvas.tsx'), 'utf8');
+    assert.ok(/data-canvas-focus-root/.test(canvasSrc), 'the canvas must expose the focus root');
+    assert.ok(/tabIndex=\{0\}/.test(canvasSrc), 'the focus root has to be focusable at all');
+    // Panning calls preventDefault() on mousedown to stop text selection, which also cancels the browser's focus
+    // step. Without the explicit focus() a user who pans and then presses Tab is outside the canvas and does not
+    // know it — the shortcut silently stops working rather than failing loudly.
+    const panBlock = canvasSrc.slice(canvasSrc.indexOf('const handleMouseDown'), canvasSrc.indexOf('const hoverRafRef'));
+    assert.ok(/e\.preventDefault\(\);\s*viewportRef\.current\?\.focus\(\);/.test(panBlock), 'a pan must focus the canvas it started on');
+  });
+
+  // -------------------- 6c. Contrast honesty (G-06, G-07) --------------------
+  await runTest('A11y: unmeasurable contrast is reported as unmeasurable, never as AAA Pass', async () => {
+    const text = (over) => ({
+      id: 't1', name: 'Label', type: 'TEXT', x: 0, y: 0, width: 120, height: 20,
+      typography: { fontSize: 16, fontWeight: 400, lineHeight: 20, fontFamily: 'Inter' },
+      fills: [{ type: 'SOLID', color: '#111111' }],
+      ...over
+    });
+    const auditOf = (layer) => a11yMod.runA11yAudit(
+      { id: 'r', name: 'R', type: 'FRAME', x: 0, y: 0, width: 390, height: 800, children: [layer] }, '#FFFFFF'
+    ).filter(f => f.category === 'contrast');
+
+    // --- 1. ratios: the arithmetic that NaN used to fake
+    assert.ok(Number.isFinite(a11yMod.contrastRatio('#000000', '#FFFFFF')), 'black on white still measures');
+    assert.equal(a11yMod.contrastRatio('#000000', '#FFFFFF'), 21);
+    assert.equal(a11yMod.contrastRatio('not-a-colour', '#FFFFFF'), null, 'an unreadable colour is null, not a verdict');
+    assert.equal(a11yMod.contrastRatio(null, '#FFFFFF'), null);
+    assert.equal(a11yMod.contrastRatio('#FFFFFF', null), null);
+    const rgba = a11yMod.contrastRatio('rgba(0, 0, 0, 0.5)', '#FFFFFF');
+    assert.ok(Number.isFinite(rgba), `rgba() must measure as a real number (got ${rgba})`);
+    // #000 at 50% over #fff is #808080, which measures 3.95:1 — the point is not the exact figure but that it is a
+    // real number in the range the maths predicts, rather than the 21:1 of opaque black or the NaN of the old parser.
+    assert.ok(rgba > 3.5 && rgba < 4.5, `50% black on white should land near 4:1, got ${rgba}`);
+    assert.notEqual(rgba, a11yMod.contrastRatio('#000000', '#FFFFFF'), 'alpha must actually change the measurement');
+    // Alpha is composited, not ignored: 15% white on white is invisible, and must not read as 21:1.
+    const ghost = a11yMod.contrastRatio('rgba(255, 255, 255, 0.15)', '#FFFFFF');
+    assert.ok(ghost < 1.4, `white at 15% on white is nearly invisible, measured ${ghost}:1`);
+    assert.ok(a11yMod.contrastRatio('red', '#FFFFFF') !== null, 'named colours parse');
+    assert.ok(a11yMod.contrastRatio('#ffffffff', '#FFFFFF') !== null, '8-digit hex parses');
+
+    // --- 2. the shipped failure: a TEXT layer in rgba() used to be graded AAA
+    const rgbaFinding = auditOf(text({ fills: [{ type: 'SOLID', color: 'rgba(17, 17, 17, 1)' }] }));
+    assert.equal(rgbaFinding.length, 1, 'one contrast finding');
+    assert.ok(!/NaN/.test(rgbaFinding[0].title), `no NaN may appear in a verdict (got "${rgbaFinding[0].title}")`);
+    assert.ok(rgbaFinding[0].severity === 'pass' && /AA/.test(rgbaFinding[0].title), '#111 in rgba() form is genuinely high contrast');
+    const unreadable = auditOf(text({ fills: [{ type: 'SOLID', color: 'brand-blue-400' }] }));
+    assert.equal(unreadable.length, 1, 'an unparseable colour still produces exactly one finding');
+    assert.equal(unreadable[0].severity, 'warning', 'and it is a warning, not a pass');
+    assert.match(unreadable[0].title, /not measurable/i); // (assert.match takes value-then-pattern, not the reverse)
+    assert.ok(!/AAA|Pass/.test(unreadable[0].title), 'the word "Pass" must not appear for an unmeasured colour');
+    // Semi-transparent fills were blended through the same broken parser, producing `#NaNNaNNaN`.
+    const blended = auditOf(text({ opacity: 0.4, fills: [{ type: 'SOLID', color: 'rgba(0,0,0,0.9)' }] }));
+    assert.ok(blended.length === 1 && !/NaN/.test(blended[0].title), `opacity blending cannot produce NaN (${blended[0]?.title})`);
+
+    // --- 3. "large text" means WCAG's sizes, not 18px (G-07)
+    // 3.5:1 fails AA for normal text and passes the large-text bar; the boundary is where the two differ.
+    const mid = auditOf(text({ typography: { fontSize: 20, fontWeight: 400, lineHeight: 24, fontFamily: 'Inter' }, fills: [{ type: 'SOLID', color: '#808080' }] }));
+    assert.equal(mid[0].severity, 'error', '20px regular at 3.95:1 fails the normal-text bar the old rule treated as large');
+    const big = auditOf(text({ typography: { fontSize: 24, fontWeight: 400, lineHeight: 30, fontFamily: 'Inter' }, fills: [{ type: 'SOLID', color: '#959595' }] }));
+    assert.ok(big[0].severity !== 'error', `24px text at ~3:1 meets the large-text AA bar (${big[0].title})`);
+    const bold = auditOf(text({ typography: { fontSize: 19, fontWeight: 700, lineHeight: 24, fontFamily: 'Inter' }, fills: [{ type: 'SOLID', color: '#959595' }] }));
+    assert.ok(bold[0].severity !== 'error', '18.66px bold is large text by definition (14pt)');
+    assert.ok(auditOf(text({ typography: { fontSize: 18, fontWeight: 700, lineHeight: 24, fontFamily: 'Inter' }, fills: [{ type: 'SOLID', color: '#959595' }] }))[0].severity === 'error', '18px bold is not — the old rule said it was');
+
+    // --- 4. touch targets: AA at 24, the 44 figure labelled for what it is
+    const touch = (w, h) => a11yMod.runA11yAudit(
+      { id: 'r', name: 'R', type: 'FRAME', x: 0, y: 0, width: 390, height: 800, children: [
+        { id: 'b', name: 'Icon', type: 'FRAME', componentName: 'Button/Icon', x: 0, y: 0, width: w, height: h, children: [] }
+      ] }, '#FFFFFF'
+    ).filter(f => f.category === 'touch-target');
+    assert.equal(touch(20, 20)[0].severity, 'error', 'below 24×24 fails WCAG 2.2 AA (2.5.8)');
+    assert.match(touch(20, 20)[0].detail, /2\.5\.8/, 'and says which criterion');
+    assert.equal(touch(30, 30)[0].severity, 'warning', '30px meets AA; the 44px recommendation is AAA/HIG');
+    assert.match(touch(30, 30)[0].detail, /Meets WCAG 2\.2 AA/, 'the report must not call an AA pass a WCAG miss');
+    assert.equal(touch(48, 48).length, 0, '48×48 clears every bar');
+
+    // --- 5. the handoff review cannot silently drop the new state. The panel showing a warning is half the fix;
+    //         the artefact a developer reads is the other half, and it had no branch for "unknown" at all.
+    const reviewMod = await loadBuilt('lib/review.js');
+    const deck = demoMod.DEMO_SCREENS[0];
+    const onlyUnmeasurable = {
+      ...deck,
+      backgroundColor: '#FFFFFF',
+      root: { ...deck.root, children: [text({ fills: [{ type: 'SOLID', color: 'brand-blue-400' }] })] }
+    };
+    const rev = reviewMod.buildHandoffReview(onlyUnmeasurable);
+    assert.equal(rev.stats.contrastUnmeasured, 1, 'the unmeasurable count has to survive into the review stats');
+    assert.equal(rev.stats.contrastFailures, 0, 'an unmeasured colour is not also counted as a failure');
+    const a11yRow = rev.items.find(i => i.id === 'review-a11y');
+    assert.ok(a11yRow, 'the review must still emit its accessibility row');
+    assert.match(a11yRow.label, /contrast/i);
+    assert.match(a11yRow.label, /cannot be measured|unmeasured/i, (
+      `the row has to name the unmeasured colours rather than stay silent, got: ${a11yRow.label}`
+    ));
+    assert.match(a11yRow.level, /^(note|fix)$/, 'an unverified colour is not a pass for the reviewer');
+    assert.equal(a11yRow.level, 'note', 'nothing failed AA here, so the row must not be escalated to a fix');
+    // and a clean screen must not grow a row out of nothing
+    const cleanScreen = {
+      ...deck,
+      backgroundColor: '#FFFFFF',
+      root: { ...deck.root, children: [text({ fills: [{ type: 'SOLID', color: '#111111' }] })] }
+    };
+    const cleanRev = reviewMod.buildHandoffReview(cleanScreen);
+    assert.equal(cleanRev.stats.contrastUnmeasured, 0, 'measurable text is not reported as unknown');
+    assert.equal(cleanRev.stats.contrastFailures, 0, 'and high-contrast text is not a failure');
   });
 
   // -------------------- 1b. MCP output as an attack surface (S-12) --------------------
@@ -7189,6 +7391,105 @@ try {
       console.log(`      asset export: ${collectScreenAssets(deck).length} assets, tidy saved ${demoSavings} B on the demo fixture set`);
     }
   );
+
+  // -------------------- 7b. ARIA in rendered output (audit pass 2: A-23, A-24, A-25) --------------------
+  //
+  // These are rendered-DOM assertions, not source greps, because the defect was in the output. A-23 was a
+  // container announcing `role="tree"` while nothing it owned announced `treeitem` — a keyboard widget that a
+  // screen reader sees as an empty box. Grepping JSX for `role="treeitem"` would have caught that once, but the
+  // contract that actually matters is the one only the render can show: that `aria-level` agrees with the pixel
+  // indent that used to be the only place depth lived, that exactly one row is `aria-selected`, that a leaf
+  // carries no `aria-expanded`, and that `aria-activedescendant` never names a row the virtualized list dropped.
+  await runTest('the layer tree, the dashboard rows and the file picker are operable without a mouse', async () => {
+    const noop = () => {};
+    const attrs = tag => Object.fromEntries([...tag.matchAll(/([A-Za-z-]+)="([^"]*)"/g)].map(m => [m[1], m[2]]));
+    const kids = new Map();
+    (function walk(node, depth) {
+      kids.set(node.id, { hasChildren: Boolean(node.children && node.children.length), depth });
+      for (const c of node.children || []) walk(c, depth + 1);
+    })(screen.root, 0);
+
+    const sidebar = id => renderToStaticMarkup(
+      React.createElement(LeftSidebar, {
+        width: 260, screens: [screen], activeScreen: screen, selectedId: id, hoveredId: null, unit: 'px',
+        theme: 'dark', showReadyFeed: false, onToggleReadyFeed: noop, onGoHome: noop, onResizeWidth: noop,
+        onUnitChange: noop, onToggleTheme: noop, onCollapse: noop, onOpenCmdK: noop, onOpenShortcuts: noop,
+        onSelectLayer: noop, onHoverLayer: noop, onSelectScreen: noop, onStatusChange: noop,
+        onDeleteScreen: noop, onOpenImport: noop
+      })
+    );
+
+    const selectedId = [...kids.entries()].find(([, v]) => v.hasChildren && v.depth > 0)?.[0];
+    assert.ok(selectedId, 'the demo deck needs a nested container with children to test the tree against');
+    const html = sidebar(selectedId);
+    const rows = [...html.matchAll(/<div class="tree-row[^>]*>/g)].map(m => attrs(m[0]));
+    assert.ok(rows.length >= 3, `expected the demo tree to render several rows, got ${rows.length}`);
+    assert.ok(rows.every(r => r.role === 'treeitem'), 'every row inside role="tree" must own role="treeitem"');
+
+    for (const row of rows) {
+      const level = Number(row['aria-level']);
+      const pad = Number(/padding-left:\s*(\d+(?:\.\d+)?)px/.exec(row.style)?.[1]);
+      // The whole point of A-23: depth was carried *only* by padding. 8 + depth * 14 is the shipped indent, so
+      // aria-level must agree with it row by row or the announcement describes a different tree than the eye.
+      assert.equal(level, (pad - 8) / 14 + 1, `aria-level ${level} does not match the ${pad}px indent for "${row.id}"`);
+      const node = kids.get(row.id.replace(/^tree-item-/, ''));
+      if (node.hasChildren) {
+        assert.ok(row['aria-expanded'] === 'true' || row['aria-expanded'] === 'false', 'a container row must expose its expanded state');
+      } else {
+        assert.ok(row['aria-expanded'] === undefined, `leaf "${row.id}" carries aria-expanded, which tells a screen reader it opens`);
+      }
+    }
+    assert.equal(rows.filter(r => r['aria-selected'] === 'true').length, 1, 'exactly one row is selected');
+
+    const treeTag = attrs(/<div class="tree-scroll"[^>]*>/.exec(html)?.[0] || '');
+    assert.equal(treeTag.role, 'tree');
+    assert.ok(treeTag.tabindex === '0', 'the tree container must be reachable by Tab');
+    const active = treeTag['aria-activedescendant'];
+    assert.ok(active, 'the tree must point at the selected row');
+    assert.ok(rows.some(r => r.id === active), `aria-activedescendant names ${active}, which is not in the rendered rows`);
+    // Rows are virtualized. A selection outside the rendered slice must drop the attribute, not point at nothing.
+    const ghost = sidebar('node-that-does-not-exist');
+    assert.ok(!/aria-activedescendant=/.test(ghost), 'aria-activedescendant named a row that was never rendered');
+    // README:134 promises Enter or Space activates a layer row. The behaviour needs a live keydown (the browser
+    // suite covers it against Chromium); this keeps the handler from losing the branch silently.
+    const src = fs.readFileSync(path.join(WEB_DIR, 'src/components/LeftSidebar.tsx'), 'utf8');
+    assert.ok(/if \(e\.key === 'Enter' \|\| e\.key === ' '\)/.test(src), 'handleTreeKeyDown no longer activates a row on Enter/Space, and README:134 still promises it');
+
+    const listHtml = (() => {
+      const keySrc = fs.readFileSync(path.join(WEB_DIR, 'src/lib/storage.ts'), 'utf8');
+      const key = /const DASHBOARD_VIEW_KEY = '([^']+)'/.exec(keySrc)?.[1];
+      assert.ok(key, 'the dashboard prefs key literal moved; this fixture reads it from the source on purpose');
+      const saved = globalThis.localStorage;
+      const store = new Map([[key, JSON.stringify({ layout: 'list', sort: 'recent', grouping: 'file' })]]);
+      globalThis.localStorage = { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
+      try {
+        return renderToStaticMarkup(React.createElement(WorkspaceHome, {
+          screens: [screen], recentsMap: {}, pinnedIds: [], lastActiveScreen: screen, hasVisitedEditor: true,
+          theme: 'dark', onOpenScreen: noop, onShareScreen: noop, onTogglePin: noop, onDuplicateScreen: noop,
+          onRenameScreen: noop, onStatusChange: noop, onDeleteScreen: noop, onOpenImport: noop,
+          onQuickImportUrl: noop, onNotify: noop, onToggleTheme: noop, onOpenCmdK: noop, onOpenShortcuts: noop
+        }));
+      } finally {
+        if (saved === undefined) delete globalThis.localStorage;
+        else globalThis.localStorage = saved;
+      }
+    })();
+    const listRows = [...listHtml.matchAll(/<div class="ws-list-row"[^>]*>/g)].map(m => attrs(m[0]));
+    assert.ok(listRows.length > 0, 'the list layout rendered no rows — the fixture or the component changed');
+    for (const row of listRows) {
+      assert.equal(row.role, 'button', 'a dashboard list row is an action, so it needs a role');
+      assert.equal(row.tabindex, '0', 'A-25: the list row was mouse-only while its grid twin was already Tab-reachable');
+      assert.ok(row['aria-label'], 'a row with no text of its own would announce as nothing');
+    }
+
+    const fileHtml = renderToStaticMarkup(
+      React.createElement(TransferModal, { initialTab: 'file', onClose: noop, onImport: noop })
+    );
+    const fileInput = /<input[^>]*type="file"[^>]*>/g.exec(fileHtml);
+    assert.ok(fileInput, 'the file tab renders no file input at all');
+    assert.ok(!/\bhidden\b/.test(fileInput[0]), 'A-24: a hidden file input is not in the tab order, so the picker cannot be reached without a mouse');
+    assert.ok(/<label class="fig-file-btn"/.test(fileHtml), 'the file input needs a label that is visibly a button');
+  });
 
   // Computed AFTER every suite has run: hoisting this above a runTest call hides that suite's failures
   // from the summary and from the exit code, which is how a green CI once shipped a red assertion.

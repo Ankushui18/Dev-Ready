@@ -370,3 +370,10 @@ Without touching `devready-plugin/`:
 1. In Figma Desktop: **Plugins → Development → Import plugin from manifest…**
 2. Select `web/figma-bridge-plugin/manifest.json`.
 3. Paste your deployed Vercel URL (or `http://localhost:5173`), select any frame, and click **Open in DevReady Studio ↗**.
+
+If the panel opens and looks themed but the button does nothing, the plugin's main thread never evaluated: open
+**Plugins → Development → Open console**. A `SyntaxError: possible import expression rejected` line means Figma's
+sandbox scanner tripped on source *text* — it reads a plugin without parsing it, so that word beside a
+parenthesis or a `//` bricks the whole plugin even inside a comment, and the UI iframe loads regardless, which is
+why it looks alive. The `figma sandbox` checks in `npm test` scan every manifest's `main` script for those
+sequences; if you are on a local copy older than this fix, `git pull` and re-import the manifest.

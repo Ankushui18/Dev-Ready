@@ -36,12 +36,17 @@ def check(name, ok, detail=''):
     if not ok: failures.append(name)
 
 def contrast_violations(pg):
+    # Widened from a single rule (audit pass 2, E-12). The name said "contrast" while the file said
+    # `values: ['color-contrast']`: every ARIA rule axe ships was switched off, which is how a `role="tree"`
+    # container with no treeitems could live behind this check for its whole life. `aria-required-children`
+    # alone would have caught it on the day it shipped. Verified against devready-plugin/ui.html in jsdom with
+    # the same axe build: 0 violations, 18 passes under the full A/AA tag set.
     # The coloured "Aa" chips intentionally reproduce the design's own failing
     # contrast; generated previews are not the plugin chrome. Check everything else.
     return pg.evaluate("""async () => {
       const context = { exclude: [['.a-sw'], ['iframe']] };
-      const r = await axe.run(context, { runOnly: { type: 'rule', values: ['color-contrast'] } });
-      return r.violations.flatMap(v => v.nodes.map(n => ({ target: n.target, summary: n.failureSummary })));
+      const r = await axe.run(context, { runOnly: { type: 'tags', values: ['wcag2a', 'wcag2aa'] } });
+      return r.violations.flatMap(v => v.nodes.map(n => ({ rule: v.id, target: n.target, summary: n.failureSummary })));
     }""")
 
 def text_contrast(pg, selector, pseudo=None, background=None):
@@ -176,6 +181,26 @@ with sync_playwright() as p:
         if control.count(): control.focus()
         visible_focus = control.count() and control.evaluate("el => el.matches(':focus-visible') && getComputedStyle(el).opacity === '1'")
         check(label + ' action is visible when keyboard-focused', bool(visible_focus))
+    # The generated-code block is the longest content in the panel and it scrolls in both axes, so a keyboard
+    # user has to be able to reach it *and* move it. The widened axe run asserts the first half
+    # (scrollable-region-focusable); the second half needs real keys against a real scroll container, because
+    # "focusable" and "scrollable by keyboard" are different promises — a tabindex on a div that swallows
+    # arrows would satisfy axe and still leave the code below the fold unreachable.
+    if not pg.locator('.code pre').count():
+        pg.evaluate("S.view = 'code'; S.closed = {}; render()")
+    code = pg.locator('.code pre').first
+    check('generated code region exists to be reached', code.count() > 0)
+    code.evaluate("el => { el.scrollTop = 0; el.scrollLeft = 0; el.focus(); }")
+    check('generated code region takes keyboard focus and shows it',
+          code.evaluate("el => el === document.activeElement && el.matches(':focus-visible')"))
+    room = code.evaluate("el => ({ x: el.scrollWidth - el.clientWidth, y: el.scrollHeight - el.clientHeight })")
+    if room['x'] > 4 or room['y'] > 4:
+        axis = 'x' if room['x'] > 4 else 'y'
+        code.evaluate("el => el.focus()")
+        pg.keyboard.press('ArrowRight' if axis == 'x' else 'ArrowDown')
+        pg.keyboard.press('End')
+        moved = code.evaluate("el => el." + ('scrollLeft' if axis == 'x' else 'scrollTop'))
+        check('arrow keys move the generated code region', moved > 0, f'{axis} offset {moved} of room {room[axis]}')
     menu = pg.locator('[data-act="lang-menu"]').first
     menu.focus(); pg.keyboard.press('Enter')
     check('Enter opens menu and focuses its first item', menu.get_attribute('aria-expanded') == 'true' and pg.evaluate("document.activeElement.matches('#menu [role=menuitemradio]')"))

@@ -6,13 +6,20 @@
 
 figma.showUI(__html__, { width: 356, height: 520, themeColors: true });
 
+/*
+ * Figma reads a plugin's main-thread file as TEXT before it runs it, and rejects it outright when a certain
+ * six-letter module keyword sits next to a parenthesis or a comment marker — even inside a comment, and even
+ * inside a string. The failure is silent and total: the plugin never starts. So do not add that word here in
+ * prose; write "pulling tokens over REST", "module loader", or break the word up. tests/run.js (the
+ * "figma sandbox" checks) scans every manifest's main script for those adjacencies and names the line.
+ */
 var DEFAULT_STUDIO_URL = 'https://devready-studio.vercel.app';
 var MAX_NODES = 600;
 var MAX_PNG_BYTES = 2200000; // 2.2 MB ceiling so transfers stay fast & reliable
 // Photos travel as bytes now, and the Plugin API hands them over WITHOUT a REST request
 // (figma.getImageByHash → getBytesAsync). Figma bills `/v1/files`, `/files/:key/nodes` and `/v1/images` as
-// Tier 1, and a free plan or a View seat gets 6–20 of those per MONTH — which is why a token import
-// dead-ends for most users. Two caps keep a copy honest: unique images per deck, and a raw byte ceiling per
+// Tier 1, and a free plan or a View seat gets 6–20 of those per MONTH — which is why pulling tokens
+// over REST dead-ends for most users. Two caps keep a copy honest: unique images per deck, and a byte limit per
 // image, because a 4K background is the designer's file, not the developer's clipboard.
 var MAX_PHOTOS_PER_DECK = 12;
 var MAX_PHOTO_BYTES = 600000;

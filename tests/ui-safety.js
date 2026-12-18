@@ -567,4 +567,426 @@ module.exports = async function uiSafetyTests(record) {
     }
     record('styles', 'the phone layout keeps its 390px geometry: fixed widths clamped, dock targets ≥24px', errs);
   }
+
+  // ==================== CONTRAST AND FOCUS GATE (audit pass 2: A-20 … A-22, E-11) ====================
+  //
+  // This product audits other people's designs for contrast. Until this check existed, nothing in the repo ever
+  // measured its own: `tests/browser.py` runs axe, but only the `color-contrast` rule, only against the plugin
+  // panel, and only where a browser is installed (`.github/workflows/ci.yml:159`). Meanwhile the studio's dim text
+  // token measured **2.99:1** in dark and **2.60:1** in light, `--blue` was painting text at **2.38:1** in light,
+  // and nineteen primary buttons asked for a white label on a saturated fill (**2.90:1** on green, **2.99:1** on
+  // blue) — WCAG 1.4.3 needs 4.5:1. Six audit rows, one missing gate.
+  //
+  // So the gate does not encode my arithmetic, it redoes it: parse the theme blocks out of the stylesheet,
+  // composite every translucent token over every background token the theme ships, and fail the worst pair. Two
+  // details matter. (1) The worst background is not the panel: in dark it is `--bg-hover` (#3e3e3e, the lightest
+  // surface anything dims onto) and in light it is `--bg-canvas` (#e5e5e5, the darkest). Measuring only
+  // `--bg-panel` is how a token can "pass" at 6.65:1 and still fail AA on the row it hovers. (2) `[data-theme=
+  // 'light']` *overrides* the dark block, so both must be checked; that is where `--blue` as text went unnoticed.
+  {
+    const raw = fs.readFileSync(path.join(WEB, 'src', 'styles.css'), 'utf8');
+    // Blank the comments instead of deleting them, so every line number stays true to the file. The other CSS
+    // scanner above strips them outright and cites the wrong lines as a result — prose inside a rule must not be
+    // read as a declaration, and a measurement must still point at the right line.
+    const sheet = raw.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, ' '));
+    const seenErr = new Set();
+    const errs = [];
+    const push = msg => { if (!seenErr.has(msg)) { seenErr.add(msg); errs.push(msg); } };
+    const srgb = v => (v /= 255) <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    const lum = c => 0.2126 * srgb(c[0]) + 0.7152 * srgb(c[1]) + 0.0722 * srgb(c[2]);
+    const ratio = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
+    const hex = c => '#' + c.map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
+    const parseColor = value => {
+      const v = String(value).trim();
+      const rgba = /^rgba?\(([^)]+)\)$/.exec(v);
+      if (rgba) {
+        const p = rgba[1].split(',').map(x => x.trim());
+        return { rgb: [0, 1, 2].map(i => Math.round(Number(p[i]))), alpha: p.length > 3 ? Number(p[3]) : 1 };
+      }
+      const h = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(v);
+      if (!h) return null;
+      let s = h[1];
+      if (s.length === 3) s = s.split('').map(x => x + x).join('');
+      return { rgb: [0, 2, 4].map(i => parseInt(s.slice(i, i + 2), 16)), alpha: 1 };
+    };
+    const over = (fg, bg) => fg.alpha >= 1
+      ? fg.rgb
+      : fg.rgb.map((c, i) => c * fg.alpha + bg[i] * (1 - fg.alpha));
+    const blockBody = anchor => {
+      const at = sheet.indexOf(anchor);
+      if (at === -1) return null;
+      const open = sheet.indexOf('{', at);
+      const close = sheet.indexOf('}', open);
+      return open === -1 || close === -1 ? null : sheet.slice(open + 1, close);
+    };
+    const tokensOf = body => {
+      const out = {};
+      for (const m of body.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/gi)) out[m[1]] = m[2].trim();
+      return out;
+    };
+    const THEMES = { dark: "[data-theme='dark'] {", light: "[data-theme='light'] {" };
+    const AA = 4.5;          // WCAG 1.4.3, normal text
+    const NON_TEXT = 3.0;    // WCAG 1.4.11 non-text contrast — the floor a focus ring must clear
+    const TEXT_TOKENS = ['--text-1', '--text-2', '--text-3', '--blue-text', '--dev-green-text', '--err-text',
+      '--amber-text', '--comp-purple-text'];
+    const FILL_TOKENS = ['--blue', '--blue-hover', '--accent-blue', '--dev-green', '--redline'];
+    const MIN_SURFACES = 8; // --bg-canvas/panel/surface/surface-2/input/selected/hover/code/popover
+    let compared = 0;
+    const surfaceSets = {};
+
+    for (const [theme, anchor] of Object.entries(THEMES)) {
+      const body = blockBody(anchor);
+      if (!body) {
+        push(`the ${theme} theme block is gone (${anchor}) — this gate silently checks nothing without it`);
+        continue;
+      }
+      const tk = tokensOf(body);
+      for (const need of [...TEXT_TOKENS, ...FILL_TOKENS, '--on-accent']) {
+        if (!(need in tk)) {
+          push(`${theme}: ${need} is not declared in the theme block, so text that asks for it paints nothing`);
+        }
+      }
+      // Backgrounds the app can actually paint text onto, including the translucent selection layer resolved
+      // against the panel it sits on.
+      const bgs = [];
+      for (const [name, value] of Object.entries(tk)) {
+        if (!name.startsWith('--bg-')) continue;
+        const c = parseColor(value);
+        if (!c) continue;
+        const panel = parseColor(tk['--bg-panel']);
+        bgs.push([name, over(c, panel ? panel.rgb : [255, 255, 255])]);
+      }
+      if (bgs.length < MIN_SURFACES) {
+        push(`${theme}: only ${bgs.length} background tokens parsed, but the studio ships ${MIN_SURFACES} — the gate needs the real surface set, not a subset`);
+        continue;
+      }
+      surfaceSets[theme] = bgs.map(b => b[0]).sort().join(',');
+      for (const token of TEXT_TOKENS) {
+        const c = parseColor(tk[token]);
+        if (!c) continue;
+        let worst = null;
+        for (const [bgName, bgRgb] of bgs) {
+          const r = ratio(over(c, bgRgb), bgRgb);
+          compared++;
+          if (!worst || r < worst[1]) worst = [bgName, r];
+        }
+        if (worst && worst[1] < AA) {
+          push(`${theme}: ${token} (${tk[token]}) is ${worst[1].toFixed(2)}:1 on ${worst[0]} (${hex(bgs.find(b => b[0] === worst[0])[1])}) — WCAG 1.4.3 needs ${AA}:1 for normal text, and 140 rules paint text with this token`);
+        }
+      }
+      // Labels on accent fills. White on the brand green measured 2.90:1; the fill is the brand, so the label moved.
+      const onAccent = parseColor(tk['--on-accent']);
+      if (onAccent) {
+        for (const fill of FILL_TOKENS) {
+          const f = parseColor(tk[fill]);
+          if (!f) continue;
+          const r = ratio(over(onAccent, f.rgb), f.rgb);
+          compared++;
+          if (r < AA) {
+            push(`${theme}: --on-accent on ${fill} (${tk[fill]}) is ${r.toFixed(2)}:1 — a button label needs ${AA}:1 against its own fill`);
+          }
+        }
+      }
+      // Labels on accent fills are one thing; the *edge* of a filled button is another. WCAG 1.4.11 exempts a
+      // control that a visible text label already identifies, so this gate deliberately does NOT demand 3:1
+      // between every fill token and every surface: the first draft did, and it reported four "failures" that
+      // were a brand blue sitting on a light canvas — a real design choice, not a defect. Icon-only state
+      // indicators are covered instead by the ring colour check below, which is where 3:1 genuinely applies.
+
+    // The generated-code viewer is the product's central surface, and its syntax colours are declared per theme
+    // for one surface only: --bg-code. Four of them measured 2.84:1 to 4.25:1 in the light theme. The sweep
+    // above cannot see that, because they are not text tokens — they are highlight colours that happen to be
+    // text. Measured against the surface they are actually painted on.
+    for (const [theme, anchorName] of Object.entries(THEMES)) {
+      const tk = tokensOf(blockBody(anchorName));
+      const codeBg = parseColor(tk['--bg-code']);
+      const panel = parseColor(tk['--bg-panel']);
+      if (!codeBg) {
+        push(`${theme}: --bg-code did not parse, so the syntax colours in the code viewer are unmeasured`);
+        continue;
+      }
+      const surface = over(codeBg, panel ? panel.rgb : [0, 0, 0]);
+      for (const [name, value] of Object.entries(tk)) {
+        if (!name.startsWith('--syn-')) continue;
+        const c = parseColor(value);
+        if (!c) continue;
+        const r = ratio(over(c, surface), surface);
+        compared++;
+        if (r < AA) {
+          push(`${theme}: ${name} (${value}) is ${r.toFixed(2)}:1 on --bg-code (${hex(surface)}) — every token colour in the code viewer needs ${AA}:1, not just the default text`);
+        }
+      }
+    }
+
+    // A token nobody uses is a token nobody needed: the text tokens only help if the rules were moved onto them.
+      for (const [token, replacement] of [['--blue-text', 'var(--blue)'], ['--dev-green-text', 'var(--dev-green)']]) {
+        const used = (sheet.match(new RegExp('color:\\s*' + token.replace(/[-]/g, '\\-') + '\\)', 'g')) || []).length;
+        const strayed = (sheet.match(new RegExp('color:\\s*' + replacement.replace(/[-]/g, '\\-') + '\\)', 'g')) || []).length;
+        if (used === 0 && strayed > 0) {
+          push(`${token} is declared but unused while ${strayed} rules still paint text with ${replacement} — the fix exists in the theme block and nowhere else`);
+        }
+      }
+    }
+
+    // Both themes must offer the same vocabulary of surfaces. A rename that lands in one block only makes the
+    // gate measure fewer pairs in that theme, which reads as a pass. Mutating --bg-surface to a non-background
+    // name is the probe this line exists for: without it, 10 of 10 mutations below still came back green.
+    if (surfaceSets.dark && surfaceSets.light && surfaceSets.dark !== surfaceSets.light) {
+      push(`the two themes do not declare the same background tokens — dark [${surfaceSets.dark}] vs light [${surfaceSets.light}] — so one theme is measured against fewer surfaces than the other`);
+    }
+
+    // The lesson, stated as a rule rather than as numbers. Six of the findings above existed because the token
+    // system has no text/fill separation: --blue, --accent-dev and --redline began as fills and ended up in
+    // `color:` positions, where a fill colour sized for a white label is far too bright to read as text. A new
+    // text token each time would be noise; what stops the recurrence is this assertion.
+    const FILL_TOKENS_IN_TEXT = ['--blue', '--blue-hover', '--accent-blue', '--dev-green', '--accent-dev', '--redline'];
+    for (const fill of FILL_TOKENS_IN_TEXT) {
+      const hits = [];
+      for (const m of sheet.matchAll(new RegExp('(?<![-\\w])color:\\s*var\\(\\s*' + fill.replace(/-/g, '\\-') + '\\s*\\)', 'g'))) {
+        hits.push(raw.slice(0, m.index).split('\n').length);
+      }
+      if (hits.length) {
+        push(`${hits.length} rule(s) paint text with ${fill}, which is a fill colour (lines ${hits.slice(0, 5).join(', ')}): text needs its own token, measured at ${AA}:1 — that is how --redline shipped error text at 2.92:1`);
+      }
+    }
+
+    // Hard-coded accent hexes ignore [data-theme], which is how a "fixed" token keeps shipping the old colour.
+    for (const m of sheet.matchAll(/background(?:-color)?\s*:\s*(#0d99ff|#14ae5c|#f24822)/gi)) {
+      push(`line ${raw.slice(0, m.index).split('\n').length}: a background paints ${m[1]} literally instead of the token, so the theme switch cannot reach it (and its label cannot be checked here)`);
+    }
+
+    // ---- E-11: every rule that removes the outline must put a visible ring back ----
+    const rules = [];
+    for (const m of sheet.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      rules.push({
+        line: raw.slice(0, m.index).split('\n').length,
+        selectors: m[1].split(',').map(s => s.trim().replace(/\s+/g, ' ')).filter(Boolean),
+        body: m[2],
+      });
+    }
+    const darkTk = tokensOf(blockBody(THEMES.dark));
+    const lightTk = tokensOf(blockBody(THEMES.light));
+    const visibleBorder = body => {
+      if (/border(?:-width)?\s*:\s*(?:0|none)\b/.test(body) || /border\s*:\s*none/.test(body)) return false;
+      return /border\s*:\s*[^;]*\d+(?:\.\d+)?px/.test(body) || /border-width\s*:\s*\d+(?:\.\d+)?px/.test(body);
+    };
+    const decl = (body, prop) => (body.match(new RegExp('(?:^|[;\\s])' + prop + '\\s*:\\s*([^;]+)', 'i')) || [])[1];
+    const baseRuleFor = sel => rules.find(r => r.selectors.some(s => s === sel && !/:focus/.test(s)));
+    const ringColor = text => {
+      const varRef = /var\(\s*(--[a-z0-9-]+)/i.exec(text);
+      if (varRef) return { name: varRef[1], dark: parseColor(darkTk[varRef[1]]), light: parseColor(lightTk[varRef[1]]) };
+      return { name: text.trim().slice(0, 22), dark: parseColor(text), light: parseColor(text) };
+    };
+    // Which class names the app can actually put keyboard focus on. Requiring a focus ring on everything that
+    // suppresses an outline is wrong — `.pg-editor-pre` is a read-only <pre> with no tabIndex, so it never
+    // receives focus and a ring for it would be decoration. Deriving the set from the JSX (rather than a list
+    // written here) means the gate follows the components instead of drifting from them.
+    const focusableClasses = new Set();
+    const nonFocusableClasses = new Set();
+    const walkFiles = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(d => {
+      const fp = path.join(dir, d.name);
+      return d.isDirectory() ? walkFiles(fp) : /\.(tsx|ts)$/.test(d.name) ? [fp] : [];
+    });
+    // Read a JSX opening tag properly: an attribute value is full of characters that look like the end of one.
+    // The first draft matched /<\w+[^>]*\/?>/ and stopped at the `>` inside `onChange={(e) => …}`, so it never
+    // reached the className further along the tag — `.pg-editor-textarea` was invisible to the scan and a real
+    // 2.72:1 focus ring went unreported. Walk the tag instead, tracking brace depth and quotes.
+    const openingTag = (src, lt) => {
+      let depth = 0, quote = null;
+      for (let i = lt + 1; i < src.length; i++) {
+        const ch = src[i];
+        if (quote) { if (ch === quote) quote = null; continue; }
+        if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue; }
+        if (ch === '{') depth++;
+        else if (ch === '}') depth--;
+        else if (ch === '>' && depth === 0) return src.slice(lt, i + 1);
+      }
+      return src.slice(lt, lt + 1200);
+    };
+    const INTERACTIVE_TAGS = /^(input|textarea|select|button|a|summary|details)$/;
+    const ARIA_INTERACTIVE = /role=\W(?:button|textbox|combobox|option|tab|checkbox|radio|link|slider|menuitem|treeitem|searchbox|listbox|switch)\b/;
+    for (const file of walkFiles(SRC)) {
+      const src = fs.readFileSync(file, 'utf8');
+      let m;
+      const tagRe = /<([A-Za-z][\w.-]*)/g;
+      while ((m = tagRe.exec(src))) {
+        const tagText = openingTag(src, m.index);
+        const classes = [...tagText.matchAll(/className=\{?["'`]([^"'`]+)["'`]/g)].flatMap(c => c[1].split(/\s+/)).filter(Boolean);
+        if (!classes.length) continue;
+        const isFocusable = INTERACTIVE_TAGS.test(m[1]) || ARIA_INTERACTIVE.test(tagText) || /\b(tabIndex|contentEditable|href)\b/.test(tagText);
+        for (const cls of classes) {
+          if (isFocusable) focusableClasses.add(cls);
+          else if (!focusableClasses.has(cls)) nonFocusableClasses.add(cls);
+        }
+      }
+    }
+    const NATIVE_FOCUS = /(^|[\s,.[])(input|textarea|select|button|a)\b|\[tabindex|\[contenteditable|\[role=/i;
+    let scoped = 0;
+    let skipped = 0;
+    for (const rule of rules) {
+      const removed = /outline\s*:\s*(?:none|0)\b/i.test(rule.body);
+      if (!removed) continue;
+      for (const sel of rule.selectors) {
+        const classes = sel.match(/\.([a-zA-Z0-9_-]+)/g) || [];
+        const isFocusTarget = NATIVE_FOCUS.test(sel) || classes.some(c => focusableClasses.has(c.slice(1)));
+        if (!isFocusTarget) { skipped++; continue; }
+        scoped++;
+        if (/:focus/.test(sel)) continue; // a focus rule that removes its own outline is judged by what it adds
+        const candidates = rules.filter(r => r !== rule && r.selectors.some(s => {
+          if (!/:focus(-visible|-within)?$/.test(s) && !/:focus(-visible|-within)?$/.test(s.replace(/:hover/g, ''))) return false;
+          const stripped = s.replace(/:focus(-visible|-within)?$/, '').replace(/:hover/g, '');
+          return stripped === sel || (sel.startsWith(stripped + ' ') && /:focus-within$/.test(s));
+        }));
+        const affordance = candidates.map(r => r.selectors.find(s => /:focus/.test(s))).filter(Boolean);
+        const visible = candidates.some(r => {
+          if (/outline\s*:\s*(?:none|0)\b/i.test(r.body) && !/outline\s*:\s*(?!\s*(?:none|0))[^;]+/i.test(r.body)) return false;
+          if (/outline\s*:\s*(?!\s*(?:none|0)\s*[;}])/i.test(r.body)) return true;
+          if (/box-shadow\s*:\s*(?!none)/i.test(r.body)) return true;
+          // border-color only shows if there is a border to recolour — the exact trap in A-22.
+          if (/border-color\s*:/.test(r.body)) {
+            const base = baseRuleFor(sel);
+            return !!base && visibleBorder(base.body);
+          }
+          return false;
+        });
+        if (!visible) {
+          push(`line ${rule.line}: ${sel} removes the focus outline and nothing puts a visible one back (${affordance.length ? `the only candidate ${affordance.join(', ')} paints a border that does not exist` : 'no :focus/:focus-visible/:focus-within rule names it'})`);
+          continue;
+        }
+        // And the ring that does exist has to clear 3:1 against the surfaces beside it.
+        for (const cand of candidates) {
+          for (const prop of ['outline', 'box-shadow', 'border-color']) {
+            const value = decl(cand.body, prop);
+            if (!value || /none|^0\b/.test(value.trim())) continue;
+            const col = ringColor(value);
+            for (const [theme, tk] of [['dark', darkTk], ['light', lightTk]]) {
+              const c = col[theme];
+              if (!c) continue;
+              // The ring is painted *over* the input's own background, so the input is the base layer. The first
+              // draft composited the other way round and reported every ring at 1.00:1 — an impossible number,
+              // which is the tell that the arithmetic was wrong rather than the stylesheet.
+              const surface = parseColor(tk['--bg-input'] || tk['--bg-panel']);
+              const bgRgb = surface ? over(surface, c.rgb) : (tk['--bg-panel'] ? parseColor(tk['--bg-panel']).rgb : [255, 255, 255]);
+              const r = ratio(over(c, bgRgb), bgRgb);
+              if (r < NON_TEXT) {
+                push(`line ${cand.line}: ${cand.selectors.join(', ')} shows focus with ${col.name} (${tk[col.name] || value.trim()}), which is ${r.toFixed(2)}:1 against the ${theme} input background — a focus indicator needs ${NON_TEXT}:1 (WCAG 2.4.11)`);
+              }
+            }
+          }
+        }
+      }
+    }
+    if (compared === 0) {
+      errs.push('no token/background pair was compared — the parser found nothing to measure, which is not a pass');
+    }
+    let ruleLocal = 0;
+    // ---- rule-local contrast: a token that is readable on a panel is not readable on everything ----
+    //
+    // The theme-token sweep above compares text against the surface *vocabulary*. It cannot see the case that
+    // produced most of this pass's findings: a component that paints its own tinted background
+    // (`background: rgba(20, 174, 92, 0.2)`) and its text from a token, so the pair the user actually reads is
+    // text-on-wash, never text-on-panel. `.cmp-diff-pill.is-added` measured 2.36:1 that way while every token in
+    // the sheet passed. Scope: only rules whose text comes from a token. Literal colours are excluded on purpose —
+    // `.font-missing-note` keeps a dark brown on a cream card in both themes, which is correct precisely because
+    // the card, not the theme, decides it — and axe against the live DOM covers the rest.
+    {
+      const themeTokens = {};
+      for (const [theme, anchorName] of Object.entries(THEMES)) themeTokens[theme] = tokensOf(blockBody(anchorName));
+      const resolve = (value, theme) => {
+        let v = String(value).trim();
+        for (let hop = 0; hop < 3; hop++) {
+          const ref = /^var\(\s*(--[a-z0-9-]+)\s*\)$/.exec(v);
+          if (!ref) break;
+          v = themeTokens[theme][ref[1]];
+          if (v === undefined) return null;
+        }
+        return parseColor(v);
+      };
+      /* The cascade, as far as a stylesheet scan can model it.
+       *
+       * The first version of this check only looked inside a single rule, and Chromium proved that blind: the
+       * box-model spacing pill failed axe at 2.99:1 while this gate stayed green, because the pair is written
+       * the way pills are always written — `.fbm2-outer-pill { color: #ffffff }` on the base rule and
+       * `.fbm2-outer-pill.is-blue { background: var(--blue) }` on the modifier. So the effective text colour for
+       * a rule is resolved along its selector chain: strip trailing compounds (`.a.b:hover` -> `.a.b` -> `.a`),
+       * nearest declaration wins, source order breaks ties. Only class/pseudo chains are followed; a selector
+       * with element names, attribute tests or combinators inside the last compound is skipped, because there
+       * "the same element" stops being decidable from text.
+       *
+       * Literal text colours are now in scope too, because that is what the bug was: the *fill* came from a
+       * theme token and the ink was a hard `#ffffff`, which no theme switch can repair. What stays excluded is
+       * a rule that declares both sides as literals in the same block — theme-independent by construction, the
+       * documented `.font-missing-note` convention, and correct precisely because the card decides its own ink. */
+      const compound = c => /^[.:\[]/.test(c) || /^::?[a-z-]+/.test(c);
+      const chainOf = sel => {
+        const segs = sel.trim().split(/\s+/);
+        const last = segs[segs.length - 1];
+        const parts = last.match(/\.[a-zA-Z0-9_-]+|:{1,2}[a-zA-Z0-9_-]+(\([^)]*\))?|\[[^\]]+\]/g);
+        if (!parts || !parts.every(compound) || parts.join('') !== last) return null;
+        const out = [];
+        for (let n = parts.length - 1; n >= 1; n--) out.push([...segs.slice(0, -1), parts.slice(0, n).join('')].join(' '));
+        return out; // longest prefix first, never the selector itself
+      };
+      const bySelector = new Map();
+      for (const rule of rules) {
+        for (const sel of rule.selectors) {
+          const key = sel.replace(/\s*,\s*/g, ',').replace(/\s*([>+~])\s*/g, '$1').trim();
+          if (!bySelector.has(key)) bySelector.set(key, []);
+          bySelector.get(key).push(rule);
+        }
+      }
+      const declIn = (rule, prop) => {
+        const m = new RegExp('(?:^|[;\\s])' + prop + ':\\s*([^;]+)').exec(rule.body);
+        return m ? m[1].trim() : null;
+      };
+      const resolveText = rule => {
+        const own = declIn(rule, 'color');
+        if (own) return { value: own, sameRule: true };
+        for (const sel of rule.selectors) {
+          const chain = chainOf(sel);
+          if (!chain) continue;
+          for (const ancestorSel of chain) {
+            const cands = bySelector.get(ancestorSel.replace(/\s+/g, ' '));
+            if (!cands) continue;
+            const hit = cands[cands.length - 1]; // equal specificity: last declaration wins
+            const value = declIn(hit, 'color');
+            if (value) return { value, sameRule: false };
+          }
+        }
+        return null;
+      };
+      for (const rule of rules) {
+        const bgDecl = /background(?:-color)?:\s*([^;]+)/.exec(rule.body);
+        if (!bgDecl) continue;
+        // A pseudo-element's background is a decoration, not a text container: `.p-tab.active::after` is a 2px
+        // underline that is *supposed* to match the label colour. Only a pseudo-element that actually writes
+        // text (a non-empty `content:`) can hold a contrast pair worth checking.
+        if (rule.selectors.some(sel => /::[a-z-]+/i.test(sel)) && !/content:\s*(attr\(|(['"])[^'"\s)]{2,})/i.test(rule.body)) continue;
+        const textDecl = resolveText(rule);
+        if (!textDecl) continue;
+        const isToken = v => /^var\(\s*--[a-z0-9-]+\s*\)$/.test(String(v).trim());
+        if (!isToken(textDecl.value) && !isToken(bgDecl[1])) continue; // both literals in one rule: the documented convention
+        for (const theme of Object.keys(THEMES)) {
+          const fg = resolve(textDecl.value, theme);
+          const bgValue = bgDecl[1].trim();
+          if (/gradient\(|,\s*(#|rgba?\()/i.test(bgValue)) continue; // layered/gradient fills: axe's job, not this one
+          const bg = resolve(bgValue, theme);
+          if (!fg || !bg) continue;
+          const base = themeTokens[theme]['--bg-panel'];
+          const baseRgb = base ? parseColor(base).rgb : [255, 255, 255];
+          const bgRgb = over(bg, baseRgb);
+          const r = ratio(over(fg, bgRgb), bgRgb);
+          compared++; ruleLocal++;
+          if (r < AA) {
+            push(`line ${rule.line}: ${rule.selectors.join(', ')} paints ${textDecl.value}${textDecl.sameRule ? '' : ' (inherited along its selector chain)'} on ${bgValue}, which is ${r.toFixed(2)}:1 in the ${theme} theme — the token clears AA on the panel but not on the background this rule gives it`);
+          }
+        }
+      }
+    }
+
+    if (ruleLocal === 0) { push('the rule-local contrast check measured nothing — either no rule pairs a token fill with token text, or the selector-chain walk stopped resolving, and this is the check that found the fill-as-text family'); }
+    if (scoped === 0) { push('no outline-suppressing rule targets a focusable element — either the stylesheet lost them all or the JSX scan stopped finding focusable classes, and this check would be vacuous'); }
+    record('styles', `${compared} measured token pairs across ${surfaceSets.dark ? surfaceSets.dark.split(',').length : 0} surfaces per theme keep the studio's own text at AA, and ${scoped} focusable rules that hide the outline put a ${NON_TEXT}:1 ring back (${skipped} non-focusable rules skipped)`, errs);
+  }
+
 };

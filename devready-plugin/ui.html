@@ -218,6 +218,7 @@
   .code pre { margin: 0; padding: 8px 0; font: 11px/18px var(--mono); white-space: pre; max-height: 520px; overflow: auto; tab-size: 2; color: var(--fg); counter-reset: ln; }
   .code pre .l { display: block; padding: 0 14px 0 0; min-width: max-content; }
   .code pre .l::before { counter-increment: ln; content: counter(ln); display: inline-block; width: 34px; padding-right: 12px; margin-right: 4px; text-align: right; color: var(--fg3); user-select: none; position: sticky; left: 0; background: var(--bg2); }
+  .code pre:focus-visible { outline-offset: -2px; }
   .code pre::-webkit-scrollbar { width: 8px; height: 8px; } .code pre::-webkit-scrollbar-thumb { background: var(--bg3); border-radius: 8px; }
   .files { display: flex; gap: 2px; border-bottom: 1px solid var(--border); margin-bottom: 8px; overflow-x: auto; }
   .file { height: 28px; padding: 0 10px; color: var(--fg2); border-bottom: 2px solid transparent; margin-bottom: -1px; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 11px; }
@@ -713,7 +714,7 @@ function codeBlock(code, lang, label, copyAct) {
   if (copyAct) code = shortData(code);
   const body = hl(String(code).replace(/\n$/, ''), lang).split('\n').map(l => '<span class="l">' + (l || ' ') + '</span>').join('');
   return (label ? '<div class="code-label">' + esc(label) + '</div>' : '') +
-    '<div class="code"><button class="ibtn copy-float" ' + (copyAct ? 'data-act="copy-file"' : 'data-copy="' + esc(code) + '"') + ' title="Copy">' + I.copy + '</button><pre>' + body + '</pre></div>';
+    '<div class="code"><button class="ibtn copy-float" ' + (copyAct ? 'data-act="copy-file"' : 'data-copy="' + esc(code) + '"') + ' title="Copy">' + I.copy + '</button><pre tabindex="0" role="region" aria-label="Generated ' + esc(lang) + ' code">' + body + '</pre></div>';
 }
 
 /* ===================================================================
@@ -957,7 +958,9 @@ function lpCode(d) {
 function codeBlock2(code, lang) {
   const h = hl(String(code).replace(/\n$/, ''), lang);
   const body = h.split('\n').map(l => '<span class="l">' + (l || ' ') + '</span>').join('');
-  return '<div class="code' + (lang === 'tw' ? ' wrap' : '') + '"><pre>' + body + '</pre></div>';
+  // max-height + overflow:auto makes this a scroll region, and its content is all text: without a
+  // tabindex the code below the fold is unreachable for a keyboard user.
+  return '<div class="code' + (lang === 'tw' ? ' wrap' : '') + '"><pre tabindex="0" role="region" aria-label="Generated ' + esc(lang) + ' code">' + body + '</pre></div>';
 }
 function secLayerProps(d) {
   const sp = d.spec;

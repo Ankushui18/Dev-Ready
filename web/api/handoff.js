@@ -17,6 +17,7 @@ import {
   hashSecret,
   kvDelete,
   kvGetJson,
+  kvIncrCounter,
   kvSetJson,
   logEvent,
   recordMetric,
@@ -40,12 +41,20 @@ function keyFor(id) {
   return `devready:${id}`;
 }
 
-function appendAudit(record, event, req, requestId) {
+// A separate key, deliberately not inside the record. The whole point is that the number a view is allowed or
+// refused by has to be written by the store as it is read; anything stored in the payload moves under a
+// concurrent reader, which is the defect this replaces.
+function viewCountKey(id) {
+  return `devready:${id}:views`;
+}
+
+function appendAudit(record, event, req, requestId, meta = {}) {
   const entry = {
     event,
     at: new Date().toISOString(),
     requestId,
-    ipHash: getClientIpHash(req).slice(0, 10)
+    ipHash: getClientIpHash(req).slice(0, 10),
+    ...meta
   };
   const prev = Array.isArray(record.auditLog) ? record.auditLog : [];
   record.auditLog = [entry, ...prev].slice(0, MAX_AUDIT_EVENTS);
@@ -111,6 +120,7 @@ export default async function handler(req, res) {
       // Check logical expiry in addition to Redis TTL
       if (record.expiresAt && new Date(record.expiresAt).getTime() <= Date.now()) {
         await kvDelete(keyFor(id), '/api/handoff');
+        await kvDelete(viewCountKey(id), '/api/handoff');
         return res.status(404).json({ error: 'Handoff link expired', requestId });
       }
 
@@ -134,24 +144,52 @@ export default async function handler(req, res) {
       }
 
       const maxViews = record.permissions?.maxViews;
-      const currentViews = Number(record.viewCount) || 0;
-      if (typeof maxViews === 'number' && maxViews > 0 && currentViews >= maxViews) {
-        await kvDelete(keyFor(id), '/api/handoff');
-        return res.status(404).json({ error: 'Handoff link reached its maximum view limit', requestId });
-      }
-
-      // Update view counter & audit trail
-      record.viewCount = currentViews + 1;
-      record.lastAccessedAt = new Date().toISOString();
-      appendAudit(record, 'viewed', req, requestId);
-
       const remainingSec = record.expiresAt
         ? Math.max(60, Math.round((new Date(record.expiresAt).getTime() - Date.now()) / 1000))
         : TTL_POLICIES.HANDOFF_DEFAULT_SEC;
 
-      if (typeof maxViews === 'number' && maxViews > 0 && record.viewCount >= maxViews) {
+      // The counter is the gate. Reading `record.viewCount`, comparing it, and writing it back is a
+      // check-then-act: N parallel readers all see N-1, all pass, and the link outlives the limit the Share
+      // modal sells as a control. The increment and the comparison now happen in one store command
+      // (`kvIncrCounter`), so exactly one reader can be the Nth view whatever the timing.
+      //
+      // `viewCounterSeeded` covers the upgrade: a link created before this change has history in its payload and
+      // nothing in the counter key, so the first bump folds that history in. If two readers race on that first
+      // bump the total overshoots, which burns the link *sooner* — the failure lands on the side of the owner's
+      // promise rather than the reader's convenience.
+      const seeded = record.viewCounterSeeded === true;
+      const counted = await kvIncrCounter(viewCountKey(id), remainingSec, {
+        delta: seeded ? 1 : (Number(record.viewCount) || 0) + 1,
+        route: '/api/handoff'
+      });
+      const views = counted.count;
+      const overLimit = typeof maxViews === 'number' && maxViews > 0 && views > maxViews;
+
+      if (overLimit) {
+        await kvDelete(keyFor(id), '/api/handoff');
+        await kvDelete(viewCountKey(id), '/api/handoff');
+        return res.status(404).json({ error: 'Handoff link reached its maximum view limit', requestId });
+      }
+
+      // Update view counter & audit trail
+      record.viewCount = views;
+      record.viewCounterSeeded = true;
+      record.lastAccessedAt = new Date().toISOString();
+      appendAudit(record, 'viewed', req, requestId, {
+        // Honest bookkeeping for the owner's audit log: `durable: false` means the count is per instance, which
+        // is the memory-backed deployment it asked for; `degraded: true` means a durable store was configured and
+        // did not answer, so this particular view was counted locally. Silence on both would be a claim that the
+        // limit held when the code no longer knows that it did.
+        viewCount: views,
+        ...(counted.degraded ? { viewLimit: 'degraded' } : {}),
+        ...(!counted.durable && !counted.degraded ? { viewLimit: 'per-instance' } : {})
+      });
+
+      const atLimit = typeof maxViews === 'number' && maxViews > 0 && views >= maxViews;
+      if (atLimit) {
         // Burn-after-N-views: delete right after delivering final allowed view
         await kvDelete(keyFor(id), '/api/handoff');
+        await kvDelete(viewCountKey(id), '/api/handoff');
       } else {
         await kvSetJson(keyFor(id), record, remainingSec, '/api/handoff');
       }
@@ -193,6 +231,10 @@ export default async function handler(req, res) {
         return res.status(403).json({ error: 'Invalid revoke token', requestId });
       }
       const del = await kvDelete(keyFor(id), '/api/handoff');
+      // Revoke removes the counter as well, so a link that no longer exists does not leave a `views` key behind.
+      // Deliberately not awaited into `del`: a counter that refuses to die must not turn a confirmed revoke of
+      // the payload into an unconfirmed one, and the key expires on its own TTL regardless.
+      await kvDelete(viewCountKey(id), '/api/handoff').catch(() => {});
       if (!del.deleted) {
         // The owner is holding a live link and was told it is gone. Say so, and say it with a status code, so the
         // panel can offer a retry instead of printing "revoked".

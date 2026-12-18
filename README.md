@@ -9,7 +9,7 @@ Source-available web studio &amp; local plugin for inspecting layout specs, gene
   <a href=".github/workflows/ci.yml"><img src="https://github.com/Ankushui18/Dev-Ready/actions/workflows/ci.yml/badge.svg" alt="Tests"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue" alt="PolyForm Noncommercial 1.0.0"></a>
   <img src="https://img.shields.io/badge/DevReady-Web%20Studio%20%2B%20Plugin-0d99ff" alt="DevReady Web Studio + Plugin">
-  <img src="https://img.shields.io/badge/tests-197%20passing-brightgreen" alt="197 checks passing">
+  <img src="https://img.shields.io/badge/tests-200%20passing-brightgreen" alt="200 checks passing">
 </p>
 
 <p align="center"><a href="https://devready-studio.vercel.app/">Web Studio</a> · <a href="https://ankushui18.github.io/Dev-Ready/">Project website</a> · <a href="docs/LICENSING.md">Licensing, in plain English</a></p>
@@ -30,6 +30,7 @@ DevReady is a **Figma plugin**, not a website. Pick the path that matches you:
 | **Understand or change the code** | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — map of `code.js` and `ui.html` |
 | **Run the tests / contribute** | [CONTRIBUTING.md](CONTRIBUTING.md) · [Quality](#quality) |
 | **See what's missing** (honest list) | [Known limits](#known-limits) |
+| **Read the audits** (found, fixed, cleared) | [docs/AUDIT-PASS2.md](docs/AUDIT-PASS2.md) — second pass · [docs/PRODUCT.md](docs/PRODUCT.md) §4 — first pass |
 | **Check whether you may use it at work** | [License](#license) · [docs/LICENSING.md](docs/LICENSING.md) |
 | **Publish it to Figma Community** | [docs/LAUNCH.md](docs/LAUNCH.md) |
 | **Fix the repo if files were uploaded to the wrong place** | [docs/GITHUB_SETUP.md](docs/GITHUB_SETUP.md) |
@@ -196,7 +197,7 @@ Repository tooling requires Node **20.19+ in the 20.x line, 22.13+ in the 22.x l
 ```bash
 npm ci
 npm run verify        # layout + Figma sandbox check + ESLint + tests (what CI runs)
-npm test              # 197 checks: 9 fixtures × 12 targets, privacy, messages, tracking,
+npm test              # 200 checks: 9 fixtures × 12 targets, privacy, messages, tracking,
                       # tsc, golden output, a real bundle of the generated React project,
                       # the serverless API's guards, and the consent gate on deleting local work
 npm --prefix web run lint   # ESLint over web/src — the studio had no linter before this

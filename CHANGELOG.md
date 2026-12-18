@@ -5,6 +5,106 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 ## [Unreleased]
 
 ### Added
+- **CI now reads a plugin the way Figma does (E-15).** `tests/run.js`'s `figma sandbox` group used to grep
+  `devready-plugin/code.js` for `import(`. It now parses every manifest in `PLUGIN_DIRS`, takes that plugin's
+  `main` script, and applies the documented reject family — module keyword followed by `(`, `//` or `/*`, plus
+  `eval(`, `<!--`, `-->` — to the **whole** file, so a keyword at the end of one line and a comment marker at
+  the start of the next is caught (per-line scanning cannot see it), and the failure names `file:line` plus the
+  message Figma will show. Because a scan that finds nothing looks identical to a scan that looks for nothing,
+  the detector ships with its own controls: five rejected forms must fire and four legal forms must stay quiet.
+  Mutation probes M-A (incident comment restored → red), M-B (keyword + `(` inside a *string* → red), M-C (a
+  rejected form deleted from the detector → the controls go red while the file scan stays green).
+- **`maxViews` is now enforced by the store, and tested with more than one reader (S-14 + E-13).** The share-link
+  read used to fetch the record, compare `viewCount` against `maxViews`, add one in memory, and write the record
+  back — a check-then-act in which N parallel readers all see `N-1`, all pass, and the link outlives the limit the
+  Share modal sells as a control; the counter also under-counted under contention, so the audit trail the owner
+  reads afterwards reported fewer views than happened. `kvIncrCounter` (new export in `web/api/_lib/runtime.js`)
+  moves the decision into a single store command — Postgres `devready_incr`, Upstash `INCR`, otherwise a
+  synchronous per-instance counter — which is the same shape `evalWindowLimit` already used for rate limiting, for
+  the same reason, and it is exported rather than duplicated so the next "is this the Nth time?" has a primitive to
+  reach for. The gate is the returned count; `record.viewCount` is a mirror written for the owner's log, never the
+  comparison. `viewCounterSeeded` folds pre-change history into the first bump, and a race on that one first
+  request overshoots, which burns the link *sooner* — the failure lands on the owner's side of the promise. When a
+  durable store was configured and did not answer, the read still succeeds (a KV blip must not lock someone out of
+  a link they were looking at) and the audit entry says `viewLimit: 'degraded'`, because a limit that silently
+  became per-instance is a claim the code can no longer support. Three checks in `tests/api-security.js` fail for
+  three different reasons — a memory-store burst, a burst against a payload read that never moves, and a counter
+  outage — and mutations M-A/M-B/M-C each turn them red, including M-A restoring the old code and serving all
+  three parallel readers. Suite is now **199 checks**; `docs/AUDIT-PASS2.md` gained a disposition table saying which
+  rows this branch closed and which check guards each one.
+
+- **Four red rounds on the new studio scan, and every one of them was the scan's own bug.** Worth reading as a
+  sequence, because the failure modes are general: an edit script that died before its write while the file still
+  compiled (fixed by `scripts/check_python_names.py`, above); `axe.run(root, { exclude })` — exclusions go on the
+  *context*, and axe silently ignores them anywhere else; a liveness control written against `color-contrast`,
+  whose result depends on stylesheet resolution; and finally axe's habit of serialising nodes with the *shortest
+  unique selector it can build*, which made filtering on a class I had just added a test of my guess about
+  selector generation. The controls are now two: an unnamed `<button>` must trip `button-name` (no layout maths
+  involved, so it proves the scan sees the live DOM), and an existing visible chrome element repainted
+  white-on-accent must trip `color-contrast` — with identity carried by scope (`{ include: [['#e2e-paint-probe']] }`)
+  instead of by a selector I hoped axe would echo. Both inline styles and the id are removed afterwards, since the
+  later sections screenshot the same page. A green run that cannot tell "clean" from "misconfigured" is not
+  evidence, and this run had already proven it could not: it reported three design-content violations that the
+  exclusion list was supposed to hide, and it reported zero at the round where the exclusions were being ignored.
+
+- **The contrast gate was blind to the way CSS is actually written, and real Chromium proved it.** The rule-local
+  check compared text and background *within one rule*; the box-model spacing pill failed axe at **2.99:1** while
+  that gate stayed green, because the pair is split the way pills are always split — `.fbm2-outer-pill { color: #ffffff }`
+  on the base rule and `.fbm2-outer-pill.is-blue { background: var(--blue) }` on the modifier. The check now walks
+  a selector's compound chain (`.a.b:hover` → `.a.b` → `.a`, nearest declaration wins, source order breaks ties),
+  which raised coverage from 620 to **704 measured pairs** and surfaced three more real defects: the pill itself,
+  `--on-accent` (chosen for the blue/green/red fills) reaching only **3.32:1** on the light component-purple, so
+  the label is now themed (`--on-comp-purple`: #06131d dark / #ffffff light, 4.84 and 5.66), and two `rgba(…, 0.22)`
+  hover washes that dragged `--blue-text` to 4.33/4.47 — both routed onto `--blue-soft` (4.75/4.99). Two false
+  positives were fixed rather than filtered: an off-by-one that skipped the base rule entirely, and `content: ""`
+  being read as text, which had flagged a 2px `::after` underline whose colour is supposed to match its label.
+  Proven with mutations in both declarations orders (N15, N16).
+
+- **Widening the panel's axe run found a real keyboard defect, and the fix is now tested twice.**
+  `tests/browser.py` ran one rule (`color-contrast`) while its name promised accessibility; switching it to the
+  `wcag2a` + `wcag2aa` tags made CI red on `scrollable-region-focusable` — the generated-code `<pre>` is
+  `overflow: auto` at `max-height: 520px` with no focusable content, so the code below the fold had no keyboard
+  path at all. It is now `<pre tabindex="0" role="region" aria-label="Generated … code">`, which picks up the
+  panel's existing global `:focus-visible` ring rather than creating an invisible tab stop. The suite asserts both
+  halves: that the region takes focus, and that real arrow keys actually scroll it — because a `tabindex` on
+  something that swallows keys satisfies axe and still hides the content.
+- **Python test suites get a static name check.** Both browser suites run only in CI (this sandbox cannot fetch a
+  Chromium), so the strongest local check for them was `py_compile` — syntax only. A bare `Path(__file__)` in a
+  file that imports `pathlib` compiles, ships and dies at runtime; it cost a red round to learn that.
+  `scripts/check_python_names.py` (stdlib AST, no dependencies, wired into the Browser job before the suites)
+  fails when a loaded name is bound nowhere in its own file, and was proven on both the original bug and a
+  renamed helper.
+
+- **The studio's own accessibility was fixed at the token level, and is now gated.** Pass 2 of the audit found the
+  interface that audits other people's designs failing WCAG 1.4.3 on 97 rules of its own stylesheet. The root cause
+  was one missing gate (E-12) expressing itself in eight places, so the work went in this order: build the check,
+  let it find the failures, then fix them. `tests/ui-safety.js` now compares **8 text tokens × 9 surfaces × 2
+  themes** (704 measured pairs, after the check learned to follow the cascade — see below) and adds four rules the audit's model could not represent: a *fill used as text*
+  structural rule, a hard-coded-accent-background rule, a syntax-colour sweep against `--bg-code`, and the one that
+  found the most — **a rule that paints its own background must make its text readable on that background**, which
+  surfaced white-on-accent labels at 2.99:1 and 32 same-hue washes eating their own badges. `--text-3` is now
+  α 0.55/0.56, six semantic text siblings exist (`--blue-text`, `--dev-green-text`, `--amber-text`,
+  `--comp-purple-text`, `--res-storybook`, `--res-linear`), `--on-accent` #06131d replaced white on 33 buttons, and
+  15 hard-coded accent fills were routed onto tokens so `[data-theme]` can finally reach them.
+- **Focus, and three keyboard gaps.** E-11: every rule that sets `outline: none` on a class the shipped markup
+  actually makes focusable must put a ≥3:1 ring back — the focusable set is derived from the JSX, not guessed,
+  because a first attempt that skipped `.pg-editor-textarea` (focusable only through a `{...spread}`) reported a
+  clean sheet while leaving a real 2.72:1 ring unfixed. A-22 gave the ⌘K palette, the checklist input, the variable
+  search, the token search and the rename field their first-ever focus indicator; A-23 made the layer tree a real
+  `role="tree"` (18 `treeitem` rows with `aria-level` derived from the same indent formula the CSS uses, Enter/Space
+  collapse, and an `aria-activedescendant` that can only name a rendered row); A-24 turned the hidden
+  `<input type="file">` into a focusable control with a visible label; A-25 gave the dashboard's list row the same
+  semantics the grid card already had. `web/tests/regression.mjs` asserts all of it on rendered HTML, and
+  `web/tests/browser_e2e.py` §5c adds the half a string match cannot prove — live `:focus` rings, live announced
+  rows, and axe over the built studio under the `wcag2a` + `wcag2aa` tag sets.
+- **Two bugs in my own gates, found by probing the gates.** Renaming `--bg-surface` shrank the contrast sweep from
+  9 surfaces to 8 and the check stayed green (coverage is now asserted, and the two theme blocks are diffed against
+  each other); and an `aria-selected` probe passed against a deliberately broken component because a literal
+  `aria-level={1}` made the inconsistency unreachable (replaced by the `aria-level`-vs-indent assertion). Seventeen
+  mutations (N1–N12, MA–MG) now turn a check red; the repository suite is at **198 checks**, `cd web && npm test` at
+  **32 suites**, and the doc-sync gate got wider: prose counts in the living docs are swept as well, since
+  `docs/PRODUCT.md` had quietly kept the previous total while the badges were correct.
+
 - **ESLint now covers `web/src`.** The audit was right (P-03) that the root `npm run lint` covered the plugin, the
   tests and the scripts and never once looked at the studio — 100+ files, the entire product, guarded only by `tsc`
   and a build. The new config is deliberately narrow (unreachable code, swallowed catches, dead expressions,
@@ -39,6 +139,20 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   is the same mistake as a gate that skips and passes. The reviewed file is one command away once CodeQL is enabled:
   `git show 9cc95c5:.github/workflows/codeql.yml > .github/workflows/codeql.yml`.
 
+- **`docs/AUDIT-PASS2.md` — a second full audit, in the same format as the first** (family, claim, file:line,
+  impact, cost, who). 22 open findings across six families, 12 pass-1 rows re-verified against the current tree,
+  and 12 suspicions measured and cleared rather than quietly dropped. The accessibility findings were reached by
+  *measuring* — WCAG maths over the shipped tokens (the studio's own `--text-3` is 3.35:1 dark / 2.68:1 light, and
+  97 of the 140 rules that paint text with it sit below the large-text bar) and a TypeScript-AST scan of every JSX
+  element carrying `onClick` (50 hits → 12 backdrop scrims → 24 real click-only actions, of which two actually
+  cost a keyboard user an operation: the file-import dropzone and the workspace list row). The generated-artefact
+  findings came from re-running the repo's own `types.ts` who-writes/who-reads sweep, which produced four more
+  discarded Figma properties on its first run — `blendMode` being the worst, since the plugin extracts it, the
+  plugin's inspector prints it to the designer, and no emitter in the web app has ever read it. The
+  production-configuration findings came from reading the deployment rather than the docs: `DEVREADY_IP_SALT`
+  unset means the first pass's IP-hash fix is running its weak branch in production. §5 of the document ranks all
+  of it by impact ÷ effort, and §4 says what the audit process itself is missing (axe is pinned, installed,
+  limited to one rule, and pointed at the other half of the product).
 ### Changed
 
 - **`web/` moved from ESLint 9 to ESLint 10, and the studio's own lint gate had to be fixed to afford it.** The
@@ -113,6 +227,57 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
   height dropped RED, a rule declaring `min-height: 26px` GREEN, and an unclamped `width: 480px` panel RED.
 
 ### Fixed
+
+- **The Web Bridge plugin could not start in Figma: one comment bricked it (E-15).** Reported from a user's
+  Figma Desktop console — `2 × SyntaxError: possible import expression rejected around line 14`, stack
+  `rejectImportExpressions → rejectDangerousSources → … → realmEvaluate`. Figma scans a plugin's main-thread
+  file as **text** before running it, so a module keyword sitting next to a `(`, `//` or `/*` — *inside a
+  comment, inside a string* — rejects the whole plugin. `web/figma-bridge-plugin/code.js:14` ended with the
+  word `import` and line 15 opened with `//`, which completes that pattern; the plugin never evaluated, while
+  `showUI` had already painted the panel, so the install looked healthy. Reworded the comment, and left a
+  banner at the top of the file explaining the rule to the next editor. Note what this does **not** mean:
+  `devready-plugin/code.js` carries the trigger word 16 times and loads fine, because `import {`, `import '…'`
+  and `@import url(` are not in Figma's reject set — a generator cannot stop emitting module lines, so the
+  check has to be exactly as narrow as the rule.
+- **Keyboard users could not leave the canvas, and a `<select>` was not a field (A-01, A-02).** Two global
+  keydown guards in `web/src/App.tsx` asked *what type of object* the event target was —
+  `instanceof HTMLInputElement || HTMLTextAreaElement` — rather than *what the element does*. A `<select>` is
+  neither, so typing the first letter of an option also zoomed the canvas (`0`, `1`, `+`, `-`), toggled rulers
+  (`Shift+R`) or annotations (`A`). Worse, Tab cycles sibling layers whenever focus was not a button, an anchor
+  or a contenteditable — and focus on the document, where every keyboard-only visitor starts, satisfies that
+  condition, so Tab called `preventDefault()`, moved the *selection*, and the studio's controls were unreachable
+  without a mouse. The fix is a new `web/src/lib/keys.ts`: `isTextEntryTarget`, `isControlTarget` and
+  `isCanvasFocused` walk the DOM with `closest()` over tags, roles and attributes, so they hold across realms
+  (`instanceof` is false for an element from another window, which is also why no test could exercise the
+  failure), layer navigation is bound to the canvas viewport via `data-canvas-focus-root` (now `tabIndex={0}`,
+  so a click focuses it and pointer users keep the muscle memory), and the shortcuts modal carries the
+  documented off switch — `role="switch"`, persisted as `devready-studio-keyboard-nav-v1` and added to the local
+  data inventory — because a shortcut set that cannot be declined is what makes a trap a trap. A-02 was the
+  companion: `showTeamWorkspace` was in the handler's early-return list but missing from the effect's
+  dependency array, so the bound closure kept the previous render's `false` and keys drove the canvas behind an
+  open team panel. The paste handler used the same two-tag test and now shares the helper — pasting into a
+  contenteditable used to import a design. Panning the canvas also had to focus it
+  explicitly, because `preventDefault()` on mousedown suppresses the browser's own focus step — a user who pans
+  and then presses Tab was outside the canvas without knowing it.
+- **The accessibility panel graded colours it could not read as `WCAG AAA Pass (NaN:1)` (G-06, G-07).**
+  `parseHex` in `web/src/lib/a11y.ts` stripped a `#` and then trusted `length >= 6` to mean hex, so
+  `rgba(0, 0, 0, 0.5)` was sliced into `parseInt('rg', 16)` — NaN. NaN is a number, so `contrastRatio`'s own
+  `if (!fg || !bg) return null` never fired, and the audit's `if (ratio !== null)` branch fell through
+  `ratio < 4.5` (false) and `ratio < 7` (false) into its **else**: the highest grade the panel prints, awarded
+  to every text layer whose colour DevReady could not parse. Same path for `hsl(...)`, for any colour string of
+  six characters or more, and for semi-transparent fills, which were blended through the same parser into
+  `#NaNNaNNaN`. The README's accessibility row claims "unmeasurable contrast … is flagged" — the code had been
+  doing the opposite. Now parsing defers to `color.ts` (`parseCssColor`: hex 3/4/6/8, named, rgb/rgba/hsl/hsla),
+  `contrastRatio` returns null for anything non-finite, alpha is **composited over the background** rather than
+  dropped (15% white on white is invisible, and was previously measured at 21:1), and an unreadable colour
+  produces a `Contrast not measurable` warning instead of a verdict. The handoff review grew the matching slot
+  (`stats.contrastUnmeasured`) and emits a `note`-level row for it, because the artefact a developer reads was
+  even quieter about unverified text than the panel was; an unverified colour is never counted as a failure, and
+  never as a pass either. G-07 in the same function: "large text" was
+  `>= 18px`, reading WCAG's 18pt/14pt as pixels, so 18–23.99px body copy was graded against the looser 3:1 bar —
+  now 24px, or 18.66px bold. The touch-target rule cited WCAG 2.2 for a 44px threshold; 44 is WCAG AAA (2.5.5)
+  and the Apple HIG figure, AA (2.5.8) is 24 — so a 30px button was reported as a WCAG miss and a 20px one got
+  the same soft warning. Two bands now, each naming the criterion it applies, with sub-24 raised to an error.
 
 - **OAuth tokens no longer ignore the session-only setting, and an expired session can renew itself (S-10).** The
   audit's row was correct on both counts and reading the call graph found a third, which was the actual reason the

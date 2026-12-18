@@ -270,9 +270,25 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
   );
   const hiddenRowCount = Math.max(0, visibleFlatNodes.length - renderedRows.length);
 
+  // A row's DOM id, for aria-activedescendant. Figma node ids ("12:3", "I12:3;7:9") are legal in an id, and
+  // nothing here is ever used as a CSS selector, so no escaping is needed.
+  const treeRowId = (id: string) => `tree-item-${id}`;
+
   const handleTreeKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (!visibleFlatNodes.length) return;
     const idx = visibleFlatNodes.findIndex(x => x.node.id === selectedId);
+    // README:134 tells people Enter or Space activates a layer row. Until now the tree handled four arrow keys
+    // and nothing else, so the promise was false. Activating a row means opening it, which is what its caret
+    // already does — same target, same effect, no second vocabulary for one action.
+    if (e.key === 'Enter' || e.key === ' ') {
+      if (idx < 0) return;
+      const cur = visibleFlatNodes[idx].node;
+      if (cur.children && cur.children.length > 0) {
+        e.preventDefault();
+        setCollapsed(prev => ({ ...prev, [cur.id]: !prev[cur.id] }));
+      }
+      return;
+    }
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       const next = visibleFlatNodes[Math.min(visibleFlatNodes.length - 1, idx < 0 ? 0 : idx + 1)];
@@ -315,6 +331,11 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
         key={node.id}
         ref={isSelected ? selectedRowRef : undefined}
         className={`tree-row ${isSelected ? 'selected' : ''} ${isHovered ? 'hovered' : ''} ${isComp ? 'is-comp' : ''}`}
+        id={treeRowId(node.id)}
+        role="treeitem"
+        aria-selected={isSelected}
+        aria-level={depth + 1}
+        aria-expanded={hasKids ? !isCollapsed : undefined}
         style={{ paddingLeft: 8 + depth * 14 }}
         onClick={() => onSelectLayer(node.id)}
         onMouseEnter={() => onHoverLayer(node.id)}
@@ -505,6 +526,13 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
             role="tree"
             tabIndex={0}
             aria-label="Layer hierarchy"
+            // The tree keeps focus on the container and moves a virtual cursor (APG pattern), which is only
+            // valid while the referenced row exists. Rows are virtualized by `effectiveRenderLimit`, so a
+            // selection outside the rendered slice has no node to point at: aria-activedescendant naming a
+            // missing id fails axe's aria-valid-attr-value and a screen reader announces nothing.
+            aria-activedescendant={
+              selectedId && renderedRows.some(r => r.node.id === selectedId) ? treeRowId(selectedId) : undefined
+            }
             onKeyDown={handleTreeKeyDown}
           >
             {renderedRows.length > 0 ? (

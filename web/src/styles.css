@@ -18,11 +18,21 @@
   --border-strong: rgba(255, 255, 255, 0.16);
   --text-1: rgba(255, 255, 255, 0.94);
   --text-2: rgba(255, 255, 255, 0.62);
-  --text-3: rgba(255, 255, 255, 0.38);
+  --text-3: rgba(255, 255, 255, 0.55); /* was 0.38: 2.99:1 on --bg-hover. The contrast gate in tests/ui-safety.js explains the floor. */
   --blue: #0d99ff;
   --accent-blue: #0d99ff;
+  --blue-text: #43b0ff;
+  --dev-green-text: #42be7c;
+  --amber-text: #f59e0b;
+  --comp-purple-text: #c292ff;
+  --res-storybook: #ff4785;
+  --res-linear: #818cf8;
+  --on-accent: #06131d;
+  --on-comp-purple: #06131d; // 4.84:1 on --comp-purple #a259ff
   --blue-hover: #0b8ce9;
   --blue-soft: rgba(13, 153, 255, 0.16);
+  --amber-soft: rgba(245, 158, 11, 0.16);
+  --danger-soft: rgba(242, 72, 34, 0.16);
   --err-text: #ff8e7a;
   --dev-green: #14ae5c;
   --accent-dev: #14ae5c;
@@ -48,7 +58,7 @@
   --syn-num: #f78c6c;
   --syn-prop: #82aaff;
   --syn-tag: #f07178;
-  --syn-comment: #676e95;
+  --syn-comment: #8288a8;
   --syn-punct: #89ddff;
 }
 
@@ -66,12 +76,23 @@
   --border-strong: rgba(0, 0, 0, 0.15);
   --text-1: rgba(0, 0, 0, 0.9);
   --text-2: rgba(0, 0, 0, 0.58);
-  --text-3: rgba(0, 0, 0, 0.38);
+  --text-3: rgba(0, 0, 0, 0.56); /* was 0.38: 2.60:1 on --bg-canvas. The contrast gate in tests/ui-safety.js explains the floor. */
   --blue: #0d99ff;
   --accent-blue: #0d99ff;
   --blue-hover: #0b8ce9;
+  /* --blue is a fill/ring colour: as *text* it measured 2.38:1 on --bg-canvas. */
+  --blue-text: #096ab0;
+  --dev-green-text: #0a763e;
+  --amber-text: #9b5504;
+  --comp-purple-text: #7e2fd6;
+  --res-storybook: #e84179;
+  --res-linear: #707ad8;
+  --on-accent: #06131d;
+  --on-comp-purple: #ffffff; // 5.66:1 on --comp-purple #8638e5; the dark label only reaches 3.32:1 there
   --blue-soft: rgba(13, 153, 255, 0.12);
-  --err-text: #c93418;
+  --amber-soft: rgba(180, 83, 9, 0.12);
+  --danger-soft: rgba(242, 72, 34, 0.12);
+  --err-text: #bf3117; /* was #c93418: 4.18:1 on --bg-canvas */
   --dev-green: #0d9950;
   --accent-dev: #0d9950;
   --dev-green-soft: rgba(13, 153, 80, 0.12);
@@ -92,12 +113,12 @@
   --pop-shadow: 0 10px 30px rgba(0, 0, 0, 0.22), 0 0 0 1px rgba(255, 255, 255, 0.1);
 
   --syn-kw: #8b3dff;
-  --syn-str: #0d8a4b;
-  --syn-num: #c25e00;
+  --syn-str: #0c8247;
+  --syn-num: #b45700;
   --syn-prop: #0273c7;
   --syn-tag: #c92a42;
-  --syn-comment: #8c959f;
-  --syn-punct: #6e7781;
+  --syn-comment: #697077;
+  --syn-punct: #6a737c;
 }
 
 * {
@@ -349,7 +370,7 @@ button {
   color: var(--text-3);
 }
 .quiet-search:focus-within {
-  box-shadow: 0 0 0 1px var(--blue);
+  box-shadow: 0 0 0 1px var(--blue-text);
 }
 .quiet-search input {
   width: 100%;
@@ -388,7 +409,7 @@ button {
   color: var(--text-1);
 }
 .tree-row.is-comp {
-  color: var(--comp-purple);
+  color: var(--comp-purple-text);
 }
 .tree-row.selected {
   background: var(--blue-soft);
@@ -416,13 +437,13 @@ button {
   color: var(--text-3);
 }
 .l-ic.comp {
-  color: var(--comp-purple);
+  color: var(--comp-purple-text);
 }
 .tree-row.selected .l-ic {
   color: var(--text-1);
 }
 .tree-row.is-comp.selected .l-ic.comp {
-  color: var(--comp-purple);
+  color: var(--comp-purple-text);
 }
 
 .tree-name {
@@ -580,7 +601,7 @@ button {
   padding: 0 11px;
   border-radius: 6px;
   background: var(--blue);
-  color: #ffffff;
+  color: var(--on-accent);
   font-size: 11px;
   font-weight: 600;
 }
@@ -636,7 +657,7 @@ button {
   width: auto;
 }
 .pop-trigger.open {
-  box-shadow: 0 0 0 1px var(--blue);
+  box-shadow: 0 0 0 1px var(--blue-text);
 }
 
 .pop-dot {
@@ -704,7 +725,7 @@ button {
 .pop-item:hover,
 .pop-item.active {
   background: var(--blue);
-  color: #ffffff;
+  color: var(--on-accent);
 }
 
 .pop-check {
@@ -772,7 +793,7 @@ button {
   align-items: center;
   gap: 5px;
   font-size: 10.5px;
-  color: var(--comp-purple);
+  color: var(--comp-purple-text);
 }
 
 .block-head {
@@ -805,7 +826,7 @@ button {
 .text-action {
   font-size: 10.5px;
   font-weight: 500;
-  color: var(--blue);
+  color: var(--blue-text);
 }
 .text-action:hover {
   text-decoration: underline;
@@ -876,7 +897,7 @@ button {
   padding: 6px;
   border-radius: 4px;
   background: var(--blue-soft);
-  color: var(--blue);
+  color: var(--blue-text);
   font-size: 10.5px;
   font-weight: 600;
 }
@@ -1061,7 +1082,7 @@ button {
   color: var(--text-1);
 }
 .ai-mcp-label svg {
-  color: var(--blue);
+  color: var(--blue-text);
 }
 
 .ai-mcp-actions {
@@ -1092,7 +1113,7 @@ button {
 .ai-mcp-btn.primary {
   background: var(--blue);
   border-color: transparent;
-  color: #ffffff;
+  color: var(--on-accent);
   font-weight: 600;
 }
 .ai-mcp-btn.primary:hover {
@@ -1163,9 +1184,9 @@ button {
 .a11y-flat-row:hover {
   background: var(--bg-surface);
 }
-.ic-err { color: var(--redline); flex-shrink: 0; margin-top: 1px; }
-.ic-warn { color: var(--amber); flex-shrink: 0; margin-top: 1px; }
-.ic-ok { color: var(--dev-green); flex-shrink: 0; margin-top: 1px; }
+.ic-err { color: var(--err-text); flex-shrink: 0; margin-top: 1px; }
+.ic-warn { color: var(--amber-text); flex-shrink: 0; margin-top: 1px; }
+.ic-ok { color: var(--dev-green-text); flex-shrink: 0; margin-top: 1px; }
 
 .a11y-row-title {
   font-size: 11px;
@@ -1229,7 +1250,7 @@ button {
   height: 28px;
   border-radius: 6px;
   background: var(--dev-green-soft);
-  color: var(--dev-green);
+  color: var(--dev-green-text);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1278,7 +1299,7 @@ button {
   height: 29px;
   border-radius: 6px;
   background: var(--dev-green);
-  color: #ffffff;
+  color: var(--on-accent);
   font-size: 11px;
   font-weight: 600;
   transition: filter 0.12s, opacity 0.12s;
@@ -1415,7 +1436,7 @@ button {
   border-color: var(--border-strong);
 }
 .asset-act-btn.primary {
-  color: var(--blue);
+  color: var(--blue-text);
   background: var(--blue-soft);
   border-color: transparent;
 }
@@ -1553,6 +1574,10 @@ button {
   border: 1px solid rgba(217, 119, 6, 0.4);
   border-radius: 7px;
   background: rgba(255, 251, 235, 0.94);
+  /* A literal on purpose, and the contrast gate in tests/ui-safety.js knows why: this card paints its own cream
+     background in both themes, so the theme cannot decide the text colour — the card does. #92400e measures
+     5.87:1 on that cream. Routing it through --amber-text (as an earlier draft of this change did) dropped it to
+     1.86:1 in dark, because the token answers "what is readable on the panel", and this is not on the panel. */
   color: #92400e;
   font-size: 10px;
   font-weight: 500;
@@ -1603,7 +1628,7 @@ button {
 }
 .fbm-num:hover {
   background: rgba(242, 72, 34, 0.16);
-  color: var(--redline);
+  color: var(--err-text);
 }
 
 /* Interactive Dev Checklist */
@@ -1623,7 +1648,7 @@ button {
 }
 .chk-row input {
   margin-top: 2px;
-  accent-color: var(--dev-green);
+  accent-color: var(--dev-green-text);
   cursor: pointer;
 }
 .chk-row.done span {
@@ -1680,7 +1705,7 @@ button {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: var(--blue);
+  color: var(--blue-text);
   font-weight: 600;
   padding: 2px 6px;
   border-radius: 999px;
@@ -1709,6 +1734,69 @@ button {
   grid-template-columns: repeat(2, 1fr);
   gap: 18px 20px;
 }
+/* Shortcuts modal: the canvas-keyword off switch (A-01). */
+.shortcut-switch {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.shortcut-switch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  /* 24px is the WCAG 2.2 AA target floor; the switch is one of the few controls in here a keyboard user
+     may need to reach *because* their keys are being intercepted, so it cannot be a small one. */
+  min-height: 28px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-hover);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  align-self: flex-start;
+}
+
+.shortcut-switch-btn.is-on {
+  color: var(--text-1);
+  border-color: var(--blue-text);
+}
+
+.shortcut-switch-track {
+  width: 26px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  display: inline-flex;
+  align-items: center;
+  padding: 1px;
+}
+
+.shortcut-switch-thumb {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--text-3);
+  transition: transform 0.12s ease, background 0.12s ease;
+}
+
+.shortcut-switch-btn.is-on .shortcut-switch-thumb {
+  transform: translateX(12px);
+  background: var(--blue);
+}
+
+.shortcut-switch-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--text-2);
+}
+
 .shortcut-col {
   display: flex;
   flex-direction: column;
@@ -1806,8 +1894,8 @@ button {
 
 /* Figma official solid #14AE5C green "Ready for dev" pill */
 .artboard-status-pill.is-ready {
-  background: #14ae5c;
-  color: #ffffff;
+  background: var(--dev-green);
+  color: var(--on-accent);
   box-shadow: 0 1px 2px rgba(20, 174, 92, 0.28);
 }
 
@@ -1815,14 +1903,14 @@ button {
 .artboard-status-pill.is-progress {
   background: rgba(245, 158, 11, 0.15);
   border-color: rgba(245, 158, 11, 0.36);
-  color: #f59e0b;
+  color: var(--amber-text);
 }
 
 /* Figma soft-tinted blue "Completed" pill */
 .artboard-status-pill.is-done {
   background: rgba(13, 153, 255, 0.15);
   border-color: rgba(13, 153, 255, 0.36);
-  color: #0d99ff;
+  color: var(--blue-text);
 }
 
 :root[data-theme='light'] .artboard-status-pill.is-progress {
@@ -1961,7 +2049,7 @@ button {
   height: 28px;
   border-radius: 50%;
   background: var(--blue);
-  color: #ffffff;
+  color: var(--on-accent);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1998,7 +2086,7 @@ button {
 .selected-size-pill {
   position: absolute;
   background: var(--blue);
-  color: #ffffff;
+  color: var(--on-accent);
   font-size: 10px;
   font-weight: 600;
   padding: 2px 6px;
@@ -2008,6 +2096,10 @@ button {
 }
 .selected-size-pill.is-comp {
   background: var(--comp-purple);
+  /* The purple fill needs its own label: --on-accent (#06131d) is 4.84:1 on the dark purple but only 3.32:1 on
+     the light one, where white reaches 5.66:1. Both values clear AA; neither token can serve both themes, so
+     the label is themed along with the fill. */
+  color: var(--on-comp-purple);
 }
 
 /* Inspect Pinned Canvas Annotations */
@@ -2033,7 +2125,7 @@ button {
 .canvas-ann-pin:hover,
 .canvas-ann-pin.is-active {
   opacity: 1;
-  border-color: var(--blue);
+  border-color: var(--blue-text);
   z-index: 18;
 }
 .ann-pin-dot {
@@ -2063,7 +2155,7 @@ button {
 }
 .dock-ann-btn.is-on {
   background: var(--blue-soft);
-  color: var(--blue);
+  color: var(--blue-text);
 }
 .dock-ann-count {
   position: absolute;
@@ -2074,7 +2166,7 @@ button {
   padding: 0 3px;
   border-radius: 999px;
   background: var(--blue);
-  color: #ffffff;
+  color: var(--on-accent);
   font-size: 8.5px;
   font-weight: 700;
   display: inline-flex;
@@ -2122,10 +2214,10 @@ button {
   flex-shrink: 0;
   margin-top: 1px;
 }
-.ann-tag.cat-dev { background: rgba(13, 153, 255, 0.16); color: var(--blue); }
-.ann-tag.cat-a11y { background: rgba(162, 89, 255, 0.16); color: var(--comp-purple); }
-.ann-tag.cat-interaction { background: rgba(20, 174, 92, 0.16); color: var(--dev-green); }
-.ann-tag.cat-content { background: rgba(245, 158, 11, 0.16); color: var(--amber); }
+.ann-tag.cat-dev { background: rgba(13, 153, 255, 0.16); color: var(--blue-text); }
+.ann-tag.cat-a11y { background: rgba(162, 89, 255, 0.16); color: var(--comp-purple-text); }
+.ann-tag.cat-interaction { background: rgba(20, 174, 92, 0.16); color: var(--dev-green-text); }
+.ann-tag.cat-content { background: rgba(245, 158, 11, 0.16); color: var(--amber-text); }
 
 .ann-cat-pills {
   display: flex;
@@ -2144,10 +2236,10 @@ button {
 .ann-cat-pill:hover {
   color: var(--text-1);
 }
-.ann-cat-pill.active.cat-dev { background: rgba(13, 153, 255, 0.18); color: var(--blue); font-weight: 600; }
-.ann-cat-pill.active.cat-a11y { background: rgba(162, 89, 255, 0.18); color: var(--comp-purple); font-weight: 600; }
-.ann-cat-pill.active.cat-interaction { background: rgba(20, 174, 92, 0.18); color: var(--dev-green); font-weight: 600; }
-.ann-cat-pill.active.cat-content { background: rgba(245, 158, 11, 0.18); color: var(--amber); font-weight: 600; }
+.ann-cat-pill.active.cat-dev { background: rgba(13, 153, 255, 0.18); color: var(--blue-text); font-weight: 600; }
+.ann-cat-pill.active.cat-a11y { background: rgba(162, 89, 255, 0.18); color: var(--comp-purple-text); font-weight: 600; }
+.ann-cat-pill.active.cat-interaction { background: rgba(20, 174, 92, 0.18); color: var(--dev-green-text); font-weight: 600; }
+.ann-cat-pill.active.cat-content { background: rgba(245, 158, 11, 0.18); color: var(--amber-text); font-weight: 600; }
 
 .ann-others {
   display: flex;
@@ -2228,10 +2320,10 @@ button {
   flex-shrink: 0;
 }
 .res-ic.kind-github { color: var(--text-1); }
-.res-ic.kind-storybook { color: #ff4785; }
-.res-ic.kind-linear { color: #818cf8; }
-.res-ic.kind-jira { color: var(--blue); }
-.res-ic.kind-figma { color: var(--dev-green); }
+.res-ic.kind-storybook { color: var(--res-storybook); }
+.res-ic.kind-linear { color: var(--res-linear); }
+.res-ic.kind-jira { color: var(--blue-text); }
+.res-ic.kind-figma { color: var(--dev-green-text); }
 
 .res-text {
   flex: 1;
@@ -2306,7 +2398,7 @@ button {
 }
 .cc-pill-btn.is-connected {
   background: var(--comp-soft);
-  color: var(--comp-purple);
+  color: var(--comp-purple-text);
   font-weight: 600;
 }
 
@@ -2345,7 +2437,7 @@ button {
   border-color: var(--border-strong);
 }
 .fig-textarea:focus {
-  border-color: var(--blue);
+  border-color: var(--blue-text);
   background: var(--bg-panel);
 }
 
@@ -2552,8 +2644,8 @@ button {
   transform: scale(1.08);
 }
 .cmp-swatch.active {
-  border-color: var(--blue);
-  box-shadow: 0 0 0 1.5px var(--blue);
+  border-color: var(--blue-text);
+  box-shadow: 0 0 0 1.5px var(--blue-text);
 }
 .cmp-swatch.bg-canvas {
   background: var(--bg-canvas);
@@ -2595,7 +2687,7 @@ button {
 }
 .cmp-toggle.active {
   background: var(--blue-soft);
-  color: var(--blue);
+  color: var(--blue-text);
   font-weight: 500;
 }
 .cmp-caption {
@@ -2609,7 +2701,7 @@ button {
 }
 .cmp-slider-wrap input[type='range'] {
   width: 84px;
-  accent-color: var(--blue);
+  accent-color: var(--blue-text);
 }
 
 /* Clickable Canvas Breadcrumb Pill above Bottom Dock */
@@ -2658,7 +2750,7 @@ button {
   font-weight: 600;
 }
 .crumb-btn.is-comp {
-  color: var(--comp-purple);
+  color: var(--comp-purple-text);
 }
 
 /* ==================== SLEEK FIGMA UI3 FLOATING BOTTOM DOCK ==================== */
@@ -2694,7 +2786,7 @@ button {
 }
 .dock-tool.active {
   background: var(--blue);
-  color: #ffffff;
+  color: var(--on-accent);
 }
 
 .dock-sep {
@@ -2734,7 +2826,7 @@ button {
   height: 32px;
   border-radius: 8px;
   background: var(--dev-green);
-  color: #ffffff;
+  color: var(--on-accent);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2793,7 +2885,7 @@ button {
   text-align: center;
 }
 .handoff-card > svg {
-  color: var(--blue);
+  color: var(--blue-text);
 }
 .handoff-card strong {
   font-size: 13.5px;
@@ -2886,7 +2978,7 @@ button {
 }
 .cmdk-item.active {
   background: var(--blue);
-  color: #ffffff;
+  color: var(--on-accent);
 }
 .cmdk-ic {
   display: inline-flex;
@@ -3055,7 +3147,7 @@ button {
   border-color: var(--border-strong);
 }
 .fig-input:focus {
-  border-color: var(--blue);
+  border-color: var(--blue-text);
   background: var(--bg-panel);
 }
 
@@ -3064,7 +3156,7 @@ button {
   padding: 0 12px;
   border-radius: 6px;
   background: var(--blue);
-  color: #ffffff;
+  color: var(--on-accent);
   font-size: 11px;
   font-weight: 600;
   display: inline-flex;
@@ -3135,7 +3227,7 @@ button {
 .fig-hint-line.share-too-long {
   border-left: 2px solid var(--amber);
   padding-left: 8px;
-  color: var(--amber);
+  color: var(--amber-text);
 }
 
 .fig-hint-line {
@@ -3158,7 +3250,7 @@ button {
   border-radius: 6px;
   border-left: 2px solid var(--amber);
   background: rgba(214, 158, 46, 0.1);
-  color: var(--amber);
+  color: var(--amber-text);
   font-size: 10.5px;
   line-height: 1.45;
 }
@@ -3205,11 +3297,11 @@ button {
 }
 .pf-note .pf-score {
   background: rgba(245, 158, 11, 0.16);
-  color: var(--amber);
+  color: var(--amber-text);
 }
 .pf-clean .pf-score {
   background: var(--dev-green-soft);
-  color: var(--dev-green);
+  color: var(--dev-green-text);
 }
 .pf-verdict {
   display: flex;
@@ -3246,7 +3338,7 @@ button {
   padding: 0;
   border: 0;
   background: none;
-  color: var(--blue);
+  color: var(--blue-text);
   font-size: 10px;
   cursor: pointer;
 }
@@ -3266,13 +3358,13 @@ button {
   border-left: 2px solid transparent;
 }
 .pf-row.pf-fix {
-  border-left-color: var(--redline);
+  border-left-color: var(--err-text);
 }
 .pf-row.pf-note {
   border-left-color: var(--amber);
 }
 .pf-row.pf-pass {
-  border-left-color: var(--dev-green);
+  border-left-color: var(--dev-green-text);
 }
 .pf-icon {
   flex-shrink: 0;
@@ -3283,10 +3375,10 @@ button {
   color: var(--err-text);
 }
 .pf-row.pf-note > .pf-icon {
-  color: var(--amber);
+  color: var(--amber-text);
 }
 .pf-row.pf-pass > .pf-icon {
-  color: var(--dev-green);
+  color: var(--dev-green-text);
 }
 .pf-body {
   display: flex;
@@ -3350,7 +3442,7 @@ button {
 }
 .fig-dropzone:hover,
 .fig-dropzone.is-drag {
-  border-color: var(--blue);
+  border-color: var(--blue-text);
   background: var(--blue-soft);
 }
 .fig-drop-ic {
@@ -3617,7 +3709,7 @@ button {
   border-radius: 5px;
   font-size: 11px;
   font-weight: 500;
-  color: var(--accent-dev);
+  color: var(--dev-green-text);
   background: var(--accent-dev-soft);
   border: 1px solid rgba(20, 174, 92, 0.22);
   transition: background 0.1s, border-color 0.1s;
@@ -3644,7 +3736,7 @@ button {
 .hist-cmp-btn {
   font-size: 10px;
   font-weight: 500;
-  color: var(--accent-dev);
+  color: var(--dev-green-text);
   padding: 1px 5px;
   border-radius: 4px;
   background: transparent;
@@ -3785,12 +3877,12 @@ button {
 }
 .cmp-hist-item.active .cmp-hist-badge,
 .cmp-hist-badge.st-ready {
-  background: #14ae5c;
-  color: #ffffff;
+  background: var(--dev-green);
+  color: var(--on-accent);
 }
 .cmp-hist-badge.st-done {
-  background: #0d99ff;
-  color: #ffffff;
+  background: var(--blue);
+  color: var(--on-accent);
 }
 
 .cmp-hist-meta {
@@ -3861,16 +3953,16 @@ button {
   flex-shrink: 0;
 }
 .cmp-diff-pill.is-edited {
-  background: rgba(245, 158, 11, 0.2);
-  color: #f59e0b;
+  background: var(--amber-soft);
+  color: var(--amber-text);
 }
 .cmp-diff-pill.is-added {
-  background: rgba(20, 174, 92, 0.2);
-  color: #14ae5c;
+  background: var(--dev-green-soft);
+  color: var(--dev-green-text);
 }
 .cmp-diff-pill.is-deleted {
-  background: rgba(242, 72, 34, 0.2);
-  color: #f24822;
+  background: var(--danger-soft);
+  color: var(--err-text);
 }
 [data-theme='light'] .cmp-diff-pill.is-edited {
   background: #fef08a;
@@ -4152,11 +4244,11 @@ button {
 }
 .cmp-diff-line.is-removed {
   background: rgba(242, 72, 34, 0.14);
-  color: #ff8e78;
+  color: var(--err-text);
 }
 .cmp-diff-line.is-added {
   background: rgba(20, 174, 92, 0.15);
-  color: #5ce09a;
+  color: var(--dev-green-text);
 }
 [data-theme='light'] .cmp-diff-line.is-removed {
   background: #fee2e2;
@@ -4229,11 +4321,11 @@ button {
 }
 .cmp-prop-val.is-before {
   background: rgba(242, 72, 34, 0.13);
-  color: #ff8e78;
+  color: var(--err-text);
 }
 .cmp-prop-val.is-after {
   background: rgba(20, 174, 92, 0.14);
-  color: #5ce09a;
+  color: var(--dev-green-text);
 }
 [data-theme='light'] .cmp-prop-val.is-before {
   background: #fee2e2;
@@ -4275,7 +4367,7 @@ button {
   max-width: 100%;
 }
 .var-link-btn:hover {
-  color: var(--accent-dev);
+  color: var(--dev-green-text);
 }
 
 .suggested-var-row {
@@ -4299,7 +4391,7 @@ button {
   padding: 0 7px;
   border-radius: 5px;
   font-size: 10px;
-  color: var(--accent-dev);
+  color: var(--dev-green-text);
   background: var(--accent-dev-soft);
   border: 1px dashed rgba(20, 174, 92, 0.35);
   max-width: 170px;
@@ -4311,7 +4403,7 @@ button {
   white-space: nowrap;
 }
 .suggested-var-chip:hover {
-  background: rgba(20, 174, 92, 0.2);
+  background: var(--dev-green-soft);
 }
 
 .open-vars-table-btn {
@@ -4501,7 +4593,7 @@ button {
 }
 .vars-mode-pill.active {
   background: var(--accent-dev-soft);
-  color: var(--accent-dev);
+  color: var(--dev-green-text);
   border-color: rgba(20, 174, 92, 0.35);
 }
 
@@ -4555,7 +4647,7 @@ button {
   color: var(--text-1);
 }
 .vars-syntax-btn {
-  color: var(--accent-dev);
+  color: var(--dev-green-text);
 }
 .vars-cell-copy {
   opacity: 0;
@@ -4649,8 +4741,8 @@ button {
   width: 18px;
   height: 18px;
   border-radius: 5px;
-  background: #14ae5c;
-  color: #ffffff;
+  background: var(--dev-green);
+  color: var(--on-accent);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -4672,7 +4764,7 @@ button {
   color: var(--text-3);
 }
 .ready-nav-btn.active .ready-nav-count {
-  color: var(--accent-dev);
+  color: var(--dev-green-text);
   font-weight: 600;
 }
 
@@ -4867,13 +4959,13 @@ button {
   flex-shrink: 0;
 }
 .rfd-status-dot.st-ready {
-  background: #14ae5c;
+  background: var(--dev-green);
 }
 .rfd-status-dot.st-in-progress {
   background: #f59e0b;
 }
 .rfd-status-dot.st-done {
-  background: #0d99ff;
+  background: var(--blue);
 }
 
 .rfd-change-note {
@@ -4942,7 +5034,7 @@ button {
   border-color: var(--border-strong);
 }
 .rfd-action-btn.is-done {
-  color: #0d99ff;
+  color: var(--blue-text);
   border-color: rgba(13, 153, 255, 0.35);
   background: rgba(13, 153, 255, 0.1);
 }
@@ -4980,8 +5072,8 @@ button {
   height: 26px;
   padding: 0 10px;
   border-radius: 6px;
-  background: #14ae5c;
-  color: #ffffff;
+  background: var(--dev-green);
+  color: var(--on-accent);
   font-size: 11px;
   font-weight: 600;
   display: inline-flex;
@@ -5087,14 +5179,14 @@ button {
 }
 .ctx-item:hover {
   background: var(--accent-blue);
-  color: #ffffff;
+  color: var(--on-accent);
 }
 .ctx-item.is-danger {
-  color: #f24822;
+  color: var(--err-text);
 }
 .ctx-item.is-danger:hover {
-  background: #f24822;
-  color: #ffffff;
+  background: var(--redline);
+  color: var(--on-accent);
 }
 
 .ctx-sep {
@@ -5309,7 +5401,7 @@ button {
 }
 
 .fig-code-fn {
-  color: #f59e0b;
+  color: var(--amber-text);
 }
 
 .fig-code-var-link {
@@ -5322,7 +5414,7 @@ button {
   text-underline-offset: 3px;
 }
 .fig-code-var-link:hover {
-  color: var(--accent-dev);
+  color: var(--dev-green-text);
 }
 
 .fig-prop-list {
@@ -5598,7 +5690,7 @@ button {
   white-space: nowrap;
 }
 .rfd-board-title:hover {
-  color: var(--accent-blue);
+  color: var(--blue-text);
 }
 .rfd-board-sub {
   font-size: 10.5px;
@@ -5647,7 +5739,7 @@ button {
   border-color: var(--border-strong);
 }
 .rfd-board-mini-btn.primary {
-  color: var(--accent-dev);
+  color: var(--dev-green-text);
   border-color: rgba(20, 174, 92, 0.35);
 }
 .rfd-board-mini-btn.primary:hover {
@@ -5973,7 +6065,7 @@ button {
   border-radius: 5px;
   border: 1px solid rgba(242, 72, 34, 0.35);
   background: rgba(242, 72, 34, 0.1);
-  color: #f24822;
+  color: var(--err-text);
   font-size: 10.5px;
   font-weight: 500;
   display: inline-flex;
@@ -5983,7 +6075,7 @@ button {
   transition: background 0.1s;
 }
 .share-revoke-btn:hover:not(:disabled) {
-  background: rgba(242, 72, 34, 0.2);
+  background: var(--danger-soft);
 }
 .share-revoke-btn:disabled {
   opacity: 0.55;
@@ -6028,14 +6120,16 @@ button {
   border-radius: 999px;
   border: 1px solid rgba(13, 153, 255, 0.34);
   background: rgba(13, 153, 255, 0.12);
-  color: var(--accent-blue);
+  color: var(--blue-text);
   font-size: 10px;
   font-weight: 600;
   cursor: pointer;
   transition: background 0.1s, border-color 0.1s;
 }
 .vars-usage-pill:hover {
-  background: rgba(13, 153, 255, 0.22);
+  /* 0.22 alpha put --blue-text at 4.33:1 (dark) and 4.47:1 (light); --blue-soft is the same wash at an alpha
+     the label survives — 4.75:1 and 4.99:1. */
+  background: var(--blue-soft);
   border-color: var(--accent-blue);
 }
 .vars-usage-zero {
@@ -6310,7 +6404,7 @@ button {
   border-radius: 4px;
   font-size: 11px;
   font-weight: 500;
-  color: var(--accent-blue);
+  color: var(--blue-text);
   cursor: pointer;
   transition: background 0.1s;
 }
@@ -6349,7 +6443,11 @@ button {
   padding: 0 5px;
   border-radius: 4px;
   border: none;
-  color: #ffffff;
+  /* White on the accent fills this pill takes (.is-blue -> --blue, .is-pink -> #e83e8c) measured 2.99:1 and
+     3.82:1 — the same fill-as-label defect as A-26, arriving through the cascade rather than one rule: the ink
+     is declared here and the background on the modifier, which is exactly how a single-rule scan misses it.
+     --on-accent is 6.27:1 on --blue and 4.92:1 on #e83e8c. */
+  color: var(--on-accent);
   font-size: 9.5px;
   font-weight: 600;
   display: inline-flex;
@@ -6366,7 +6464,7 @@ button {
   background: #e83e8c;
 }
 .fbm2-outer-pill.is-blue {
-  background: #0d99ff;
+  background: var(--blue);
 }
 .fbm2-outer-pill.is-zero {
   background: var(--bg-input);
@@ -6452,8 +6550,8 @@ button {
   font-weight: 600;
 }
 .fbm2-pad-num:hover {
-  background: #0d99ff;
-  color: #ffffff;
+  background: var(--blue);
+  color: var(--on-accent);
 }
 .fbm2-pad-num.top { top: 2px; left: 50%; transform: translateX(-50%); }
 .fbm2-pad-num.bottom { bottom: 2px; left: 50%; transform: translateX(-50%); }
@@ -6475,7 +6573,7 @@ button {
 }
 .fbm2-inner-dims:hover {
   border-color: var(--accent-blue);
-  color: var(--accent-blue);
+  color: var(--blue-text);
 }
 
 /* Clean Gutter-Free Layout & Style Code Cards */
@@ -6552,8 +6650,8 @@ button {
 
 /* 1. Selected Artboard Title Solid Blue Pill (selected artboard pill) */
 .artboard-name.is-selected {
-  background: #0d99ff;
-  color: #ffffff;
+  background: var(--blue);
+  color: var(--on-accent);
   padding: 2px 7px;
   border-radius: 4px;
   font-weight: 600;
@@ -6581,8 +6679,8 @@ button {
   padding: 0 11px;
   border-radius: 6px;
   border: none;
-  background: #14ae5c;
-  color: #ffffff;
+  background: var(--dev-green);
+  color: var(--on-accent);
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
@@ -6613,10 +6711,10 @@ button {
   color: var(--text-3);
 }
 .fig-tok-val {
-  color: #f472b6;
+  color: #f583bf;
 }
 :root[data-theme='light'] .fig-tok-val {
-  color: #c2410c;
+  color: #b63d0b;
 }
 
 /* ================= 7 BUG FIXES: Z-INDEX, CLICKABLE TITLE & LIGHT MODE POPOVERS ================= */
@@ -6661,7 +6759,7 @@ button.artboard-name.is-selected {
   box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
 }
 :root[data-theme='light'] .pop-group-label {
-  color: #71717a;
+  color: #66666e;
 }
 :root[data-theme='light'] .pop-item {
   color: #18181b;
@@ -6675,7 +6773,7 @@ button.artboard-name.is-selected {
   color: #0284c7;
 }
 :root[data-theme='light'] .pop-item-sub {
-  color: #71717a;
+  color: #66666e;
 }
 :root[data-theme='light'] .pop-sep {
   background: rgba(24, 24, 27, 0.08);
@@ -6766,7 +6864,7 @@ button.artboard-name.is-selected {
   border-radius: 99px;
   font-size: 10.5px;
   font-weight: 500;
-  color: var(--dev-green);
+  color: var(--dev-green-text);
   background: var(--dev-green-soft);
 }
 .fig-token-wrap {
@@ -6812,7 +6910,7 @@ button.artboard-name.is-selected {
   user-select: none;
 }
 .fig-check-row input[type='checkbox'] {
-  accent-color: var(--blue);
+  accent-color: var(--blue-text);
   width: 13px;
   height: 13px;
   cursor: pointer;
@@ -6887,7 +6985,7 @@ button.artboard-name.is-selected {
   background: var(--bg-hover);
 }
 .fig-frame-ic {
-  color: var(--blue);
+  color: var(--blue-text);
   flex-shrink: 0;
 }
 .fig-frame-meta {
@@ -6914,7 +7012,7 @@ button.artboard-name.is-selected {
 }
 .fig-stage-line {
   font-size: 11.5px;
-  color: var(--blue);
+  color: var(--blue-text);
   text-align: center;
   padding: 4px 0;
 }
@@ -6966,9 +7064,9 @@ button.artboard-name.is-selected {
   border-radius: 2px;
 }
 .ws-logo-q.q1 { background: #f24e1e; }
-.ws-logo-q.q2 { background: #0d99ff; }
+.ws-logo-q.q2 { background: var(--blue); }
 .ws-logo-q.q3 { background: #9747ff; }
-.ws-logo-q.q4 { background: #14ae5c; }
+.ws-logo-q.q4 { background: var(--dev-green); }
 
 .ws-brand-text {
   min-width: 0;
@@ -6999,7 +7097,7 @@ button.artboard-name.is-selected {
   border: none;
   border-radius: 7px;
   background: var(--blue);
-  color: #ffffff;
+  color: var(--on-accent);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
@@ -7043,7 +7141,7 @@ button.artboard-name.is-selected {
   color: var(--text-1);
 }
 .ws-nav-item.active svg {
-  color: var(--blue);
+  color: var(--blue-text);
 }
 .ws-nav-count {
   margin-left: auto;
@@ -7054,7 +7152,7 @@ button.artboard-name.is-selected {
   background: var(--bg-surface);
 }
 .ws-nav-count.ready {
-  color: var(--dev-green);
+  color: var(--dev-green-text);
   background: var(--dev-green-soft);
 }
 
@@ -7212,7 +7310,7 @@ button.artboard-name.is-selected {
   transition: border-color 120ms ease;
 }
 .ws-search input:focus {
-  border-color: var(--blue);
+  border-color: var(--blue-text);
 }
 .ws-search input::placeholder {
   color: var(--text-3);
@@ -7254,7 +7352,7 @@ button.artboard-name.is-selected {
 }
 .ws-resume-btn:hover {
   background: var(--bg-hover);
-  border-color: var(--blue);
+  border-color: var(--blue-text);
 }
 
 .ws-scroll {
@@ -7301,15 +7399,15 @@ button.artboard-name.is-selected {
 }
 .ws-quick-ic.blue {
   background: var(--blue-soft);
-  color: var(--blue);
+  color: var(--blue-text);
 }
 .ws-quick-ic.green {
   background: var(--dev-green-soft);
-  color: var(--dev-green);
+  color: var(--dev-green-text);
 }
 .ws-quick-ic.purple {
   background: var(--comp-soft);
-  color: var(--comp-purple);
+  color: var(--comp-purple-text);
 }
 .ws-quick-body {
   min-width: 0;
@@ -7431,7 +7529,7 @@ button.artboard-name.is-selected {
 }
 .ws-card:hover,
 .ws-card:focus-visible {
-  border-color: var(--blue);
+  border-color: var(--blue-text);
   transform: translateY(-2px);
   box-shadow: var(--panel-shadow);
 }
@@ -7487,7 +7585,7 @@ button.artboard-name.is-selected {
 }
 .ws-source-tag.imported {
   background: var(--blue);
-  color: #ffffff;
+  color: var(--on-accent);
 }
 
 .ws-card-hover-bar {
@@ -7520,16 +7618,16 @@ button.artboard-name.is-selected {
 }
 .ws-card-act:hover {
   background: var(--bg-hover);
-  border-color: var(--blue);
+  border-color: var(--blue-text);
 }
 .ws-card-act.danger:hover {
-  border-color: var(--redline);
+  border-color: var(--err-text);
   color: var(--err-text);
 }
 .ws-card-act.danger-confirm {
   background: var(--redline);
-  border-color: var(--redline);
-  color: #ffffff;
+  border-color: var(--err-text);
+  color: var(--on-accent);
 }
 
 .ws-card-foot {
@@ -7794,7 +7892,7 @@ button.artboard-name.is-selected {
   gap: 4px;
   font-size: 11px;
   font-weight: 500;
-  color: var(--blue);
+  color: var(--blue-text);
   text-decoration: none;
 }
 .fig-token-help-link:hover {
@@ -7830,12 +7928,12 @@ button.artboard-name.is-selected {
   outline: none;
 }
 .fig-frame-search input:focus {
-  border-color: var(--blue);
+  border-color: var(--blue-text);
 }
 .fig-mini-link {
   border: none;
   background: transparent;
-  color: var(--blue);
+  color: var(--blue-text);
   font-size: 11px;
   font-weight: 500;
   cursor: pointer;
@@ -7847,7 +7945,7 @@ button.artboard-name.is-selected {
   background: var(--blue-soft);
 }
 .fig-frame-item input[type='checkbox'] {
-  accent-color: var(--blue);
+  accent-color: var(--blue-text);
   width: 13px;
   height: 13px;
   flex-shrink: 0;
@@ -7929,12 +8027,12 @@ button.artboard-name.is-selected {
   color: var(--text-1);
 }
 .qc-btn.is-ai {
-  color: var(--blue);
+  color: var(--blue-text);
   background: var(--blue-soft);
 }
 .qc-btn.is-ai:hover {
   background: var(--blue);
-  color: #ffffff;
+  color: var(--on-accent);
 }
 .qc-crumbs {
   display: flex;
@@ -7948,7 +8046,7 @@ button.artboard-name.is-selected {
 /* Dock Lint Toggle + Mode Bars + Vision Simulator */
 .dock-lint-btn.is-lint-on {
   background: rgba(245, 158, 11, 0.16);
-  color: var(--amber);
+  color: var(--amber-text);
 }
 .dock-lint-count {
   font-family: var(--font-mono);
@@ -7956,11 +8054,11 @@ button.artboard-name.is-selected {
   font-weight: 600;
   padding: 0 4px;
   border-radius: 99px;
-  background: rgba(245, 158, 11, 0.22);
-  color: var(--amber);
+  background: var(--amber-soft);
+  color: var(--amber-text);
 }
 .lint-ic-warn {
-  color: var(--amber);
+  color: var(--amber-text);
 }
 .lint-bar-title {
   font-size: 11.5px;
@@ -7999,11 +8097,11 @@ button.artboard-name.is-selected {
   border-radius: 5px;
   background: rgba(245, 158, 11, 0.18);
   border: 1px solid rgba(245, 158, 11, 0.36);
-  color: var(--amber);
+  color: var(--amber-text);
   backdrop-filter: blur(8px);
 }
 .ws-card-act.is-pinned {
-  color: var(--amber);
+  color: var(--amber-text);
   border-color: rgba(245, 158, 11, 0.45);
 }
 
@@ -8035,7 +8133,7 @@ button.artboard-name.is-selected {
   background: var(--bg-panel);
 }
 .ws-group-ic {
-  color: var(--blue);
+  color: var(--blue-text);
 }
 .ws-group-title {
   letter-spacing: -0.01em;
@@ -8135,7 +8233,7 @@ button.artboard-name.is-selected {
   gap: 6px;
   padding: 18px 12px;
   font-size: 11.5px;
-  color: var(--dev-green);
+  color: var(--dev-green-text);
 }
 
 /* Sidebar screenshot thumbnail crisp fit */
@@ -8196,7 +8294,7 @@ button.artboard-name.is-selected {
   align-items: center;
   justify-content: center;
   background: rgba(242, 72, 34, 0.14);
-  color: var(--redline);
+  color: var(--err-text);
 }
 .eb-card h1 {
   font-size: 16px;
@@ -8227,7 +8325,7 @@ button.artboard-name.is-selected {
   border: 1px solid rgba(230, 126, 34, 0.45);
   border-radius: 8px;
   background: rgba(230, 126, 34, 0.08);
-  color: #b06a1c;
+  color: var(--amber-text);
   font-size: 12.5px;
   line-height: 1.5;
   text-align: left;
@@ -8302,7 +8400,7 @@ button:focus-visible,
   border: none;
   border-radius: 7px;
   background: var(--blue);
-  color: #ffffff;
+  color: var(--on-accent);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
@@ -8360,7 +8458,7 @@ button:focus-visible,
 .ws-pop-ic {
   position: absolute;
   left: 9px;
-  color: var(--blue);
+  color: var(--blue-text);
   pointer-events: none;
 }
 .ws-pop-input-wrap input {
@@ -8375,7 +8473,7 @@ button:focus-visible,
   outline: none;
 }
 .ws-pop-input-wrap input:focus {
-  border-color: var(--blue);
+  border-color: var(--blue-text);
   box-shadow: 0 0 0 2px var(--blue-soft);
 }
 .ws-pop-go {
@@ -8388,7 +8486,7 @@ button:focus-visible,
   border: none;
   border-radius: 7px;
   background: var(--blue);
-  color: #ffffff;
+  color: var(--on-accent);
   cursor: pointer;
 }
 .ws-pop-go:hover:not(:disabled) {
@@ -8425,7 +8523,7 @@ button:focus-visible,
 .ws-pop-item svg {
   margin-top: 2px;
   flex-shrink: 0;
-  color: var(--blue);
+  color: var(--blue-text);
 }
 .ws-pop-item-text {
   display: flex;
@@ -8475,7 +8573,7 @@ button:focus-visible,
   outline: none;
 }
 .cmp-nudge input:focus {
-  border-color: var(--blue);
+  border-color: var(--blue-text);
 }
 
 /* ==================== MILESTONE 4A: LIVE MCP ENDPOINT (/api/mcp) ==================== */
@@ -8495,7 +8593,7 @@ button:focus-visible,
   border-radius: 5px;
   font-size: 10.5px;
   font-weight: 500;
-  color: var(--dev-green);
+  color: var(--dev-green-text);
   background: var(--dev-green-soft);
   border: 1px solid transparent;
   transition: filter 0.12s, opacity 0.12s;
@@ -8527,7 +8625,7 @@ button:focus-visible,
   gap: 5px;
   font-size: 10px;
   font-weight: 600;
-  color: var(--dev-green);
+  color: var(--dev-green-text);
 }
 
 .live-mcp-head-actions {
@@ -8541,7 +8639,7 @@ button:focus-visible,
   align-items: center;
   gap: 3px;
   font-size: 10px;
-  color: var(--blue);
+  color: var(--blue-text);
   opacity: 0.9;
   transition: opacity 0.12s;
 }
@@ -8584,7 +8682,7 @@ button:focus-visible,
   outline: none;
 }
 .live-mcp-input:focus {
-  border-color: var(--blue);
+  border-color: var(--blue-text);
 }
 
 .live-mcp-snippets {
@@ -8608,7 +8706,7 @@ button:focus-visible,
   padding: 1px 6px;
   border-radius: 99px;
   background: var(--dev-green-soft);
-  color: var(--dev-green);
+  color: var(--dev-green-text);
   font-size: 9.5px;
   font-weight: 600;
 }
@@ -8655,7 +8753,7 @@ button:focus-visible,
   outline: none;
 }
 .team-author-input:focus {
-  border-color: var(--blue);
+  border-color: var(--blue-text);
 }
 
 .team-cmt-form {
@@ -8680,7 +8778,7 @@ button:focus-visible,
   cursor: pointer;
 }
 .team-pin-toggle input {
-  accent-color: var(--blue);
+  accent-color: var(--blue-text);
 }
 
 .team-cmt-list {
@@ -8733,7 +8831,7 @@ button:focus-visible,
   align-self: flex-start;
   font-size: 9.5px;
   font-weight: 500;
-  color: var(--blue);
+  color: var(--blue-text);
   background: var(--blue-soft);
   padding: 1px 6px;
   border-radius: 4px;
@@ -8788,7 +8886,7 @@ button:focus-visible,
   align-items: center;
   justify-content: center;
   background: var(--dev-green-soft);
-  color: var(--dev-green);
+  color: var(--dev-green-text);
   font-size: 11px;
   font-weight: 700;
 }
@@ -8809,7 +8907,7 @@ button:focus-visible,
 .fig-oauth-pill {
   font-size: 9.5px;
   font-weight: 600;
-  color: var(--dev-green);
+  color: var(--dev-green-text);
   background: var(--dev-green-soft);
   padding: 1px 6px;
   border-radius: 99px;
@@ -8902,7 +9000,7 @@ button:focus-visible,
   border-radius: 99px;
   font-size: 9.5px;
   font-weight: 600;
-  color: var(--dev-green);
+  color: var(--dev-green-text);
   background: var(--dev-green-soft);
   vertical-align: middle;
 }
@@ -8956,7 +9054,7 @@ button:focus-visible,
 }
 
 .team-sync-notice button {
-  color: var(--blue);
+  color: var(--blue-text);
   font-size: 10.5px;
   font-weight: 500;
   flex-shrink: 0;
@@ -9009,7 +9107,7 @@ button:focus-visible,
 
   .mobile-inspect-dock button.active {
     background: var(--blue);
-    color: #ffffff;
+    color: var(--on-accent);
   }
 
   .mobile-drawer-backdrop {
@@ -9060,14 +9158,14 @@ button:focus-visible,
   border-radius: 5px;
   font-size: 10.5px;
   font-weight: 500;
-  color: var(--blue);
+  color: var(--blue-text);
   background: var(--blue-soft);
   border: 1px solid rgba(13, 153, 255, 0.25);
   transition: background 0.12s, color 0.12s;
 }
 .live-preview-pill:hover {
   background: var(--blue);
-  color: #ffffff;
+  color: var(--on-accent);
 }
 
 .fig-modal.pg-modal.pg-modal-live {
@@ -9110,7 +9208,7 @@ button:focus-visible,
   border-radius: 999px;
   font-size: 10px;
   font-weight: 500;
-  color: var(--dev-green);
+  color: var(--dev-green-text);
   background: var(--dev-green-soft);
   flex-shrink: 0;
 }
@@ -9177,7 +9275,7 @@ button:focus-visible,
 }
 .pg-pane-tag.is-live {
   background: rgba(13, 153, 255, 0.85);
-  color: #ffffff;
+  color: var(--on-accent);
 }
 
 .pg-editor-wrap {
@@ -9227,7 +9325,7 @@ button:focus-visible,
   tab-size: 2;
 }
 .pg-editor-textarea:focus {
-  box-shadow: inset 0 0 0 1px var(--blue);
+  box-shadow: inset 0 0 0 1px var(--blue-text);
 }
 
 @media (max-width: 720px) {
@@ -9249,13 +9347,13 @@ button:focus-visible,
 }
 .open-vars-table-btn.is-accent {
   border-color: rgba(13, 153, 255, 0.3);
-  color: var(--blue);
+  color: var(--blue-text);
   background: var(--blue-soft);
 }
 .open-vars-table-btn.is-accent:hover {
   background: var(--blue);
-  color: #ffffff;
-  border-color: var(--blue);
+  color: var(--on-accent);
+  border-color: var(--blue-text);
 }
 .tok-export-btns {
   display: inline-flex;
@@ -9278,14 +9376,14 @@ button:focus-visible,
   border-radius: 7px;
   font-size: 11px;
   font-weight: 500;
-  color: var(--blue);
+  color: var(--blue-text);
   background: var(--blue-soft);
   border: 1px solid rgba(13, 153, 255, 0.28);
   transition: background 0.12s, color 0.12s;
 }
 .vars-pack-btn:hover {
   background: var(--blue);
-  color: #ffffff;
+  color: var(--on-accent);
 }
 
 /* Security & Privacy Trust Modal */
@@ -9299,7 +9397,7 @@ button:focus-visible,
   gap: 8px;
 }
 .trust-head-ic {
-  color: var(--dev-green);
+  color: var(--dev-green-text);
 }
 .trust-body {
   display: flex;
@@ -9331,7 +9429,7 @@ button:focus-visible,
   height: 28px;
   border-radius: 7px;
   background: var(--blue-soft);
-  color: var(--blue);
+  color: var(--blue-text);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -9380,15 +9478,16 @@ button:focus-visible,
   border-radius: 7px;
   border: 1px solid rgba(13, 153, 255, 0.35);
   background: var(--blue-soft);
-  color: var(--blue);
+  color: var(--blue-text);
   font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
   transition: background 0.14s ease, border-color 0.14s ease;
 }
 .ws-install-btn:hover {
-  background: rgba(13, 153, 255, 0.22);
-  border-color: var(--blue);
+  /* Same fix as .vars-usage-pill:hover: at 0.22 the wash took --blue-text to 4.33:1 / 4.47:1. */
+  background: var(--blue-soft);
+  border-color: var(--blue-text);
 }
 .ws-pwa-chip {
   display: flex;
@@ -9405,7 +9504,7 @@ button:focus-visible,
 .ws-pwa-chip.offline {
   border-color: rgba(245, 158, 11, 0.38);
   background: rgba(245, 158, 11, 0.12);
-  color: #f59e0b;
+  color: var(--amber-text);
 }
 .ws-pwa-chip.ready {
   color: var(--text-2);
@@ -9414,7 +9513,7 @@ button:focus-visible,
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #14ae5c;
+  background: var(--dev-green);
   flex-shrink: 0;
 }
 
@@ -9439,7 +9538,7 @@ button:focus-visible,
 }
 .pwa-status-pill.pwa-offline {
   border-color: rgba(245, 158, 11, 0.45);
-  color: #f59e0b;
+  color: var(--amber-text);
 }
 .pwa-status-pill.pwa-update {
   border-color: rgba(13, 153, 255, 0.45);
@@ -9449,7 +9548,7 @@ button:focus-visible,
   border-radius: 999px;
   border: 0;
   background: var(--blue);
-  color: #ffffff;
+  color: var(--on-accent);
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
@@ -9659,7 +9758,7 @@ button:focus-visible,
   cursor: pointer;
 }
 .fig-btn-danger:hover {
-  background: rgba(242, 72, 34, 0.2);
+  background: var(--danger-soft);
 }
 
 @keyframes team-pulse {
@@ -9712,7 +9811,7 @@ button:focus-visible,
   gap: 5px;
 }
 .share-team-cta svg {
-  color: var(--dev-green);
+  color: var(--dev-green-text);
 }
 .team-canvas-pill {
   position: fixed;
@@ -9803,13 +9902,13 @@ button:focus-visible,
   background: var(--bg-surface-2);
 }
 .rg-gate[data-rg-state='fix'] {
-  border-left-color: var(--redline);
+  border-left-color: var(--err-text);
 }
 .rg-gate[data-rg-state='note'] {
   border-left-color: var(--amber);
 }
 .rg-gate[data-rg-state='clean'] {
-  border-left-color: var(--dev-green);
+  border-left-color: var(--dev-green-text);
 }
 .rg-head {
   display: flex;
@@ -9861,7 +9960,7 @@ button:focus-visible,
 }
 .rg-row.rg-note .rg-chip {
   background: rgba(245, 158, 11, 0.16);
-  color: var(--amber);
+  color: var(--amber-text);
 }
 
 /* Accepted review exceptions. An acked row is deliberately *not* green: it is a decision on the record, and the
@@ -9871,7 +9970,7 @@ button:focus-visible,
 }
 .rg-row.rg-ack .rg-chip {
   background: var(--dev-green-soft);
-  color: var(--dev-green);
+  color: var(--dev-green-text);
 }
 .rg-row.rg-ack .rg-label {
   text-decoration: line-through;
@@ -9882,10 +9981,10 @@ button:focus-visible,
   margin: 2px 0 8px;
   font-size: 11px;
   line-height: 1.5;
-  color: #8a94a6;
+  color: var(--text-2);
 }
 .asset-format-note strong {
-  color: #e6e9ef;
+  color: var(--text-1);
   font-weight: 600;
 }
 
@@ -9970,4 +10069,56 @@ button:focus-visible,
   .inspector-team-btn.is-conflict .inspector-team-dot {
     animation: team-pulse 1.6s ease-in-out infinite !important;
   }
+}
+
+/* ============== FOCUS AFFORDANCE FOR THE BORDERLESS INPUTS (audit A-22) ==============
+ * These five inputs remove the UA outline and set `border: none`, so the repo's existing
+ * convention — `.ws-search input:focus { border-color: var(--blue) }` — would paint nothing:
+ * there is no border to recolour. An outline is the only declaration that shows here.
+ * `--blue-text` rather than `--blue` because a focus indicator needs 3:1 against the colours
+ * either side of it (WCAG 2.4.11 Focus Appearance); `--blue` measured 2.38:1 on --bg-canvas in
+ * the light theme. tests/ui-safety.js now computes both halves of that rule — a rule must
+ * exist, and the colour it uses must clear 3:1.
+ */
+.chk-add-form input:focus,
+.cmdk-input-row input:focus,
+.vars-search-box input:focus,
+.rfd-search input:focus,
+.ws-rename-input:focus {
+  outline: 2px solid var(--blue-text);
+  outline-offset: 1px;
+}
+
+/* The file picker's real control (audit A-24). The input is clipped rather than hidden, so it stays in the tab
+   order; the label is the button. Focus lands on the input, so the ring is drawn from :focus-within — the same
+   pattern .quiet-search:focus-within uses. */
+.fig-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+.fig-file-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 0 10px;
+  height: 26px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--on-accent);
+  background: var(--blue);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.fig-file-btn:focus-within {
+  outline: 2px solid var(--blue-text);
+  outline-offset: 1px;
 }

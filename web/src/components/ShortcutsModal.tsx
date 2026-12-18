@@ -4,9 +4,12 @@ import { fmtMod, fmtShift } from '../lib/platform';
 
 interface ShortcutsModalProps {
   onClose: () => void;
+  /** A-01: whether the canvas may take Tab, Enter and the single-key shortcuts. */
+  keyboardNav?: boolean;
+  onToggleKeyboardNav?: (next: boolean) => void;
 }
 
-export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ onClose }) => {
+export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ onClose, keyboardNav = true, onToggleKeyboardNav }) => {
   const groups = [
     {
       title: 'Navigation & selection',
@@ -85,6 +88,34 @@ export const ShortcutsModal: React.FC<ShortcutsModalProps> = ({ onClose }) => {
             </div>
           ))}
         </div>
+
+        {onToggleKeyboardNav && (
+          /*
+           * The off switch, in the one place a user comes looking for key behaviour. `role="switch"` rather than a
+           * checkbox, because it changes how the app interprets keys rather than selecting something, and it is
+           * reachable by keyboard: turning canvas navigation off is precisely the action a user needs when the
+           * canvas has taken their Tab, so a control that itself could not be reached would be no escape hatch.
+           */
+          <div className="shortcut-switch">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={keyboardNav}
+              className={`shortcut-switch-btn ${keyboardNav ? 'is-on' : ''}`}
+              onClick={() => onToggleKeyboardNav(!keyboardNav)}
+            >
+              <span className="shortcut-switch-track" aria-hidden="true">
+                <span className="shortcut-switch-thumb" />
+              </span>
+              <span className="shortcut-switch-label">Canvas keyboard navigation</span>
+            </button>
+            <p className="shortcut-switch-hint">
+              {keyboardNav
+                ? `Tab / ${fmtShift('Tab')} cycle sibling layers, Enter steps into a child, and ${fmtMod('0')}/1 zoom while the canvas has focus. Turn this off to give every one of those keys back to your browser.`
+                : 'Off — Tab, Enter and the single-key shortcuts belong to your browser. Selection still works by click, and the Layers tree is keyboard-navigable.'}
+            </p>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -67,6 +67,10 @@ export interface ReviewStats {
   offGridValues: number;
   unboundColourLayers: number;
   contrastFailures: number;
+  // G-06: a colour the audit cannot parse is neither a pass nor a failure. The stats used to have no slot for it,
+  // which meant the handoff artefact — the thing a developer actually reads — was quieter about unverified text
+  // than the panel was.
+  contrastUnmeasured: number;
   touchFailures: number;
   conversionScore: number;
 }
@@ -96,6 +100,7 @@ const EMPTY_STATS: ReviewStats = {
   offGridValues: 0,
   unboundColourLayers: 0,
   contrastFailures: 0,
+  contrastUnmeasured: 0,
   touchFailures: 0,
   conversionScore: 100
 };
@@ -183,6 +188,7 @@ export function buildHandoffReview(bundle: DevReadyBundle, screens?: DevReadyBun
     stats.offGridValues = lint.counts.grid;
     stats.unboundColourLayers = lint.counts.token;
     stats.contrastFailures = a11y.filter(f => f.category === 'contrast' && f.severity === 'error').length;
+    stats.contrastUnmeasured = a11y.filter(f => f.category === 'contrast' && f.severity === 'warning').length;
     stats.touchFailures = a11y.filter(f => f.category === 'touch-target' && f.severity !== 'pass').length;
     stats.conversionScore = preflight.score;
     stats.colours = guide.colors.length;
@@ -267,17 +273,26 @@ export function buildHandoffReview(bundle: DevReadyBundle, screens?: DevReadyBun
 
     // 4. Accessibility, as counts. The findings themselves are already in the artefact's A11y section — what is
     //    missing there is whether the screen passes at all, which is what a reviewer wants first.
-    if (stats.contrastFailures || stats.touchFailures) {
+    if (stats.contrastFailures || stats.touchFailures || stats.contrastUnmeasured) {
       items.push({
         id: 'review-a11y',
-        level: 'fix',
+        // 'fix' only when a ratio actually fails AA; an unverified colour is a 'note' — the developer may
+        // resolve it by re-picking a hex, or by measuring it by hand, and neither is a defect in the file.
+        level: stats.contrastFailures ? 'fix' : 'note',
         category: 'a11y',
         label: `${andList([
           stats.contrastFailures ? list(stats.contrastFailures, 'contrast failure', 'contrast failures') : '',
+          stats.contrastUnmeasured
+            ? `${list(stats.contrastUnmeasured, 'colour')} ${stats.contrastUnmeasured === 1 ? 'has' : 'have'} contrast that cannot be measured`
+            : '',
           stats.touchFailures ? list(stats.touchFailures, 'small tap target') : ''
         ])} in this screen`,
-        detail: 'The rows are in the Accessibility section below.',
-        agent: 'Fix the contrast ratios before shipping; do not treat the generated colours as final.'
+        detail: stats.contrastUnmeasured
+          ? 'The rows are in the Accessibility section below. Unmeasured means the fill is not a colour DevReady can parse — rewrite it as hex, rgb() or hsl() in the design file, or check it by hand.'
+          : 'The rows are in the Accessibility section below.',
+        agent: stats.contrastUnmeasured
+          ? 'Do not treat an unmeasured colour as a pass. Either resolve it to a literal colour or record the ratio you measured.'
+          : 'Fix the contrast ratios before shipping; do not treat the generated colours as final.'
       });
     }
 
