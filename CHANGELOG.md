@@ -5,6 +5,15 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 ## [Unreleased]
 
 ### Added
+- **CI now reads a plugin the way Figma does (E-15).** `tests/run.js`'s `figma sandbox` group used to grep
+  `devready-plugin/code.js` for `import(`. It now parses every manifest in `PLUGIN_DIRS`, takes that plugin's
+  `main` script, and applies the documented reject family — module keyword followed by `(`, `//` or `/*`, plus
+  `eval(`, `<!--`, `-->` — to the **whole** file, so a keyword at the end of one line and a comment marker at
+  the start of the next is caught (per-line scanning cannot see it), and the failure names `file:line` plus the
+  message Figma will show. Because a scan that finds nothing looks identical to a scan that looks for nothing,
+  the detector ships with its own controls: five rejected forms must fire and four legal forms must stay quiet.
+  Mutation probes M-A (incident comment restored → red), M-B (keyword + `(` inside a *string* → red), M-C (a
+  rejected form deleted from the detector → the controls go red while the file scan stays green).
 - **`maxViews` is now enforced by the store, and tested with more than one reader (S-14 + E-13).** The share-link
   read used to fetch the record, compare `viewCount` against `maxViews`, add one in memory, and write the record
   back — a check-then-act in which N parallel readers all see `N-1`, all pass, and the link outlives the limit the
@@ -219,6 +228,17 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 
 ### Fixed
 
+- **The Web Bridge plugin could not start in Figma: one comment bricked it (E-15).** Reported from a user's
+  Figma Desktop console — `2 × SyntaxError: possible import expression rejected around line 14`, stack
+  `rejectImportExpressions → rejectDangerousSources → … → realmEvaluate`. Figma scans a plugin's main-thread
+  file as **text** before running it, so a module keyword sitting next to a `(`, `//` or `/*` — *inside a
+  comment, inside a string* — rejects the whole plugin. `web/figma-bridge-plugin/code.js:14` ended with the
+  word `import` and line 15 opened with `//`, which completes that pattern; the plugin never evaluated, while
+  `showUI` had already painted the panel, so the install looked healthy. Reworded the comment, and left a
+  banner at the top of the file explaining the rule to the next editor. Note what this does **not** mean:
+  `devready-plugin/code.js` carries the trigger word 16 times and loads fine, because `import {`, `import '…'`
+  and `@import url(` are not in Figma's reject set — a generator cannot stop emitting module lines, so the
+  check has to be exactly as narrow as the rule.
 - **Keyboard users could not leave the canvas, and a `<select>` was not a field (A-01, A-02).** Two global
   keydown guards in `web/src/App.tsx` asked *what type of object* the event target was —
   `instanceof HTMLInputElement || HTMLTextAreaElement` — rather than *what the element does*. A `<select>` is

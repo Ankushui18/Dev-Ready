@@ -58,8 +58,8 @@ that a keyboard/screen-reader user cannot operate; **P1** = wrong output or wron
 | **Trust and accuracy** | 2 | U-16, U-17 (P1/P2) |
 | **Generated artefact** | 5 | G-12 … G-16 (P1/P1/P2/P2/P2) |
 | **Production configuration** | 3 | P-09 … P-11 (P1/P2/P2) |
-| **Test gate** | 4 | E-11 … E-14 (P1/P0/P1/P1) |
-| **Total** | **24** | **7 P0 · 11 P1 · 6 P2** |
+| **Test gate** | 5 | E-11 … E-15 (P1/P0/P1/P1/P1) |
+| **Total** | **25** | **7 P0 · 12 P1 · 6 P2** |
 
 | # | Sev | Finding | Evidence (verified) | Impact | Cost | Who |
 |---|---|---|---|---|---|---|
@@ -89,6 +89,8 @@ that a keyboard/screen-reader user cannot operate; **P1** = wrong output or wron
 | **E-13** | **P1** | **No test covers view-limit enforcement — only the sentence that advertises it.** | `grep -n maxViews tests/api-security.js` → **1** hit, a fixture with `maxViews: null` at `:444`. `web/tests/regression.mjs` has none. The browser suite asserts the modal *text*: `browser_e2e.py` §4 `assert "24h" in share_text and "30d" in share_text and "View limit" in share_text`. | S-14 is a security control whose only coverage is marketing copy: a test could not fail if burn-after-N stopped working, and did not fail when it was never atomic. | A concurrency test: create a 1-view link, fire N parallel GETs, assert exactly one payload. Same file, ~15 lines, no new dependency. | `code` **Closed:** three checks, three failure modes — memory burst, a payload read that never moves, and a counter outage that must fail open and mark `viewLimit: 'degraded'` (M-A/M-B/M-C). See §1b. |
 | **E-14** | **P1** | **The sweep that produces the G-family is a paragraph, not a check.** `docs/PRODUCT.md` §1 instructs: *"Run it again after any change to `types.ts`"* — and the sentence has been carrying rows 31, 32 and now G-12 … G-15 by hand for three passes. | `docs/PRODUCT.md` §1 (prose) vs `grep -n "layoutSizing\|blendMode\|constraints" web/tests/regression.mjs tests/api-security.js tests/*.js` → **0** assertions relating declared fields to consumers. The parity doc names `layoutSizingHorizontal/Vertical` as a known gap (`docs/plugin-vs-web-codegen.md:11`) but nothing compares field coverage between the plugin's output and the web emitters. | The next field added to `types.ts` can be silently unreadable forever, which is the exact failure mode this repo has now paid for five times. | Turn the sweep into a test: parse `web/src/types.ts`, for each field assert (writers > 0 ⇒ readers > 0) or membership in an explicit exception list with a reason string. ~40 lines, and it re-audits itself on every CI run. | `code` |
 
+| **E-15** | **P1** | **The Figma sandbox check reads one of the repo's two main-thread scripts, with a regex narrower than Figma's, and prints a green line about a plugin that cannot load.** | Old `sandboxCheck()` at `tests/run.js` (commit `f402e84`): `[['import(', /\bimport\s*\(/], ['eval(' …]]` tested against `CODE` — i.e. `devready-plugin/code.js` only; `web/figma-bridge-plugin/` was never read. Its line 14 ends `… which is why a token import` and line 15 opens `// dead-ends`, which matches SES `rejectImportExpressions` (`\bimport\s*(?:\(|//|/*)`, documented by its author in Agoric/agoric-sdk#43 and reproduced verbatim in a user's Figma console as *"possible import expression rejected around line 14"*). Measured on `git show f402e84:web/figma-bridge-plugin/code.js`: **0** matches for the shipped regex, **1** for the real one, at the line the console named. `web/README.md:371` instructs every handoff user to import that manifest. | The companion plugin is dead on arrival for anyone following the documented install path: `showUI` has already painted the panel — so the theme, `[Local fonts]` and `PageSyncing` lines look healthy — while the main thread never evaluated, meaning no selection, no export, and no symptom unless the user opens a console they were never told about. A green pipeline shipped it. | Apply Figma's rule, not a narrower one: `sandboxCheck()` derives `main` from every manifest in `PLUGIN_DIRS`, scans the **whole text** (a newline is whitespace, so per-line scanning hides the case) for the documented reject family, and names `file:line` plus the message Figma will show. Two controls keep the detector honest — 5 rejected forms must fire, 4 legal forms (including the emitted module lines this repo's generator depends on) must not. Probes M-A/M-B/M-C in §6.8. | `code` |
+
 ### Disposition on this branch
 
 Which rows this work closed, and what now stops them reopening. A finding with no check behind it is a note, so the
@@ -101,6 +103,7 @@ last column is the evidence, not the effort.
 | A-23, A-24, A-25 | **closed** | `web/tests/regression.mjs` on rendered HTML (mutations MA–MG each turned one red) and §5c's live announced-row/focusable-input checks |
 | E-12 | **closed** | axe under `wcag2a` + `wcag2aa` in both `tests/browser.py` (panel) and `web/tests/browser_e2e.py` §5c (studio), with two liveness controls so a misconfigured scan cannot read as clean |
 | S-14, E-13 | **closed** | `tests/api-security.js` group `api/views`: concurrent burst on a memory store, a burst against a payload read that never moves, and a counter outage that must fail open for the reader and report `viewLimit: 'degraded'` to the owner (mutations M-A/M-B/M-C) |
+| E-15 | **closed** | `tests/run.js` group `figma sandbox`, two checks: the reject-family scan over **both** manifests' `main` scripts, and the detector's own positive/negative controls. Probes: M-A restores the incident comment → red naming `web/figma-bridge-plugin/code.js:21`; M-B adds `import (` inside a *string* in the main plugin → red at that line; M-C deletes one rejected form from the detector → the controls go red while the file scan stays green, which is exactly the split that makes the pair meaningful. |
 | U-17 | **closed** | the shipped keyboard vocabulary now matches README: Enter/Space collapse in the tree (A-23), and the sibling-cycle line was corrected rather than implemented |
 | S-15, U-16, G-12 … G-16, P-09 … P-11, E-14 | **open** | server-side enforcement, generated-artefact parity, and the production env surface; §5 ranks them |
 | P-01 | **not worked** | skipped at the reviewer's instruction |
@@ -322,3 +325,32 @@ violations after three genuine fixes. Two of those fixes (white-on-accent pills 
 region with no keyboard path) existed before this PR, were invisible to the previous single-rule configuration,
 and would have stayed invisible through any number of green runs. That is the argument for E-12, and it arrived as
 a red pipeline rather than as an opinion.
+
+**8. E-15 — the bug that arrived from a user's screen, and what it says about the gate.** This one came in
+backwards: not from a sweep but from a photograph of Figma Desktop on Windows, Dev Mode, showing
+`2 × SyntaxError: possible import expression rejected around line 14` with the stack
+`rejectImportExpressions → rejectDangerousSources → Object.rewrite → Array.reduce → applyTransforms → realmEvaluate`
+inside Figma's minified sandbox bundle. The word doing the work is *possible*: Figma's scanner is a regular
+expression over source text, not a parser, which is why it can be wrong about your code and still be fatal —
+the SES author's own write-up (Agoric/agoric-sdk#43) ends with *"the culprit turned out to be a comment I'd
+written that ended in the word import, and the `//` comment marker on the following line is what qualified it as
+a match"*. Reproducing that reasoning against this repo: `devready-plugin/code.js` line 14 is
+`const IS_DEV = figma.editorType === 'dev';` — no match anywhere near it, and its earliest such adjacency is
+line 1463 — while `web/figma-bridge-plugin/code.js` has exactly **one** occurrence in the whole file, at
+**line 14**. A line number that points into the file is the only way to tell them apart, and it pointed at the
+companion plugin: the one `web/README.md:371` tells users to import.
+
+Two numbers from that file are worth keeping. `devready-plugin/code.js` contains the trigger *word* 16 times and
+is accepted by Figma — because every occurrence is `import {`, `import '…'`, `@import url(` or `import <noun>`,
+none of which are in the reject set, and this repo is a code generator that cannot stop emitting module lines. So
+the rule is narrow, and the old check was narrower still: it grepped for `import(` and only in the main plugin,
+which is why the pipeline that shipped this was green. Note also the diagnostic shape: the UI iframe loads
+*before* the main thread is evaluated, so `[Local fonts] using agent` and `afterJoinEnd PageSyncing` in the same
+console are Figma's own startup lines — healthy, and completely unrelated to a dead plugin. Any future triage
+should not read them as evidence.
+
+Honest limits of this finding. There is no Figma Desktop in this sandbox, so the rejection itself cannot be
+re-executed here; what can be shown is (a) the shipped file at `f402e84` contains the one sequence the console
+described, at the line it named, (b) upstream documents that sequence as a false-positive trigger, and (c) the
+repo's own gate was measured blind to it. The user's re-import after this fix is the confirmation, and
+`npm test` now refuses to let a plugin main script ship with that sequence again.

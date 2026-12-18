@@ -810,11 +810,101 @@ async function codegenSurface() {
   }
 }
 
+/*
+ * Figma does not parse a plugin's main-thread script before running it: it scans the SOURCE TEXT with a
+ * regular expression (SES `rejectImportExpressions`, reached from `rejectDangerousSources` → `Object.rewrite`
+ * → `realmEvaluate` — the stack users see in the Desktop console). A regex has no idea where comments and
+ * string literals are, so a rejected adjacency anywhere in the file bricks the WHOLE plugin, with a message
+ * that names only the first line the scanner happened to reach:
+ *   SyntaxError: possible import expression rejected around line N
+ * The trigger set and its comment-blindness are documented by the SES author (Agoric/agoric-sdk#43: "The
+ * culprit turned out to be a comment I'd written that ended in the word import, and the // comment marker on
+ * the following line is what qualified it as a match") and by two plugin projects that hit it independently.
+ *
+ * That distinction is what makes this repo awkward: code.js is a code generator, so it legitimately carries
+ * emitted module lines inside strings — and those specific forms are safe, because `{` and a quote are not in
+ * the reject set. Prose is what is NOT safe. `web/figma-bridge-plugin/code.js` — the companion plugin
+ * web/README.md tells every handoff user to import — carried a comment whose line ended with that word, so
+ * the next line's `//` completed the pattern at its line 14, and the plugin never started. The previous check
+ * grepped only for `import(` and only in devready-plugin/code.js, so CI printed "passes Figma SES source
+ * checks" about a plugin that could not load at all.
+ *
+ * Scope: every `main` script named by a manifest below. NOT ui.html, which runs as an ordinary browser iframe
+ * where dynamic module loading is valid syntax and `<!--` is markup — flagging there is a false alarm, and
+ * false alarms get a gate deleted.
+ */
+const PLUGIN_DIRS = ['devready-plugin', 'web/figma-bridge-plugin'];
+const SANDBOX_REJECTS = [
+  ['the module keyword followed by "("', /\bimport\s*\(/gi],
+  ['the module keyword followed by "//"', /\bimport\s*\/\//gi],
+  ['the module keyword followed by "/*"', /\bimport\s*\/\*/gi],
+  ['an eval( call', /\beval\s*\(/gi],
+  ['an HTML comment opener', /<!--/g],
+  ['an HTML comment closer', /-->/g],
+];
+
+/* Returns { label, line, snippet } for every Figma-rejected adjacency in `src`, with the line Figma would name. */
+function sesViolations(src) {
+  const out = [];
+  SANDBOX_REJECTS.forEach(([label, re]) => {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(src))) {
+      const nl = src.lastIndexOf('\n', m.index);
+      const eol = src.indexOf('\n', m.index);
+      out.push({ label, line: src.slice(0, m.index).split('\n').length, snippet: src.slice(nl + 1, eol < 0 ? src.length : eol).trim().slice(0, 72) });
+      if (m.index === re.lastIndex) re.lastIndex++;
+    }
+  });
+  return out;
+}
+
 function sandboxCheck() {
   console.log('\nfigma sandbox');
   const errs = [];
-  [['import(', /\bimport\s*\(/], ['eval(', /\beval\s*\(/], ['<!--', /<!--/], ['-->', /-->/]].forEach(([label, re]) => { if (re.test(CODE)) errs.push('code.js contains "' + label + '" which Figma\'s SES sandbox rejects'); });
-  record('sandbox', 'code.js passes Figma SES source checks', errs);
+  const scanned = [];
+  PLUGIN_DIRS.forEach(dir => {
+    const manifestPath = path.join(__dirname, '..', dir, 'manifest.json');
+    let main;
+    try {
+      main = JSON.parse(fs.readFileSync(manifestPath, 'utf8')).main;
+    } catch (e) {
+      errs.push(dir + ': manifest.json could not be read/parsed, so its main script was never scanned — ' + e.message);
+      return;
+    }
+    if (typeof main !== 'string' || !main) { errs.push(dir + ': manifest.json has no "main" script to scan'); return; }
+    const rel = dir + '/' + main;
+    const src = fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
+    scanned.push(rel);
+    sesViolations(src).forEach(v => errs.push(
+      rel + ':' + v.line + ' has ' + v.label + ' — Figma scans main-thread source as text and refuses the whole ' +
+      'plugin ("possible import expression rejected around line ' + v.line + '"), comment or string or not. Line: ' + v.snippet));
+  });
+  record('sandbox', 'plugin main scripts pass Figma\'s SES source scan', errs, scanned.join(', '));
+
+  /*
+   * A scan that reports nothing is the same shape as a scan that looks for nothing, so the detector gets its
+   * own controls: the incident phrase and each rejected form must fire, and the legal forms this repo relies
+   * on must not. Without these, a typo in SANDBOX_REJECTS would have re-shipped the bug green.
+   */
+  const ctl = [];
+  [
+    ['the incident: a comment line ending in the module keyword, next line a // comment', '// which is why a token import\n// dead-ends for most users'],
+    ['the keyword plus "(" inside a string literal', 'var t = "Before SVG import (Studio)";'],
+    ['the keyword plus a block comment marker', 'var d = "see import /* here */";'],
+    ['an eval call', 'function go(src) { return eval(src); }'],
+    ['an HTML comment marker in a string', 'var h = "<!-- head -->";'],
+  ].forEach(([what, src]) => { if (!sesViolations(src).length) ctl.push('the scan missed ' + what); });
+  [
+    ['an emitted ES module line inside a string', 'imports.push("import { " + names.join(", ") + " } from " + jsQ(p));'],
+    ['an emitted SwiftUI/Flutter line inside a string', "return 'import SwiftUI\\n\\n' + defCode.join('\\n');"],
+    ['an emitted CSS font statement', 'parts.push("@import url(\'" + googleHref(plan) + "\');");'],
+    ['prose that mentions the word before an ordinary noun', '/* nothing in any import path ever set them */'],
+  ].forEach(([what, src]) => {
+    const v = sesViolations(src);
+    if (v.length) ctl.push('the scan flagged ' + what + ' as ' + v[0].label + ' — Figma accepts it, so the rule is over-broad: ' + v[0].snippet);
+  });
+  record('sandbox', 'the SES scanner fires on rejected forms and stays quiet on legal ones', ctl);
 }
 
 (async () => {
