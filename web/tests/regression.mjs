@@ -1094,6 +1094,8 @@ try {
     assert.equal(h.body.status, 'healthy');
     assert.ok(h.body.storage && typeof h.body.storage.latencyMs === 'number');
     assert.ok(h.body.metrics && typeof h.body.metrics.handoffs_created === 'number');
+    assert.equal(Object.hasOwn(h.body.features, 'liveMcpServer'), false, 'health cannot claim MCP is live without checking it');
+    assert.equal(Object.hasOwn(h.body.features, 'teamSync'), false, 'health cannot claim Team Sync is live without checking it');
     assert.ok(h.headers['x-request-id']);
 
     // Verify secret scrubbing in logEvent

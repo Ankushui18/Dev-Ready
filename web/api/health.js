@@ -71,11 +71,10 @@ export default async function handler(req, res) {
         ok: storage.ok,
         latencyMs: storage.latencyMs
       },
+      // Only expose capabilities that this request actually measures. Route presence is not route liveness.
       features: {
         durableCloudStorage: storage.configured && storage.ok,
-        figmaOAuth: oauthConfigured,
-        liveMcpServer: true,
-        teamSync: true
+        figmaOAuth: oauthConfigured
       }
     };
 
