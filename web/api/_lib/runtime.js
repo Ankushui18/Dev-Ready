@@ -524,6 +524,64 @@ async function supabaseIncr(cfg, key, ttlSec, delta) {
   return count;
 }
 
+/**
+ * A durable, single-key counter — the primitive for any decision of the form "is this the Nth time?".
+ *
+ * It exists because the read-then-write alternative is not a counter but a suggestion: two requests that both
+ * read 2 of a 3-view link both pass the gate, and the link outlives its own limit. The rate limiter met this
+ * first and solved it the same way (`evalWindowLimit`), so this is that shape, exported: Postgres increments in
+ * one statement (`devready_incr`, atomic across instances), Upstash answers with a single `INCR`, and with no
+ * durable store configured the count is per instance — reported as `durable: false` rather than called atomic.
+ * `degraded` keeps the meaning the limiter gave it: a durable store *was* configured and did not answer, so the
+ * number came from this process's memory.
+ *
+ * Returns the count *after* the increment, because that is what a caller compares against a limit. A stored
+ * record must never be that comparison: it is the thing that moves under a concurrent reader.
+ */
+export async function kvIncrCounter(key, ttlSec, { delta = 1, route = '/api' } = {}) {
+  const step = Math.max(1, Math.floor(Number(delta) || 1));
+  const store = getStoreConfig();
+
+  if (store.kind === 'supabase') {
+    try {
+      const count = await supabaseIncr(store.supabase, key, ttlSec, step);
+      return { count, backend: 'supabase', durable: true, degraded: false };
+    } catch (err) {
+      logEvent('warn', route, 'counter_fallback', {
+        backend: 'supabase',
+        reason: err instanceof Error ? err.message : 'unknown'
+      });
+      return { count: incrementMemoryWindow(key, ttlSec, step), backend: 'memory', durable: false, degraded: true };
+    }
+  }
+
+  if (store.kind === 'upstash') {
+    try {
+      const res = await upstashFetch(store.upstash, `/incr/${encodeURIComponent(key)}/${step}`, { method: 'POST' });
+      if (!res.ok) throw new Error(`Upstash INCR ${res.status}`);
+      const j = await res.json();
+      const count = Number(j?.result);
+      if (!Number.isFinite(count) || count < 1) throw new Error('Upstash INCR returned no count');
+      if (count === step) {
+        // Only the first bump sets the expiry, so the counter's life starts with the first view of the link.
+        upstashFetch(store.upstash, `/expire/${encodeURIComponent(key)}/${Math.max(60, Math.floor(ttlSec))}`, { method: 'POST' })
+          .catch(() => {});
+      }
+      return { count, backend: 'upstash', durable: true, degraded: false };
+    } catch (err) {
+      logEvent('warn', route, 'counter_fallback', {
+        backend: 'upstash',
+        reason: err instanceof Error ? err.message : 'unknown'
+      });
+      return { count: incrementMemoryWindow(key, ttlSec, step), backend: 'memory', durable: false, degraded: true };
+    }
+  }
+
+  // No durable store configured. As the rate limiter's note says: this is the deployment's chosen mode, not an
+  // outage, so `degraded` stays false and only `durable` says what the number is worth.
+  return { count: incrementMemoryWindow(key, ttlSec, step), backend: 'memory', durable: false, degraded: false };
+}
+
 function pruneMemoryKv() {
   const now = Date.now();
   for (const [k, v] of memoryKv.entries()) {
@@ -905,7 +963,13 @@ export async function checkRateLimit(req, res, scope, { limit, windowSec, burstL
   return { allowed: true, count: sustained.count, limit: sustained.limit, remaining: sustained.remaining, retryAfterSec: sustained.retryAfterSec };
 }
 
-function incrementMemoryWindow(key, windowSec) {
+/**
+ * An in-process counter with an expiry. Synchronous on purpose: Node's single thread means nothing interleaves
+ * between the read and the write, so within one instance this is a real atomic increment. Across instances it is
+ * not, which is what `kvIncrCounter` reports as `durable: false` instead of pretending otherwise. `delta` lets a
+ * caller fold pre-existing history into the first bump.
+ */
+function incrementMemoryWindow(key, windowSec, delta = 1) {
   const now = Date.now();
   const prev = memoryCounters.get(key);
   if (!prev || prev.expiresAt <= now) {
@@ -914,10 +978,10 @@ function incrementMemoryWindow(key, windowSec) {
         if (v.expiresAt <= now) memoryCounters.delete(k);
       }
     }
-    memoryCounters.set(key, { count: 1, expiresAt: now + (windowSec + 5) * 1000 });
-    return 1;
+    memoryCounters.set(key, { count: delta, expiresAt: now + (windowSec + 5) * 1000 });
+    return delta;
   }
-  prev.count += 1;
+  prev.count += delta;
   return prev.count;
 }
 

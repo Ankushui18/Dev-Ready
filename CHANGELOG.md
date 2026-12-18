@@ -5,6 +5,25 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 ## [Unreleased]
 
 ### Added
+- **`maxViews` is now enforced by the store, and tested with more than one reader (S-14 + E-13).** The share-link
+  read used to fetch the record, compare `viewCount` against `maxViews`, add one in memory, and write the record
+  back — a check-then-act in which N parallel readers all see `N-1`, all pass, and the link outlives the limit the
+  Share modal sells as a control; the counter also under-counted under contention, so the audit trail the owner
+  reads afterwards reported fewer views than happened. `kvIncrCounter` (new export in `web/api/_lib/runtime.js`)
+  moves the decision into a single store command — Postgres `devready_incr`, Upstash `INCR`, otherwise a
+  synchronous per-instance counter — which is the same shape `evalWindowLimit` already used for rate limiting, for
+  the same reason, and it is exported rather than duplicated so the next "is this the Nth time?" has a primitive to
+  reach for. The gate is the returned count; `record.viewCount` is a mirror written for the owner's log, never the
+  comparison. `viewCounterSeeded` folds pre-change history into the first bump, and a race on that one first
+  request overshoots, which burns the link *sooner* — the failure lands on the owner's side of the promise. When a
+  durable store was configured and did not answer, the read still succeeds (a KV blip must not lock someone out of
+  a link they were looking at) and the audit entry says `viewLimit: 'degraded'`, because a limit that silently
+  became per-instance is a claim the code can no longer support. Three checks in `tests/api-security.js` fail for
+  three different reasons — a memory-store burst, a burst against a payload read that never moves, and a counter
+  outage — and mutations M-A/M-B/M-C each turn them red, including M-A restoring the old code and serving all
+  three parallel readers. Suite is now **199 checks**; `docs/AUDIT-PASS2.md` gained a disposition table saying which
+  rows this branch closed and which check guards each one.
+
 - **Four red rounds on the new studio scan, and every one of them was the scan's own bug.** Worth reading as a
   sequence, because the failure modes are general: an edit script that died before its write while the file still
   compiled (fixed by `scripts/check_python_names.py`, above); `axe.run(root, { exclude })` — exclusions go on the

@@ -1520,4 +1520,170 @@ module.exports = async function apiSecurityTests(record) {
     record('gate', 'the mount-level checks fail loudly instead of passing while skipping', errs);
   }
 
+  /* ---------------- 21. the burn-after-N gate is decided by the store, not by a read-modify-write ---------------- */
+  /*
+   * `GET /api/handoff` used to read the record, compare `viewCount` against `maxViews`, add one in memory and
+   * write the record back. Three things had to be true for that to hold and none of them is: the reader that
+   * reads is the reader that writes, nobody else reads in between, and the write lands. Parallel readers all see
+   * the same stale number and all pass, and a lost write resets the counter to a value the owner already thinks
+   * was spent. The Share modal sells "burns after N views" as a control (docs/AUDIT-PASS2.md S-14), and nothing
+   * in the repository exercised more than one reader at a time (E-13), so the sentence had no test behind it.
+   *
+   * The three cases below fail for three different reasons, which is the point:
+   *   A — concurrent readers on a memory store: one view remains, so exactly one may be served.
+   *   B — a store whose payload read is *frozen* (a lost write, or simply a stale replica): only a gate that
+   *       consults the counter can refuse these, and an implementation that reverted to `record.viewCount`
+   *       would serve every one of them.
+   *   C — the counter itself is unavailable: reads stay fail-open (a KV blip must not lock someone out of a link
+   *       they were already looking at) but the owner's audit entry has to say the limit was counted locally.
+   */
+  {
+    const errs = [];
+    const saved = {
+      STORE: process.env.DEVREADY_STORE, URL: process.env.KV_REST_API_URL, TOK: process.env.KV_REST_API_TOKEN,
+      SUP: process.env.SUPABASE_URL, SRK: process.env.SUPABASE_SERVICE_ROLE_KEY, SILENT: process.env.DEVREADY_SILENT_LOGS
+    };
+    const realFetch = globalThis.fetch;
+    const resOf = () => ({
+      code: 0, payload: null, headers: {},
+      status(c) { this.code = c; return this; },
+      json(p) { this.payload = p; return this; },
+      end() { return this; },
+      setHeader(k, v) { this.headers[k] = v; }
+    });
+    const getReq = (query, ip) => ({
+      method: 'GET',
+      query,
+      headers: {
+        origin: 'https://devready-studio.vercel.app',
+        host: 'devready-studio.vercel.app',
+        'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'x-vercel-forwarded-for': ip
+      }
+    });
+    const okJson = obj => ({ ok: true, status: 200, json: async () => obj, text: async () => JSON.stringify(obj) });
+    const badJson = code => ({ ok: false, status: code, json: async () => ({}), text: async () => 'down' });
+    const view = async (handoff, id, n) => {
+      const r = resOf();
+      await handoff(getReq({ id }, `203.0.113.${100 + n}`), r);
+      return r;
+    };
+
+    try {
+      const { default: handoff } = await import(path.join(API_DIR, 'handoff.js'));
+      process.env.DEVREADY_SILENT_LOGS = '1';
+
+      /* --- A. concurrent readers, memory store, one view remaining --- */
+      for (const k of ['DEVREADY_STORE', 'KV_REST_API_URL', 'KV_REST_API_TOKEN', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY']) delete process.env[k];
+      rt.__resetRuntimeForTests();
+      const soon = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+      const idA = 'unitburn0a';
+      await rt.kvSetJson(`devready:${idA}`, {
+        id: idA, name: 'unit a', expiresAt: soon, viewCount: 1,
+        permissions: { access: 'view', maxViews: 2 }, bundle: { screens: [] }
+      }, 600, '/api/unit');
+      const burstA = await Promise.all([0, 1, 2].map(n => view(handoff, idA, n)));
+      const servedA = burstA.filter(r => r.code === 200).length;
+      if (servedA !== 1) {
+        errs.push(`three parallel readers on a 2-view link that had 1: ${servedA} were served a copy, expected exactly 1`
+          + ` (codes ${burstA.map(r => r.code).join(',')})`);
+      }
+      if ((await rt.kvGetJson(`devready:${idA}`, '/api/unit')).value) {
+        errs.push('the link was still stored after its last allowed view was delivered');
+      }
+
+      /* --- B. the payload read never moves: only the counter can refuse these --- */
+      for (const k of ['DEVREADY_STORE', 'KV_REST_API_URL', 'KV_REST_API_TOKEN']) delete process.env[k];
+      process.env.DEVREADY_STORE = 'upstash';
+      process.env.KV_REST_API_URL = 'https://unit-upstash.example';
+      process.env.KV_REST_API_TOKEN = 'unit-token';
+      rt.__resetRuntimeForTests();
+      const idB = 'unitburn0b';
+      const counters = new Map();
+      // Deliberately hostile: the payload always reads back as if it had never been viewed, and the write is
+      // discarded. A gate built on the record would report success and serve every reader.
+      const frozenPayload = JSON.stringify({
+        id: idB, name: 'unit b', expiresAt: soon, viewCount: 0,
+        permissions: { access: 'view', maxViews: 1 }, bundle: { screens: [] }
+      });
+      globalThis.fetch = async (url, init) => {
+        const u = String(url);
+        if (u.includes('/incr/')) {
+          const m = /\/incr\/([^/?]+)(?:\/(\d+))?/.exec(u);
+          const key = decodeURIComponent(m[1]);
+          const next = (counters.get(key) || 0) + (m[2] ? Number(m[2]) : 1);
+          counters.set(key, next);
+          return okJson({ result: next });
+        }
+        if (u.includes('/get/')) {
+          const key = decodeURIComponent(u.slice(u.indexOf('/get/') + 5).split('?')[0]);
+          return okJson({ result: key === `devready:${idB}` ? frozenPayload : null });
+        }
+        if (u.includes('/set/')) return okJson({ result: 'OK' });
+        if (u.includes('/del/')) return okJson({ result: 1 });
+        return badJson(599);
+      };
+      const burstB = await Promise.all([0, 1, 2, 3].map(n => view(handoff, idB, n)));
+      const servedB = burstB.filter(r => r.code === 200).length;
+      if (servedB !== 1) {
+        errs.push(`a 1-view link whose stored copy looks unviewed served ${servedB} readers, expected exactly 1`
+          + ` — the gate is reading the payload instead of the counter`);
+      }
+      const viewKeyHits = [...counters.entries()].filter(([k]) => k.endsWith(`:${idB}:views`));
+      if (viewKeyHits.length !== 1 || viewKeyHits[0][1] < 2) {
+        errs.push(`the view counter was not what refused the extra readers (stored ${JSON.stringify(viewKeyHits)})`);
+      }
+
+      /* --- C. counter unavailable: fail open for the reader, but say so to the owner --- */
+      rt.__resetRuntimeForTests();
+      const idC = 'unitburn0c';
+      const token = 'unit-view-token-1';
+      const storedC = new Map();
+      const recordC = {
+        id: idC, name: 'unit c', expiresAt: soon, viewCount: 0,
+        permissions: { access: 'view', maxViews: 3 }, revokeHash: rt.hashSecret(token), bundle: { screens: [] }
+      };
+      storedC.set(`devready:${idC}`, JSON.stringify(recordC));
+      globalThis.fetch = async (url, init) => {
+        const u = String(url);
+        if (u.includes('/incr/')) return badJson(503);
+        if (u.includes('/get/')) {
+          const key = decodeURIComponent(u.slice(u.indexOf('/get/') + 5).split('?')[0]);
+          return okJson({ result: storedC.get(key) ?? null });
+        }
+        if (u.includes('/set/')) {
+          const key = decodeURIComponent(u.slice(u.indexOf('/set/') + 5).split('?')[0].split('/')[0]);
+          const val = typeof init?.body === 'string' ? JSON.parse(init.body) : '';
+          storedC.set(key, typeof val === 'string' ? val : JSON.stringify(val));
+          return okJson({ result: 'OK' });
+        }
+        if (u.includes('/del/')) return okJson({ result: 1 });
+        return badJson(599);
+      };
+      const servedC = await view(handoff, idC, 0);
+      if (servedC.code !== 200) {
+        errs.push(`a reader was refused (${servedC.code}) while the counter was down; reads are meant to fail open`);
+      }
+      const auditRes = resOf();
+      await handoff(getReq({ id: idC, audit: '1', token }, '203.0.113.200'), auditRes);
+      const entries = (auditRes.payload && auditRes.payload.auditLog) || [];
+      const viewed = entries.find(e => e.event === 'viewed');
+      if (!viewed) errs.push('the view taken during the counter outage left no audit entry at all');
+      else if (viewed.viewLimit !== 'degraded') {
+        errs.push(`the audit entry for a locally counted view says ${JSON.stringify(viewed.viewLimit)}; `
+          + 'the owner has to be able to see that the limit was not enforced durably');
+      }
+    } catch (err) {
+      errs.push(`the view-limit contract could not be exercised: ${err instanceof Error ? err.message : err}`);
+    } finally {
+      globalThis.fetch = realFetch;
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      rt.__resetRuntimeForTests();
+    }
+    record('api/views', 'a maxViews link cannot be outviewed by parallel readers, and a counted-locally view says so', errs);
+  }
+
 };
