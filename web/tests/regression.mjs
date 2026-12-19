@@ -81,6 +81,7 @@ try {
       path.join(WEB_DIR, 'src/lib/lint.ts'),
       path.join(WEB_DIR, 'src/lib/diff.ts'),
       path.join(WEB_DIR, 'src/lib/figmaAuth.ts'),
+      path.join(WEB_DIR, 'src/lib/teamSync.ts'),
       path.join(WEB_DIR, 'src/lib/mcpClient.ts'),
       path.join(WEB_DIR, 'src/lib/imageFill.ts'),
       path.join(WEB_DIR, 'src/lib/keys.ts'),
@@ -150,6 +151,7 @@ try {
   const lintMod = await loadBuilt('lib/lint.js');
   const diffMod = await loadBuilt('lib/diff.js');
   const authMod = await loadBuilt('lib/figmaAuth.js');
+  const teamSyncMod = await loadBuilt('lib/teamSync.js');
   const mcpClientMod = await loadBuilt('lib/mcpClient.js');
   const livePreviewMod = await loadBuilt('lib/livePreview.js');
   const tokenPackMod = await loadBuilt('lib/tokenPack.js');
@@ -406,6 +408,26 @@ try {
   });
 
   // -------------------- 2. Multi-User Team Sync Collaboration --------------------
+  await runTest('Team Sync: a delayed status read cannot undo a local status change', async () => {
+    const guard = teamSyncMod.createStatusSyncGuard();
+    const room = 'share-status-race-123456';
+
+    // The poll started before the user changed the card from Ready to In progress.
+    const readStartedBeforeEdit = guard.beginRead(room);
+    guard.beginWrite(room);
+    assert.equal(guard.canApplyRead(room, readStartedBeforeEdit), false, 'reads must not apply while the local save is pending');
+
+    // A second poll can start during the write and only finish after it; it is stale too.
+    const readStartedDuringEdit = guard.beginRead(room);
+    guard.finishWrite(room);
+    assert.equal(guard.canApplyRead(room, readStartedBeforeEdit), false, 'a response started before the edit must remain stale');
+    assert.equal(guard.canApplyRead(room, readStartedDuringEdit), false, 'a response started during the edit must remain stale');
+
+    // Once the write settles, a newly started poll can reconcile legitimate teammate changes.
+    const freshRead = guard.beginRead(room);
+    assert.equal(guard.canApplyRead(room, freshRead), true, 'fresh reads remain eligible to apply remote status');
+  });
+
   await runTest('Team Sync: multi-user status transitions, comments, resolve, delete & validation', async () => {
     runtimeMod.__resetRuntimeForTests();
     const room = 'share-3f1a9c2b7d4e6f80';

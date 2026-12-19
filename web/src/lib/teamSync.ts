@@ -11,6 +11,37 @@ export interface TeamSyncState {
   syncNotice?: string;
 }
 
+/**
+ * Keeps an older room read from overwriting a status the user has just changed locally. A read is only allowed
+ * to apply its status if no local status write began or finished since that read started, and no write is still
+ * in flight. Counts rather than a boolean keep overlapping status updates safe.
+ */
+export function createStatusSyncGuard() {
+  const revisions = new Map<string, number>();
+  const pendingWrites = new Map<string, number>();
+  const revisionFor = (room: string) => revisions.get(room) || 0;
+  const bump = (room: string) => revisions.set(room, revisionFor(room) + 1);
+
+  return {
+    beginRead(room: string): number {
+      return revisionFor(room);
+    },
+    canApplyRead(room: string, revision: number): boolean {
+      return revisionFor(room) === revision && (pendingWrites.get(room) || 0) === 0;
+    },
+    beginWrite(room: string): void {
+      pendingWrites.set(room, (pendingWrites.get(room) || 0) + 1);
+      bump(room);
+    },
+    finishWrite(room: string): void {
+      const pending = pendingWrites.get(room) || 0;
+      if (pending <= 1) pendingWrites.delete(room);
+      else pendingWrites.set(room, pending - 1);
+      bump(room);
+    }
+  };
+}
+
 /** Anything the server says is not durable is treated as memory: the UI only cares about that split. */
 function normalizeSyncBackend(backend: unknown): TeamSyncState['backend'] {
   return backend === 'upstash' || backend === 'supabase' ? backend : 'memory';
