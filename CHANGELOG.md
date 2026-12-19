@@ -5,6 +5,7 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 ## [Unreleased]
 
 ### Added
+- **Health no longer claims MCP and Team Sync are live by default (S-15).** `/api/health` had emitted two constant-`true` feature flags without checking either route. Removed them rather than misrepresent capability as measured liveness. The health regression asserts both keys remain absent until a real probe is implemented.
 - **CSS comment syntax is now a CI gate (E-16).** `tests/css-comments.js` scans the shipped studio stylesheet and both plugin panels' embedded `<style>` blocks for JavaScript-style `//` comments, which CSS does not support. The detector ignores quoted text, existing `/* ... */` comments and URL schemes, and has positive/negative controls so a broken detector cannot pass silently. The production incident was reproduced in the minified asset and a source mutation makes the gate fail.
 - **CI now reads a plugin the way Figma does (E-15).** `tests/run.js`'s `figma sandbox` group used to grep
   `devready-plugin/code.js` for `import(`. It now parses every manifest in `PLUGIN_DIRS`, takes that plugin's
@@ -229,6 +230,8 @@ All notable changes to DevReady are listed here. The format follows [Keep a Chan
 
 ### Fixed
 
+- **Multi-artboard exports failed on image fills with `img is not defined`.** A `var img` declaration had accidentally been appended to a `//` comment in the Figma Web Bridge's `extractFills`, so any IMAGE fill threw before Open, Copy, or Download could branch. Restored the declaration as executable code and added a regression that runs the shipped extractor against an IMAGE fill; moving the declaration back into the comment reproduces the ReferenceError and fails that test.
+- **A delayed Team Sync read could put a just-changed design back to Ready.** Status polling could return an older response after a local change and overwrite it. Local status writes now invalidate any reads started before or during the save/sync; fresh polls can still apply teammate changes. Regression coverage simulates both stale-read timings, and a mutation that disables the guard makes the suite fail.
 - **CSS comments had deleted theme tokens from the production build (E-16).** The contrast notes beside `--on-comp-purple` in `web/src/styles.css:31,91` used `//`, which is not CSS comment syntax. After Vite minification, the text joined the next declaration and the browser discarded it: `--blue-hover` in the dark/default block and `--blue-soft` in the light block. Fixed both comments to `/* ... */`. The production hashed CSS had three invalid declaration chunks before the fix; the rebuilt CSS preserves both declarations, and the new CI gate covers standalone CSS plus embedded panel `<style>` blocks.
 - **The Web Bridge plugin could not start in Figma: one comment bricked it (E-15).** Reported from a user's
   Figma Desktop console — `2 × SyntaxError: possible import expression rejected around line 14`, stack

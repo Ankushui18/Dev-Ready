@@ -58,6 +58,7 @@ import { consumeFigmaOAuthCallbackFromUrl, ensureFigmaSession } from './lib/figm
 import { isCanvasFocused, isControlTarget, isTextEntryTarget, readKeyboardNav, writeKeyboardNav } from './lib/keys';
 import {
   addTeamComment,
+  createStatusSyncGuard,
   deleteTeamComment,
   fetchTeamSync,
   getSavedAuthorName,
@@ -248,6 +249,7 @@ export const App: React.FC = () => {
   const [relayedNotice, setRelayedNotice] = useState<{ bundles: DevReadyBundle[]; shareId?: string } | null>(null);
   const [activeShareId, setActiveShareId] = useState<string | null>(null);
   const [teamSync, setTeamSync] = useState<TeamSyncState | null>(null);
+  const statusSyncGuardRef = useRef(createStatusSyncGuard());
   const [teamAuthor, setTeamAuthor] = useState<string>(() => getSavedAuthorName());
   const vpRef = useRef({ w: 1280, h: 800 });
   const skipNextAutoFitRef = useRef(false);
@@ -1349,9 +1351,15 @@ export const App: React.FC = () => {
   );
 
   const refreshTeamSync = useCallback(async () => {
+    const statusGuard = statusSyncGuardRef.current;
+    const readRevision = statusGuard.beginRead(activeSyncRoom);
     const synced = await fetchTeamSync(activeSyncRoom);
     setTeamSync(synced);
-    if (synced.status && synced.status !== activeScreen.status) {
+    if (
+      statusGuard.canApplyRead(activeSyncRoom, readRevision) &&
+      synced.status &&
+      synced.status !== activeScreen.status
+    ) {
       setScreens(prev =>
         prev.map(s => (s.id === activeScreen.id ? { ...s, status: synced.status! } : s))
       );
@@ -1361,10 +1369,16 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (activeView !== 'editor') return;
     let alive = true;
+    const statusGuard = statusSyncGuardRef.current;
+    const readRevision = statusGuard.beginRead(activeSyncRoom);
     fetchTeamSync(activeSyncRoom).then(synced => {
       if (!alive) return;
       setTeamSync(synced);
-      if (synced.status && synced.status !== activeScreen.status) {
+      if (
+        statusGuard.canApplyRead(activeSyncRoom, readRevision) &&
+        synced.status &&
+        synced.status !== activeScreen.status
+      ) {
         setScreens(prev =>
           prev.map(s => (s.id === activeScreen.id ? { ...s, status: synced.status! } : s))
         );
@@ -1419,29 +1433,33 @@ export const App: React.FC = () => {
   const handleStatusChange = async (id: string, status: ScreenStatus) => {
     const target = screens.find(s => s.id === id);
     if (!target || target.status === status) return;
-    const statusLabel = status === 'ready' ? 'Ready for dev' : status === 'in-progress' ? 'In progress' : 'Completed';
-    const now = new Date().toISOString();
-    const entry = {
-      id: `h-${Date.now()}`,
-      summary: `Status changed to ${statusLabel}`,
-      status,
-      timestamp: now
-    };
-    const updated: DevReadyBundle = {
-      ...target,
-      status,
-      updatedAt: now,
-      history: [entry, ...(target.history || [])].slice(0, 20)
-    };
-    await saveScreen(updated);
-    setScreens(prev => prev.map(s => (s.id === id ? updated : s)));
-    // Sync status live to shared room
     const room = makeSyncRoomId(id, target.source === 'cloud-link' ? activeShareId : null);
-    syncScreenStatus(room, status, teamAuthor || 'Developer')
-      .then(st => {
-        if (id === activeScreen.id) setTeamSync(st);
-      })
-      .catch(() => {});
+    const statusGuard = statusSyncGuardRef.current;
+    // Block status reads that started before or while this local change is being saved/sent. A delayed old GET
+    // otherwise wins the race and can put the screen back in its previous column (often Ready).
+    statusGuard.beginWrite(room);
+    try {
+      const statusLabel = status === 'ready' ? 'Ready for dev' : status === 'in-progress' ? 'In progress' : 'Completed';
+      const now = new Date().toISOString();
+      const entry = {
+        id: `h-${Date.now()}`,
+        summary: `Status changed to ${statusLabel}`,
+        status,
+        timestamp: now
+      };
+      const updated: DevReadyBundle = {
+        ...target,
+        status,
+        updatedAt: now,
+        history: [entry, ...(target.history || [])].slice(0, 20)
+      };
+      await saveScreen(updated);
+      setScreens(prev => prev.map(s => (s.id === id ? updated : s)));
+      const synced = await syncScreenStatus(room, status, teamAuthor || 'Developer');
+      if (id === activeScreen.id) setTeamSync(synced);
+    } finally {
+      statusGuard.finishWrite(room);
+    }
   };
 
   const handleChecklistChange = async (items: ChecklistItem[]) => {

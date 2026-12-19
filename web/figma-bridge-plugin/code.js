@@ -142,7 +142,8 @@ function extractFills(node, varMap) {
       // `layer.imageUrl` — but `leanScreen()` strips them again before anything reaches a clipboard, a link or the
       // cloud body, because ~11–20 kB of base64 per photo is exactly the failure the lean transfer exists to
       // prevent. The marker is the part that must never be dropped: without this entry a pasted deck cannot tell
-      // "a photo belongs here" from "this box is empty", so it paints a gap and generates a bare <div>.var img = { type: 'IMAGE', scaleMode: f.scaleMode || 'FILL' };
+      // "a photo belongs here" from "this box is empty", so it paints a gap and generates a bare <div>.
+      var img = { type: 'IMAGE', scaleMode: f.scaleMode || 'FILL' };
       // ~40 characters, and it is the difference between "a photo belongs here" and "go export it": the UI
       // matches this hash to the bytes it read out of the file, so one photo used six times is carried
       // once, and a layer whose photo arrived is never asked of Figma again.
