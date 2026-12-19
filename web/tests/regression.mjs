@@ -1657,6 +1657,7 @@ try {
         name,
         source: 'figma-plugin',
         fileName: 'HOSPAY',
+        fileKey: 'HospayFileKey1234567890',
         pageName: 'App',
         status: i < 4 ? 'ready' : 'in-progress',
         updatedAt: `2026-12-0${i + 1}T00:00:00.000Z`
@@ -1694,6 +1695,39 @@ try {
     assert.equal(projects[0].title, 'HOSPAY', 'the row is titled by the file, which is what the user selected in Figma');
     assert.equal(projects[0].readyCount, 4, 'and it says how much of the six a developer has marked ready');
     assert.equal(projects[0].updatedAt, oneFile[5].updatedAt, 'the stamp is the newest member, not the first card');
+    const sameNamedOtherFile = {
+      ...structuredClone(oneFile[0]),
+      id: 'different-file-screen',
+      fileKey: 'OtherFigmaFileKey1234567890'
+    };
+    const sameNamedOtherSibling = { ...sameNamedOtherFile, id: 'different-file-sibling', name: 'other-home-2' };
+    const twoNamedFiles = projectsMod.groupIntoProjects([...oneFile, sameNamedOtherFile, sameNamedOtherSibling]);
+    assert.equal(twoNamedFiles.length, 2, 'different Figma file keys stay separate even when file, page, and root names match');
+    assert.equal(twoNamedFiles.find(p => p.key === `figma:${oneFile[0].fileKey}`).screens.length, 6);
+    assert.equal(twoNamedFiles.find(p => p.key === `figma:${sameNamedOtherFile.fileKey}`).screens.length, 2);
+    assert.ok(twoNamedFiles.every(p => p.title.includes(p.screens[0].fileKey.slice(0, 6))), 'same-name multi-screen projects show a stable key hint instead of indistinguishable titles');
+    assert.equal(
+      projectsMod.sameImportedScreen(oneFile[0], { ...oneFile[0], id: 'new-import-id' }),
+      true,
+      'a re-import of the same keyed page/node updates its existing screen even if a plugin id format changed'
+    );
+    assert.equal(
+      projectsMod.sameImportedScreen(oneFile[0], sameNamedOtherFile),
+      false,
+      'same-name files must never upsert into one another, even when the page and node ids match'
+    );
+    const oldApiRecord = {
+      ...oneFile[0],
+      id: 'legacy-api-record',
+      fileKey: undefined,
+      figmaUrl: 'https://www.figma.com/design/HospayFileKey1234567890?node-id=1-2'
+    };
+    assert.equal(projectsMod.projectKeyOf(oldApiRecord), `figma:${oneFile[0].fileKey}`, 'older API imports can recover stable identity from their saved Figma URL');
+    assert.equal(
+      projectsMod.sameImportedScreen(oldApiRecord, { ...oneFile[0], id: 'reimported-from-api' }),
+      true,
+      'a keyed re-import updates its older URL-backed row rather than making a second project'
+    );
     assert.equal(
       projects[0].primaryId,
       oneFile[5].id,
@@ -1865,7 +1899,7 @@ try {
         // emits. `counterAxisSpacing` is Figma's second gap (between rows), unread until now.
         bridgeCode.includes("node.layoutWrap === 'WRAP'") &&
         bridgeCode.includes('node.counterAxisSpacing') &&
-        bridgeCode.includes("pluginVersion: '2.4.9'") &&
+        bridgeCode.includes("pluginVersion: '2.4.11'") &&
         // 2.4.9: the sweep that finds this class of bug is "declared in types.ts → who writes it → who reads
         // it". rotation / dashPattern / the spacing+radius variables were all read by real consumers and filled
         // only by the REST importer or the demo fixture, so a pasted deck quietly lost them.
@@ -1890,21 +1924,21 @@ try {
       'extractFills itself must not read bitmaps — the photo pass is one deduped loop per deck, not a call per fill'
     );
 
-    // The handoff codes the plugin writes are the ones users paste into chat windows, so the plugin has
-    // to apply the same lean rule the web app applies. Asserted on its source: the defect WAS "the
-    // clipboard got the whole payload, previews included", which no decode test can see.
+    // The direct plugin clipboard must shed full-frame previews and duplicate SVG assets without dropping its
+    // bounded, resized photo fills. Asserted on shipped source: those URLs being stripped is invisible to a basic decoder test.
     const bridgeUi = fs.readFileSync(path.join(WEB_DIR, 'figma-bridge-plugin/ui.html'), 'utf8');
-    const leanFn = bridgeUi.match(/const leanScreen = \(b, keepAssets\) => \{([\s\S]*?)\};/);
+    const leanFn = bridgeUi.match(/const leanScreen = \(b, keepAssets, carryPhotos, carryScreenshot\) => \{([\s\S]*?)\};/);
     assert.ok(leanFn, 'the bridge plugin must have one leanScreen() pass both transfers share');
     assert.ok(
-      leanFn[1].includes('screenshotDataUrl = undefined') &&
+      leanFn[1].includes('if (!carryScreenshot) c.screenshotDataUrl = undefined') &&
         leanFn[1].includes('rootSnapshot = undefined') &&
         leanFn[1].includes('assets = []'),
-      'leanScreen must drop the PNG preview, the design-file snapshot and the SVG exports'
+      'leanScreen must make screenshot carriage explicit, drop the design-file snapshot and optionally omit SVG exports'
     );
     assert.ok(
-      leanFn[1].includes('c.photos = undefined') && leanFn[1].includes('c.root = stripPhotoBytes(b.root)'),
-      'and it must drop photo bytes too: a clipboard code carries the marker, never the attachment (1.1 MB bug)'
+      leanFn[1].includes('c.photos = undefined') && leanFn[1].includes('carryPhotos ? b.root : stripPhotoBytes(b.root)') &&
+        /leanScreen\(b, false, true, false\)/.test(bridgeUi),
+      'the direct clipboard keeps bounded image URLs without carrying the large frame screenshot'
     );
     assert.ok(
       /function stripPhotoBytes\(layer\)/.test(bridgeUi) && /map\(stripPhotoBytes\)/.test(bridgeUi),
@@ -2016,8 +2050,20 @@ try {
       'Copy for Web must never encode the full payload again'
     );
     assert.ok(
-      /let hashB64 = toBase64Url\(leanWire\);/.test(bridgeUi),
-      'the portable #b= hash must be built from the lean payload too'
+      /let hashB64 = toBase64Url\(leanOnlyShots\);/.test(bridgeUi),
+      'the portable #b= hash must omit local photo pixels even though direct clipboard handoff carries them'
+    );
+    assert.ok(
+      /const leanCloudScreenshot = await gzip\([\s\S]{0,180}leanScreen\(b, true, false, true\)/.test(bridgeUi) &&
+        /const leanCloudVisual = await gzip\([\s\S]{0,180}leanScreen\(b, true, true, true\)/.test(bridgeUi) &&
+        /const MAX_CLOUD_PHOTO_PAYLOAD = 2800000;/.test(bridgeUi) &&
+        /leanCloudVisual\.length <= MAX_CLOUD_PHOTO_PAYLOAD[\s\S]{0,240}leanCloudScreenshot\.length <= MAX_CLOUD_PHOTO_PAYLOAD/.test(bridgeUi) &&
+        /const uploadBytes = leanCompressed;/.test(bridgeUi),
+      'the primary cloud handoff prefers the Figma screenshot, retains it ahead of per-layer photos at the body cap, and uploads the selected bounded payload'
+    );
+    assert.ok(
+      /var captureScreenshots = msg\.includeScreenshot !== false && targets\.length <= 2;/.test(bridgeCode),
+      'the primary cloud mode must actually request source-rendered screenshots from Figma'
     );
     assert.ok(
       !/hashB64\.length > 22000/.test(bridgeUi),
@@ -2039,6 +2085,23 @@ try {
       }
       throw new Error('unbalanced braces in ' + header);
     }
+    const pluginBoxFn = extractPluginFn(bridgeCode, 'function rotationAwareBox(box, node) {');
+    const pluginRotationAwareBox = new Function(`${pluginBoxFn}\nreturn rotationAwareBox;`)();
+    const rotatedShape = pluginRotationAwareBox(
+      { x: 0, y: 0, width: 84.8528, height: 84.8528 },
+      { rotation: 45, width: 100, height: 20 }
+    );
+    assert.ok(Math.abs(rotatedShape.width - 100) < 0.001 && Math.abs(rotatedShape.height - 20) < 0.001, 'the bridge keeps a rotated SVG at the node’s true dimensions');
+    assert.ok(
+      /var box = rotationAwareBox\(rawBox, node\);/.test(bridgeCode) &&
+        !/rotationAwareBox\(useRenderBounds \? renderBox : rawBox, node\)/.test(bridgeCode),
+      'SVG layout is positioned from Figma node bounds; stroke/effect render bounds may overflow but cannot shift the icon slot'
+    );
+    assert.ok(
+      /var stableId = 'figma-' \+ \(fileKeySafe \|\| fileSlug\)/.test(bridgeCode),
+      'bridge screen ids include the case-sensitive Figma file key rather than a lowercased name slug'
+    );
+
     const photoFnNames = [
       'function base64ToBytes(b64) {',
       'function toPhotoBytes(raw) {',
@@ -2879,7 +2942,7 @@ try {
       assert.equal(
         renderMod.hasCrispVectorTree(stripedHero),
         false,
-        'one image marker without pixels must send the canvas back to the screenshot — stripes under white text was the regression'
+        'one large image marker without pixels means the reconstructed vector tree is not visually complete'
       );
       assert.equal(
         renderMod.hasCrispVectorTree({
@@ -2887,31 +2950,31 @@ try {
           children: [...stripedHero.children.slice(0, 2), { ...stripedHero.children[2], imageUrl: 'https://figma-alpha-api.s3.amazonaws.com/images/ok' }]
         }),
         true,
-        'once the photo is actually there, the tree wins again'
+        'a carried photo makes the vector reconstruction more complete'
       );
       assert.equal(renderMod.hasCrispVectorTree({ ...svgTree, children: [] }), false, 'a bare frame is not a design');
       assert.equal(
-        renderMod.pickBaseRender({ viewMode: 'inspect', hasScreenshot: true, crispTree: true }),
-        'vector',
-        'the crisp tree wins over the PNG — that was the whole complaint'
-      );
-      assert.equal(
-        renderMod.pickBaseRender({ viewMode: 'inspect', hasScreenshot: true, crispTree: false }),
+        renderMod.pickBaseRender({ viewMode: 'inspect', hasScreenshot: true }),
         'raster',
-        'and with no geometry the screenshot is still the better lie'
+        'Inspect uses Figma-rendered pixels as the visual reference even when a reconstructed tree is available'
       );
       assert.equal(
-        renderMod.pickBaseRender({ viewMode: 'inspect', hasScreenshot: false, crispTree: false }),
+        renderMod.pickBaseRender({ viewMode: 'inspect', hasScreenshot: false }),
         'vector',
-        'nothing to paint raster over'
+        'when no source screenshot arrived, the layer-tree reconstruction is the only available render'
       );
       assert.equal(
-        renderMod.pickBaseRender({ viewMode: 'diff', hasScreenshot: true, crispTree: true, qaShot: true }),
+        renderMod.pickBaseRender({ viewMode: 'diff', hasScreenshot: false, qaShot: true }),
+        'vector',
+        'a QA diff without a Figma raster falls back to the available tree'
+      );
+      assert.equal(
+        renderMod.pickBaseRender({ viewMode: 'diff', hasScreenshot: true, qaShot: true }),
         'raster',
         'a QA diff compares pixels on purpose, so the PNG stays'
       );
       assert.equal(
-        renderMod.pickBaseRender({ viewMode: 'preview', hasScreenshot: true, crispTree: false }),
+        renderMod.pickBaseRender({ viewMode: 'preview', hasScreenshot: true }),
         'vector',
         'preview has always been the real render'
       );
@@ -3120,6 +3183,43 @@ try {
         'and a deck copied before that can still be completed from its Figma link'
       );
       assert.equal(figmaApiMod.bundleImageKey({}), null, 'no key, no fetch');
+      const fetchBeforeBundleTest = globalThis.fetch;
+      globalThis.fetch = async input => {
+        const url = String(input);
+        if (url.includes('/nodes?')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              name: 'Product catalog',
+              nodes: {
+                '1:2': {
+                  document: {
+                    id: '1:2',
+                    name: 'Home',
+                    type: 'FRAME',
+                    absoluteBoundingBox: { x: 0, y: 0, width: 375, height: 812 },
+                    children: []
+                  }
+                }
+              }
+            })
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({ images: { '1:2': null } }) };
+      };
+      try {
+        const apiImported = await figmaApiMod.fetchFigmaBundle({
+          fileKey: 'ApiFileKey1234567890',
+          nodeId: '1:2',
+          token: 'test-token',
+          fileName: 'Product catalog',
+          pageName: 'Mobile'
+        });
+        assert.equal(apiImported.fileKey, 'ApiFileKey1234567890', 'REST-imported bundles retain the real file key for identity and project grouping');
+      } finally {
+        globalThis.fetch = fetchBeforeBundleTest;
+      }
       assert.equal(
         figmaApiMod.bundleImageKey({ figmaUrl: 'https://example.com/design/NotAFigmaLink' }),
         null,
@@ -3438,20 +3538,19 @@ try {
           { id: 'p1', name: 'Avatar', type: 'RECTANGLE', x: 0, y: 40, width: 48, height: 48, fills: [{ type: 'IMAGE', imageHash: 'h' }], imageUrl: carried.children[0].imageUrl }
         ]
       };
-      assert.ok(renderMod.hasCrispVectorTree(treeWith), 'a carried photo counts as pixels, so the faithful vector tree is allowed');
-      // Deliberate change of rule, and it needs saying: a 48px marker is now tolerated, because the alternative
-      // was the entire screen painted from a scale-2 PNG and upscaled — "the plugin sent my design as pixels".
+      assert.ok(renderMod.hasCrispVectorTree(treeWith), 'a carried photo contributes to vector-tree completeness');
+      // The completeness diagnostic tolerates a few small image markers, but rejects missing large or numerous fills.
       const avatarStripped = { ...treeWith, children: [treeWith.children[0], { ...treeWith.children[1], imageUrl: undefined }] };
       assert.ok(
         renderMod.hasCrispVectorTree(avatarStripped),
-        'a missing avatar-sized photo keeps the crisp DOM tree: stripes in one 48px box beats a blurry copy of the whole screen'
+        'a single missing avatar-sized fill leaves the rest of the reconstructed tree usable'
       );
       assert.ok(
         !renderMod.hasCrispVectorTree({
           ...avatarStripped,
           children: [avatarStripped.children[0], { ...avatarStripped.children[1], width: 320, height: 200 }]
         }),
-        'but a marker the size of the screen still demotes to the screenshot — the pale-hero-with-white-text regression stays dead'
+        'a missing hero-sized fill makes the reconstructed tree incomplete'
       );
       assert.ok(
         !renderMod.hasCrispVectorTree({
@@ -4765,7 +4864,7 @@ try {
       // ...and what the plugin NOW sends — run its own helpers out of ui.html rather than a copy of
       // them here, so the shipped code is what the numbers and the round-trip describe.
       const uiSrc = fs.readFileSync(path.join(WEB_DIR, 'figma-bridge-plugin/ui.html'), 'utf8');
-      const leanSrc = uiSrc.match(/const leanScreen = \(b, keepAssets\) => \{[\s\S]*?\n      \};/);
+      const leanSrc = uiSrc.match(/const leanScreen = \(b, keepAssets, carryPhotos, carryScreenshot\) => \{[\s\S]*?\n      \};/);
       const packSrc = uiSrc.match(/const packOf = \(list\) =>\n\s*[^;]+;/);
       const stripSrc = uiSrc.match(/function stripPhotoBytes\(layer\) \{[\s\S]*?\n\}/);
       assert.ok(leanSrc && packSrc && stripSrc, 'the bridge plugin must keep leanScreen(), packOf() and stripPhotoBytes() findable, not inlined at each call site');
@@ -4773,7 +4872,8 @@ try {
       const lean = plugin.leanScreen;
       assert.equal(plugin.packOf([heavy]), heavy, 'one artboard must not be wrapped in a pack');
       assert.equal(plugin.packOf([heavy, heavy]).kind, 'devready-pack', 'more than one has to be');
-      assert.equal(lean(heavy, true).screenshotDataUrl, undefined, 'not even the cloud body carries a PNG');
+      assert.equal(lean(heavy, true).screenshotDataUrl, undefined, 'the default lean profile omits a PNG unless explicitly selected');
+      assert.equal(lean(heavy, true, false, true).screenshotDataUrl, shot, 'the bounded cloud visual profile retains Figma’s rendered screenshot');
       assert.equal(lean(heavy, true).assets, heavy.assets, 'the cloud body keeps the SVG exports');
       assert.equal(lean(heavy, false).assets.length, 0, 'the clipboard and the URL hash do not');
       const withPhoto = {
@@ -4781,11 +4881,28 @@ try {
         name: 'Frame',
         root: { id: 'r', type: 'FRAME', children: [{ id: 'p', type: 'RECTANGLE', fills: [{ type: 'IMAGE', imageHash: 'h' }], imageUrl: 'data:image/jpeg;base64,QUJD' }] }
       };
-      const strippedPhoto = plugin.leanScreen(withPhoto, false).root.children[0];
-      assert.equal(strippedPhoto.imageUrl, undefined, 'the shipped leanScreen drops a carried photo from the clipboard code — not an assertion about a copy of it');
-      assert.equal(strippedPhoto.fills[0].type, 'IMAGE', 'while the marker and its hash stay, so the recipient still knows a photo belongs there');
+      const strippedPhoto = plugin.leanScreen(withPhoto, false, false).root.children[0];
+      assert.equal(strippedPhoto.imageUrl, undefined, 'portable link payloads still drop local photo bytes');
+      assert.equal(strippedPhoto.fills[0].type, 'IMAGE', 'the marker and its hash stay, so a portable link still knows a photo belongs there');
+      const clipboardPhoto = plugin.leanScreen(withPhoto, false, true).root.children[0];
+      assert.equal(clipboardPhoto.imageUrl, withPhoto.root.children[0].imageUrl, 'the direct plugin clipboard carries the resized image pixels for immediate fidelity');
+      const validatedClipboard = transferMod.validateBundle({
+        version: 1,
+        id: 'figma-image-roundtrip',
+        name: 'Image frame',
+        fileName: 'Product catalog',
+        fileKey: 'ProductFileKey1234567890',
+        pageName: 'Mobile',
+        source: 'figma-plugin',
+        status: 'ready',
+        updatedAt: new Date().toISOString(),
+        width: 100,
+        height: 100,
+        root: { id: 'r', name: 'Frame', type: 'FRAME', width: 100, height: 100, children: [clipboardPhoto] }
+      });
+      assert.equal(validatedClipboard.root.children[0].imageUrl, 'data:image/jpeg;base64,QUJD', 'the web decoder retains the bounded bitmap instead of converting it back to a missing-image hatch');
       assert.equal(withPhoto.root.children[0].imageUrl, 'data:image/jpeg;base64,QUJD', 'and the deck the plugin handed over is not mutated on the way');
-      const after = toCode(plugin.packOf([heavy, heavy, heavy].map(b => lean(b, false)))).length;
+      const after = toCode(plugin.packOf([heavy, heavy, heavy].map(b => lean(b, false, false)))).length;
       assert.ok(before > 300000, `the old payload should have been huge, got ${before}`);
       assert.ok(after * 12 < before, `the plugin code must shrink by an order of magnitude: ${before} → ${after}`);
       console.log(

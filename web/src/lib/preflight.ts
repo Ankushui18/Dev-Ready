@@ -176,9 +176,8 @@ export function runPreflight(root: InspectLayer, lint: DesignLintReport): Prefli
     });
   }
 
-  // A photo is the one fill a clipboard transfer cannot carry — the bytes stay in Figma and only the marker
-  // arrives. Saying so is the difference between an incomplete handoff and a broken design, which is how the
-  // same screen reads to whoever was not sitting in Figma a minute earlier.
+  // Portable share codes can carry only a marker, while a direct bridge clipboard may include capped pixels.
+  // Score the actual bytes in this bundle rather than assuming either path, so a real missing image is called out.
   if (!photoFills) {
     findings.push({
       id: 'photos',

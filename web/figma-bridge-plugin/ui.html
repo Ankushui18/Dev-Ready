@@ -536,30 +536,42 @@ window.onmessage = async (event) => {
         return;
       }
 
-      // A clipboard is a text channel, not a container. Every artboard used to travel with its own 2x
-      // PNG preview (~340 kB of base64 each) plus every SVG export, which made a Copy-for-Web code
-      // hundreds of kB long — long enough that some clipboards drop it and the paste looks like it did
-      // nothing. Structure travels here; pixels stay in Figma and in the .devready.json file. Mirrors
-      // the web app's own leanShareBundle, so a paste and a share link carry the same thing.
-      const leanScreen = (b, keepAssets) => {
+      // A clipboard is a text channel, not a container. Every artboard used to travel with its full 2x PNG
+      // preview (~340 kB) plus every SVG export, which made Copy-for-Web codes huge. The direct plugin handoff
+      // drops those duplicates but keeps the already resized, budgeted image fills so the first paint is faithful;
+      // share/cloud links remain lean and can rehydrate from Figma when a credential is available.
+      const leanScreen = (b, keepAssets, carryPhotos, carryScreenshot) => {
         const c = Object.assign({}, b);
-        c.screenshotDataUrl = undefined;
+        if (!carryScreenshot) c.screenshotDataUrl = undefined;
         c.rootSnapshot = undefined;
         c.photos = undefined;
-        // Uploaded/carried photo bytes stay in the deck and in the .devready.json file. A code that travels
-        // through a clipboard keeps the `{type:'IMAGE'}` marker (with its scale mode and its hash) and drops the
-        // attachment — the same rule `leanShareBundle` applies on the web side, so a paste and a link agree.
-        c.root = stripPhotoBytes(b.root);
+        // Copy for Web is a local clipboard handoff: keep resized image fills but omit the full-frame PNG.
+        // Cloud handoffs can carry the Figma-rendered screenshot when it fits the encrypted body budget.
+        c.root = carryPhotos ? b.root : stripPhotoBytes(b.root);
         if (!keepAssets) c.assets = [];
         return c;
       };
       const packOf = (list) =>
         list.length > 1 ? { version: 1, kind: 'devready-pack', screens: list } : list[0];
-      const leanOnlyShots = await gzip(new TextEncoder().encode(JSON.stringify(packOf(bundles.map(b => leanScreen(b, true))))));
-      const leanWire = await gzip(new TextEncoder().encode(JSON.stringify(packOf(bundles.map(b => leanScreen(b, false))))));
-
-      const raw = new TextEncoder().encode(JSON.stringify(payload));
-      const compressed = await gzip(raw);
+      const leanOnlyShots = await gzip(new TextEncoder().encode(JSON.stringify(packOf(bundles.map(b => leanScreen(b, true, false, false))))));
+      const leanWire = await gzip(new TextEncoder().encode(JSON.stringify(packOf(bundles.map(b => leanScreen(b, false, true, false))))));
+      const leanCloudPhotos = await gzip(new TextEncoder().encode(JSON.stringify(packOf(bundles.map(b => leanScreen(b, true, true, false))))));
+      const leanCloudScreenshot = await gzip(new TextEncoder().encode(JSON.stringify(packOf(bundles.map(b => leanScreen(b, true, false, true))))));
+      const leanCloudVisual = await gzip(new TextEncoder().encode(JSON.stringify(packOf(bundles.map(b => leanScreen(b, true, true, true))))));
+      // The API limits encrypted payloads to 4 MB after base64. 2.8 MB compressed leaves room for that 4/3
+      // expansion and the JSON envelope. Prefer the exact Figma render; if the full visual payload is too big,
+      // retain screenshots before per-layer photo bytes because the screenshot already contains those pixels.
+      const MAX_CLOUD_PHOTO_PAYLOAD = 2800000;
+      const leanCompressed =
+        leanCloudVisual.length <= MAX_CLOUD_PHOTO_PAYLOAD
+          ? leanCloudVisual
+          : leanCloudScreenshot.length <= MAX_CLOUD_PHOTO_PAYLOAD
+            ? leanCloudScreenshot
+            : leanCloudPhotos.length <= MAX_CLOUD_PHOTO_PAYLOAD
+              ? leanCloudPhotos
+              : leanOnlyShots;
+      const cloudHasScreenshot = leanCompressed === leanCloudVisual || leanCompressed === leanCloudScreenshot;
+      const cloudPhotoFallback = leanCompressed === leanCloudScreenshot || leanCompressed === leanOnlyShots;
 
       // 2. Copy for Web (100% offline clipboard transfer + fresh-click button fallback)
       if (msg.mode === 'clipboard') {
@@ -589,22 +601,24 @@ window.onmessage = async (event) => {
       if (msg.mode === 'cloud') {
         // Build lean vector-only payload for portable URL hash (never embed heavy PNGs in URL hash so
         // Windows ShellExecute & macOS openExternal never truncate or silently drop the URL!)
-        // The cloud body may keep the SVG exports (it has a 4 MB budget); the URL hash may not — a
-        // portable #b= link used to grow to 28 kB of base64, which browsers, Slack and Windows'
-        // shell-open all clip or refuse. Same lean rule as the clipboard, so the link stays in kB.
-        const leanCompressed = leanOnlyShots;
-        let hashB64 = toBase64Url(leanWire);
+        // The cloud body keeps SVGs and capped images when the compressed payload fits its 4 MB encrypted
+        // envelope; otherwise `leanCompressed` falls back to vector-only. The URL hash is always vector-only — a
+        // portable #b= link used to grow large enough for browsers, Slack and OS launchers to clip or refuse.
+        let hashB64 = toBase64Url(leanOnlyShots);
+        const photoHashB64 = cloudPhotoFallback ? '' : toBase64Url(leanCloudPhotos);
 
         let openedUrl = '';
         let memoryFallbackUrl = '';
         let cloudDurable = false;
+        let openedWithPhotos = false;
+        let openedWithScreenshot = false;
 
         // Try cloud endpoint first; use immediately if backed by durable Upstash Redis,
         // and keep short URL as fallback if the multi-artboard #b= hash exceeds OS URL length limits
         try {
           let envelope;
           let keyFrag = '';
-          const uploadBytes = leanCompressed.length <= compressed.length ? leanCompressed : compressed;
+          const uploadBytes = leanCompressed;
           const packLabel = isPack
             ? bundles.length + ' artboards (' + bundles[0].name + ')'
             : bundles[0].name;
@@ -637,8 +651,12 @@ window.onmessage = async (event) => {
               if (data.durable === true || data.backend === 'upstash' || data.backend === 'supabase') {
                 openedUrl = shortUrl;
                 cloudDurable = true;
+                openedWithPhotos = !cloudPhotoFallback;
+                openedWithScreenshot = cloudHasScreenshot;
               } else {
                 memoryFallbackUrl = shortUrl;
+                openedWithPhotos = !cloudPhotoFallback;
+                openedWithScreenshot = cloudHasScreenshot;
               }
             }
           }
@@ -652,6 +670,10 @@ window.onmessage = async (event) => {
         // memory-only one); under that, the self-contained link, which never expires.
         const PORTABLE_HASH_LIMIT = 8000;
         if (!openedUrl && hashB64.length <= PORTABLE_HASH_LIMIT) {
+          if (photoHashB64 && photoHashB64.length <= PORTABLE_HASH_LIMIT) {
+            hashB64 = photoHashB64;
+            openedWithPhotos = true;
+          }
           openedUrl = baseUrl + '/#b=' + hashB64;
         }
         if (!openedUrl && memoryFallbackUrl) {
@@ -663,7 +685,11 @@ window.onmessage = async (event) => {
           const linkNote = openedUrl.indexOf('#b=') >= 0
             ? ' — self-contained link (' + Math.max(1, Math.round(openedUrl.length / 1024)) + ' kB)'
             : cloudDurable ? ' — short link, kept for 7 days' : ' — short link (this server is not holding handoffs durably; add Supabase or Upstash env vars to keep them)';
-          setStatus('ok', 'Opened ' + countLabel + ' in DevReady Studio!' + linkNote, {
+          const imageNote = photosReady && !openedWithPhotos ? ' Some image pixels did not fit this link; connect Figma in Studio to fetch the remaining fills.' : '';
+          const screenshotNote = bundles.some(b => b.screenshotDataUrl) && !openedWithScreenshot
+            ? ' The Figma screenshot did not fit this link; Studio will show the reconstructed preview.'
+            : '';
+          setStatus('ok', 'Opened ' + countLabel + ' in DevReady Studio!' + linkNote + imageNote + screenshotNote, {
             openUrl: openedUrl,
             copyText: openedUrl,
             copyLabel: 'Copy Link'
