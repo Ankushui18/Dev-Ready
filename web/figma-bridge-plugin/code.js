@@ -586,14 +586,11 @@ async function extractLayerTree(node, rootOrigin, state, varMap, skipSvgExport) 
     width: node.width || 0,
     height: node.height || 0
   };
-  var renderBox = node.absoluteRenderBounds;
   var iconContainerPre = !skipSvgExport && isPureIconContainer(node, rawBox);
-  var useRenderBounds =
-    (mappedType === 'VECTOR' || (iconContainerPre && (node.type === 'GROUP' || !node.clipsContent))) &&
-    renderBox &&
-    renderBox.width > 0 &&
-    renderBox.height > 0;
-  var box = rotationAwareBox(useRenderBounds ? renderBox : rawBox, node);
+  // Layout uses Figma's actual node bounds, not absoluteRenderBounds: the latter includes stroke/effect bleed and
+  // is only a paint extent. Using it as the frame box moved icons away from their siblings and then the SVG's
+  // intrinsic dimensions expanded them a second time. Exported vectors may visibly overflow this layout box.
+  var box = rotationAwareBox(rawBox, node);
 
   var fills = extractFills(node, varMap);
   if (fills) {
@@ -974,8 +971,10 @@ figma.ui.onmessage = async function (msg) {
       var pageName = (figma.currentPage && figma.currentPage.name) || 'Page 1';
       var nowIso = new Date().toISOString();
       var perArtboardCap = targets.length === 1 ? MAX_NODES : targets.length <= 4 ? 420 : 280;
-      var captureScreenshots =
-        msg.includeScreenshot !== false && msg.mode !== 'cloud' && targets.length <= 2;
+      // The cloud handoff is the primary Figma-to-Studio path. Capture its source-rendered frame so the
+      // receiver can use it as the visual reference; ui.html applies the compressed-payload budget and keeps
+      // the layer tree for hit testing and inspection. Portable hashes still omit raster pixels.
+      var captureScreenshots = msg.includeScreenshot !== false && targets.length <= 2;
 
       var bundles = [];
       var totalLayers = 0;
@@ -1021,7 +1020,9 @@ figma.ui.onmessage = async function (msg) {
         var capped = state.count >= perArtboardCap;
         var tokens = vars.tokens.concat(fallbackColors);
         var nodeSlug = String(sel.id || 'node').replace(/[^a-zA-Z0-9]/g, '-');
-        var stableId = 'figma-' + fileSlug + '-' + nodeSlug;
+        // The key is case-sensitive in Figma. `slugToken()` is for readable labels and lowercases it, which
+        // made distinct files with names/keys differing only by case collide in DevReady's upsert store.
+        var stableId = 'figma-' + (fileKeySafe || fileSlug) + '-' + nodeSlug;
 
         bundles.push({
           version: 1,
@@ -1035,7 +1036,7 @@ figma.ui.onmessage = async function (msg) {
           status: 'ready',
           updatedAt: nowIso,
           source: 'figma-plugin',
-          pluginVersion: '2.4.9',
+          pluginVersion: '2.4.11',
           canvasX: round(rootBox.x),
           canvasY: round(rootBox.y),
           width: Math.max(1, round(rootBox.width)),

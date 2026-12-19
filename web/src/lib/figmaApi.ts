@@ -67,7 +67,7 @@ interface FigmaNode {
   cornerRadius?: number;
   rectangleCornerRadii?: [number, number, number, number];
   absoluteBoundingBox?: { x: number; y: number; width: number; height: number };
-  /** Figma's 2×3 matrix: the column lengths are the UNROTATED width and height (REST has no plain w/h). */
+  /** Figma's 2×3 affine transform. Its columns are orientation vectors, not the node's dimensions. */
   absoluteTransform?: [[number, number, number], [number, number, number]];
   fills?: FigmaPaint[];
   strokes?: FigmaPaint[];
@@ -903,11 +903,10 @@ export async function listFigmaFrames(
 }
 
 /**
- * A photo is the one thing a handoff code cannot carry: the bitmap lives in Figma's asset store, and pasting
- * ~15 kB of base64 per photo into the clipboard code is exactly the failure the lean transfer exists to avoid.
- * The REST import can do better, because Figma will hand back a *URL* — one batched render call for every
- * image-filled layer in the screen. URLs are temporary and public, so they are good for the preview, the
- * Assets tab and a first pass at the code, and the layer name stays the thing a developer exports by.
+ * A photo is absent only when a lean transfer leaves a marker: portable share codes intentionally omit local
+ * bitmaps, while the direct bridge clipboard carries a capped set of resized images. The REST import can also
+ * resolve any remaining markers because Figma hands back a *URL* — batched per image-filled layer in the screen.
+ * URLs are temporary and public, so they are good for the preview, the Assets tab and a first pass at the code.
  */
 /*
  * Vector geometry: the other half of "the design looks the same".
@@ -1105,6 +1104,7 @@ export async function fetchFigmaBundle(opts: {
     id: `figma-${fileKey}-${nodeId.replace(/[^A-Za-z0-9]/g, '_')}`,
     name: doc.name || 'Figma Frame',
     fileName: opts.fileName || payload.name || 'Figma File',
+    fileKey,
     pageName: opts.pageName || 'Figma Import',
     figmaUrl: opts.canonicalUrl || `https://www.figma.com/design/${fileKey}?node-id=${encodeURIComponent(nodeId.replace(':', '-'))}`,
     status: 'ready',

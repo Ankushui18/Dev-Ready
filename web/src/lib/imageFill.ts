@@ -8,9 +8,9 @@
  * the DOM canvas, the CSS targets and the Tailwind class list cannot disagree once they ask the same function.
  *
  * The fourth row of the table matters as much as the first three: a transfer that carries an image *fill* but
- * no pixels. The bridge plugin ships structure (a base64 JPEG per photo is ~11–20 kB of clipboard, and a code
- * that big is the failure `leanScreen()` exists to prevent), so the honest answer is a marked box that says a
- * photo belongs here — never a silent gap that reads as a broken design.
+ * no pixels. Portable share codes and cloud links stay lean and ship only the marker; the direct Figma plugin
+ * clipboard handoff can carry its capped, resized local images. When a marker arrives without either a URL or
+ * those pixels, the honest answer is a marked box that says a photo belongs here — never a silent gap.
  */
 import type { FillSpec, InspectLayer } from '../types';
 

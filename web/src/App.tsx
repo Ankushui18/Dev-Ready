@@ -26,6 +26,7 @@ import type {
 import { DEMO_SCREENS } from './data/demoScreens';
 import { findLayerById, findParentMap } from './lib/measure';
 import { computePageArtboardLayout } from './lib/pageLayout';
+import { projectKeyOf, sameImportedScreen } from './lib/projects';
 import {
   deleteScreen,
   hasWorkspaceHistory,
@@ -120,7 +121,7 @@ function hasIncomingUrlBundle(): boolean {
 }
 
 /** Plugin builds whose payload the app understands without the "re-download" nag. */
-const LATEST_PLUGIN_VERSIONS = ['2.2.0', '2.3.0', '2.4.0', '2.4.1', '2.4.2', '2.4.3', '2.4.4', '2.4.5', '2.4.6', '2.4.7', '2.4.8', '2.4.9'];
+const LATEST_PLUGIN_VERSIONS = ['2.2.0', '2.3.0', '2.4.0', '2.4.1', '2.4.2', '2.4.3', '2.4.4', '2.4.5', '2.4.6', '2.4.7', '2.4.8', '2.4.9', '2.4.10', '2.4.11'];
 
 /**
  * The first-paint decision, computed once and shared by every useState initializer below. It is memoised
@@ -280,8 +281,9 @@ export const App: React.FC = () => {
       return screens.filter(s => s.source === 'demo');
     }
     const realScreens = screens.filter(s => s.source !== 'demo');
-    if (activeScreen.fileName) {
-      const sameFile = realScreens.filter(s => s.fileName === activeScreen.fileName);
+    if (activeScreen.fileKey || activeScreen.figmaUrl || activeScreen.fileName) {
+      const activeProjectKey = projectKeyOf(activeScreen);
+      const sameFile = realScreens.filter(s => projectKeyOf(s) === activeProjectKey);
       if (sameFile.length > 0) return sameFile;
     }
     if (realScreens.length > 0) return realScreens;
@@ -708,15 +710,9 @@ export const App: React.FC = () => {
       const nextList = [...prev];
       const inserted: DevReadyBundle[] = [];
       for (const bundle of incoming) {
-        const existingIdx = nextList.findIndex(
-          s =>
-            s.id === bundle.id ||
-            (bundle.source !== 'demo' &&
-              s.source !== 'demo' &&
-              s.fileName === bundle.fileName &&
-              s.pageName === bundle.pageName &&
-              s.root.id === bundle.root.id)
-        );
+        // Names repeat across separate Figma files. Reuse an older row only when the stable bundle id
+        // matches, or both file keys and the page/node identity match exactly.
+        const existingIdx = nextList.findIndex(s => sameImportedScreen(s, bundle));
         if (existingIdx >= 0) {
           const existing = nextList[existingIdx];
           const prevEntry = {
@@ -1559,8 +1555,8 @@ export const App: React.FC = () => {
       const next = prev.filter(s => s.id !== id);
       if (id === activeScreenId) {
         const fallback =
-          removed?.source !== 'demo'
-            ? next.find(s => s.source !== 'demo' && s.fileName === removed?.fileName) ||
+          removed && removed.source !== 'demo'
+            ? next.find(s => s.source !== 'demo' && projectKeyOf(s) === projectKeyOf(removed)) ||
               next.find(s => s.source !== 'demo')
             : next[0];
         if (fallback) {
