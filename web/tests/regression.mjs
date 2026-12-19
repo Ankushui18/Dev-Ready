@@ -67,6 +67,19 @@ async function runTest(name, fn) {
 fs.rmSync(OUT_DIR, { recursive: true, force: true });
 
 try {
+  await runTest('Figma Bridge: IMAGE fills emit a marker without throwing', async () => {
+    const bridgeCode = fs.readFileSync(path.join(WEB_DIR, 'figma-bridge-plugin/code.js'), 'utf8');
+    const start = bridgeCode.indexOf('function extractFills');
+    const end = bridgeCode.indexOf('function extractStrokes', start);
+    assert.ok(start >= 0 && end > start, 'the shipped bridge fill extractor is present');
+    const extractFills = new Function(bridgeCode.slice(start, end) + '\nreturn extractFills;')();
+    const [imageMarker] = extractFills(
+      { fills: [{ type: 'IMAGE', imageHash: 'hash-1', scaleMode: 'FIT' }] },
+      new Map()
+    );
+    assert.deepEqual(imageMarker, { type: 'IMAGE', scaleMode: 'FIT', imageHash: 'hash-1' });
+  });
+
   // Compile TS modules into temp ESM bundle with Vite ?raw support
   await esbuild.build({
     entryPoints: [

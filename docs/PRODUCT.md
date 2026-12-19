@@ -24,7 +24,7 @@ back here.
 | The privacy docs describe half the product | `PRIVACY.md:3` "DevReady is a local Figma plugin. It has no server…", `README.md:38` "no account, no server, no tracking" — while `web/api/` ships `handoff`, `project`, `sync`, `mcp`, `figma-auth`, `health`, `keepalive` on Vercel with a Supabase store | `code` — fixed today |
 | Money | `LICENSE` = PolyForm Noncommercial 1.0.0 ("**Commercial use is not permitted**", `docs/LICENSING.md`). Meanwhile the app's own demo data contains a *"Simple, Transparent Pricing — Team Workspace $12/mo"* screen | `decide` |
 
-The engineering itself is in good shape: 202 repository checks, 33 web regression suites, and — since this audit — ESLint over `web/src` plus a CodeQL job, a jsdom mount check,
+The engineering itself is in good shape: 202 repository checks, 34 web regression suites, and — since this audit — ESLint over `web/src` plus a CodeQL job, a jsdom mount check,
 CI across three Node versions, and a `$0` hosting story (Hobby Vercel + free Supabase + a daily cron). Product
 work is **not** blocked on code quality. It is blocked on a name, a domain, a licence stance, and a listing.
 
